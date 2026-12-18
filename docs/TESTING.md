@@ -51,4 +51,8 @@ The initial Mac development builds were exercised with disposable Haven 4.17 and
 
 The offline Linux test binary also passed its 13 default tests under an emulated Debian 12 x86-64 guest. A locally packaged development build rendered the manager at 1080 × 720 with Xvfb, WebKitGTK and Mesa software rendering. The optional real-server test ran separately on the Mac.
 
-Physical devices, screen sharing, a live third-party identity provider, external network conditions, physical hold-key handling, upgrades between signed releases and native Windows, Intel Mac and Linux runtime behavior still need platform testing. Cross-compilation, archive inspection and browser tests alone cannot establish those results.
+For v0.0.1, the GitHub Windows, Ubuntu and macOS test jobs passed. Each of the five published installers matched its original build artifact. The source archive matched all 66 tracked files at the tag. The Mac DMG’s application opened on Apple Silicon with a blank manager, displayed the expected version and had automatic reconnection and notifications off. Both CPU slices passed ad-hoc signature verification.
+
+The executable from the published Debian package requires GLIBC_2.38 symbols. In the emulated guest with a newer glibc from Debian 13, this exact executable connected to the loopback fixture, loaded the desktop bridge and denied manager access to the server. The published build cannot run on unmodified Debian 12. A full package installation and the AppImage launcher remain untested.
+
+Physical devices, screen sharing, a live third-party identity provider, external network conditions, physical hold-key handling, upgrades between signed releases and user-level installation on Windows, Intel Mac and Linux desktops still need platform testing.

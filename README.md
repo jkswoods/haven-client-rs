@@ -52,9 +52,11 @@ If you already run Haven, just connect to its address. **Settings → Local serv
 | --- | --- |
 | macOS | macOS 14 or later, Apple Silicon or Intel, system WebKit |
 | Windows | x64 Windows 10 or 11 with the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) |
-| Linux | x86-64 desktop with GTK 3, WebKitGTK 4.1, GStreamer media plugins and a notification service |
+| Linux | x86-64 with glibc 2.38 or newer for the published binaries, GTK 3, WebKitGTK 4.1 and GStreamer media plugins |
 
 Version 0.0.1 is a preview. The native Mac client has been exercised against Haven 4.17 and 4.32. Voice and video depend on webview support, codecs, OS permissions and server ICE/TURN configuration. Screen sharing, system audio capture, global shortcuts and tray integration vary by platform. Per-application audio capture and Electron-specific GPU and process controls are unavailable. See [test coverage and open checks](docs/TESTING.md).
+
+The published Linux builds target Ubuntu 24.04. For older systems such as Debian 12, build from source against the distribution’s own libraries. A local build on older glibc can have a lower runtime requirement than the published files.
 
 ## Build from source
 
