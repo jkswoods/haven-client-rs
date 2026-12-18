@@ -32,8 +32,13 @@ pub fn origin(s: &str) -> Result<String, String> {
     }
     Ok(u.origin().ascii_serialization())
 }
-pub fn login(host: &str, totp: bool, body: Value) -> Result<Value, String> {
-    let agent = ureq::Agent::config_builder()
+pub(crate) fn http() -> ureq::Agent {
+    // WebRTC and the HTTP transport can select different rustls backends.
+    static TLS: std::sync::Once = std::sync::Once::new();
+    TLS.call_once(|| {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    });
+    ureq::Agent::config_builder()
         .tls_config(
             ureq::tls::TlsConfig::builder()
                 .root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -43,7 +48,30 @@ pub fn login(host: &str, totp: bool, body: Value) -> Result<Value, String> {
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(15)))
         .build()
-        .new_agent();
+        .new_agent()
+}
+
+pub fn get_json(host: &str, path: &str, token: Option<&str>) -> Result<Value, String> {
+    let mut request = http().get(format!("{host}{path}"));
+    if let Some(bearer) = token {
+        request = request.header("Authorization", format!("Bearer {bearer}"))
+    }
+    let mut response = request.call().map_err(|_| "The server did not respond.")?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Server returned HTTP {}.",
+            response.status().as_u16()
+        ));
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(2097152)
+        .read_json()
+        .map_err(|_| "Invalid server response.".to_owned())
+}
+pub fn login(host: &str, totp: bool, body: Value) -> Result<Value, String> {
+    let agent = http();
     let endpoint = if totp { "totp/validate" } else { "login" };
     let mut res = agent
         .post(format!("{host}/api/auth/{endpoint}"))

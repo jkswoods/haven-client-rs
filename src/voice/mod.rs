@@ -1,0 +1,327 @@
+//! A call owns its audio devices, encoder and WebRTC peers. All signalling
+//! travels on the authenticated Haven connection, outside the plugin runtime.
+pub mod audio;
+mod peer;
+use crate::{
+    protocol::{get_json, Command},
+    s,
+};
+use audio::{Block, Controls, FRAME, RATE};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::{atomic::Ordering::Relaxed, mpsc::Sender, Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::mpsc;
+use webrtc::media::Sample;
+
+#[derive(Clone)]
+struct Wire {
+    code: String,
+    tx: Sender<Command>,
+}
+impl Wire {
+    fn send(&self, event: &'static str, mut body: Value) {
+        body["code"] = json!(self.code);
+        let _ = self.tx.send((event, body));
+    }
+}
+#[derive(Clone, Default)]
+pub struct Snapshot {
+    pub joined: bool,
+    pub relay: bool,
+    pub error: String,
+    pub warning: String,
+    pub links: BTreeMap<i64, String>,
+    pub last_sound: BTreeMap<i64, Instant>,
+    pub received: u64,
+    pub audible: u64,
+}
+type Status = Arc<Mutex<Snapshot>>;
+#[derive(Default, Clone)]
+pub struct Devices {
+    pub mic: String,
+    pub output: String,
+    pub listen_only: bool,
+    #[cfg(test)]
+    pub test_tone: bool,
+}
+impl Devices {
+    fn simulated(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.test_tone
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+}
+type Clip = Arc<Mutex<VecDeque<f32>>>;
+pub struct Voice {
+    pub code: String,
+    pub name: String,
+    pub roster: Vec<Value>,
+    pub audio: Arc<Controls>,
+    wire: Wire,
+    state: Status,
+    incoming: mpsc::Sender<(String, Value)>,
+    clip: Clip,
+    pub start: Instant,
+}
+impl Drop for Voice {
+    fn drop(&mut self) {
+        self.audio.stop.store(true, Relaxed);
+        self.wire.send("voice-leave", json!({}));
+    }
+}
+impl Voice {
+    pub fn start(
+        host: String,
+        token: String,
+        channel: &Value,
+        tx: Sender<Command>,
+        devices: Devices,
+        volume: u32,
+    ) -> Self {
+        let code = s(channel, "code").to_owned();
+        let wire = Wire {
+            code: code.clone(),
+            tx,
+        };
+        let audio = Arc::new(Controls::default());
+        audio.volume.store(volume.min(200), Relaxed);
+        audio.mute.store(devices.listen_only, Relaxed);
+        let state = Status::default();
+        let clip = Clip::default();
+        let (incoming, rx) = mpsc::channel(512);
+        let v = Self {
+            code,
+            name: s(channel, "name").to_owned(),
+            wire: wire.clone(),
+            state: state.clone(),
+            incoming,
+            clip: clip.clone(),
+            audio: audio.clone(),
+            roster: vec![],
+            start: Instant::now(),
+        };
+        std::thread::spawn(move || {
+            let work = || -> Result<(), String> {
+                let ice = get_json(&host, "/api/ice-servers", Some(&token))
+                    .map_err(|_| "Couldn’t retrieve Haven’s voice configuration.")?;
+                let cfg = peer::config(&ice)?;
+                if audio.stop.load(Relaxed) {
+                    return Ok(());
+                }
+                state.lock().unwrap().relay = ice["iceTransportPolicy"] == "relay";
+                let rt = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .thread_stack_size(4 * 1024 * 1024)
+                    .enable_all()
+                    .build()
+                    .map_err(|_| "Could not start the voice engine.")?;
+                let result = rt.block_on(
+                    Worker {
+                        state: state.clone(),
+                        wire: wire.clone(),
+                        audio: audio.clone(),
+                        devices,
+                        clip,
+                        rx,
+                    }
+                    .run(cfg),
+                );
+                rt.shutdown_timeout(Duration::from_secs(1));
+                result
+            };
+            if let Err(e) = work() {
+                audio.stop.store(true, Relaxed);
+                wire.send("voice-leave", json!({}));
+                if let Ok(mut st) = state.lock() {
+                    st.error = e;
+                    st.joined = false;
+                }
+            }
+        });
+        v
+    }
+    pub fn snapshot(&self) -> Snapshot {
+        self.state.lock().unwrap().clone()
+    }
+    pub fn mute(&self, yes: bool) {
+        self.audio.mute.store(yes, Relaxed);
+        if yes {
+            self.stop_sound()
+        }
+        self.wire
+            .send("voice-mute-state", json!({"muted":self.audio.silent()}));
+    }
+    pub fn deafen(&self, yes: bool) {
+        self.audio.deaf.store(yes, Relaxed);
+        if yes {
+            self.stop_sound();
+            self.audio.mixer.lock().unwrap().clear()
+        }
+        self.wire
+            .send("voice-deafen-state", json!({"deafened":yes}));
+        self.wire
+            .send("voice-mute-state", json!({"muted":self.audio.silent()}));
+    }
+    pub fn stop_sound(&self) {
+        self.clip.lock().unwrap().clear()
+    }
+    pub fn play(&self, pcm: Vec<f32>) -> bool {
+        if self.audio.silent() || !self.snapshot().joined {
+            return false;
+        }
+        *self.clip.lock().unwrap() = pcm.into();
+        true
+    }
+    pub fn receive(&mut self, event: &str, data: &Value) {
+        if s(data, "channelCode") != self.code && s(data, "code") != self.code {
+            return;
+        }
+        match event {
+            "voice-users-update" | "voice-existing-users" => {
+                self.roster = data["users"].as_array().cloned().unwrap_or_default()
+            }
+            "voice-user-joined"
+            | "voice-user-left"
+            | "voice-ice-candidate"
+            | "voice-offer"
+            | "voice-answer" => {}
+            _ => return,
+        }
+        if event != "voice-users-update" {
+            if let Err(mpsc::error::TrySendError::Full(_)) =
+                self.incoming.try_send((event.into(), data.clone()))
+            {
+                self.audio.stop.store(true, Relaxed);
+                self.state.lock().unwrap().error =
+                    "Voice signalling overloaded. Please rejoin.".into();
+            }
+        }
+    }
+}
+
+struct Worker {
+    state: Status,
+    wire: Wire,
+    audio: Arc<Controls>,
+    devices: Devices,
+    clip: Clip,
+    rx: mpsc::Receiver<(String, Value)>,
+}
+impl Worker {
+    async fn run(
+        mut self,
+        cfg: webrtc::peer_connection::configuration::RTCConfiguration,
+    ) -> Result<(), String> {
+        let track = peer::track();
+        let simulation = self.devices.simulated();
+        let mut room = peer::Room::new(
+            cfg,
+            self.wire.clone(),
+            self.state.clone(),
+            self.audio.clone(),
+            track.clone(),
+            simulation,
+        )?;
+        let mut encoder = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip)
+            .map_err(|_| "Opus could not start.")?;
+        let _ = encoder.set_inband_fec(true);
+        let _ = encoder.set_packet_loss_perc(8);
+        let mut joined = false;
+        let (capture, mut frames) = mpsc::channel::<Block>(5);
+        let mut mic = None;
+        let mut speaker = None;
+        let mut speaking = false;
+        let mut last_voice = Instant::now() - Duration::from_secs(1);
+        let mut activity = last_voice;
+        let mut ticks = tokio::time::interval(Duration::from_millis(20));
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let start = Instant::now();
+        if self.audio.stop.load(Relaxed) {
+            return Ok(());
+        }
+        self.wire.send("voice-join", json!({"relay":0}));
+        while !self.audio.stop.load(Relaxed) {
+            tokio::select! {
+                evt=self.rx.recv()=>{
+                    let Some((name,data))=evt else{break};
+                    match name.as_str(){
+                        "voice-existing-users"=>{
+                            let rate=data["voiceBitrate"].as_i64().filter(|v|*v>0).unwrap_or(48).clamp(6,256);
+                            let _=encoder.set_bitrate(opus::Bitrate::Bits(rate as i32*1000));
+                            if !simulation&&speaker.is_none(){speaker=Some(audio::output(self.audio.clone(),&self.devices.output)?);}
+                            joined=true;
+                            self.state.lock().unwrap().joined=true;
+                            self.wire.send("voice-mute-state",json!({"muted":self.audio.silent()}));
+                            if let Some(users)=data["users"].as_array(){
+                                for u in users.iter().filter(|u|u["isBot"]!=true).take(48){
+                                    if let Some(id)=u["id"].as_i64(){
+                                        if let Err(e)=room.offer(id).await{self.state.lock().unwrap().warning=e;}
+                                    }
+                                }
+                            }
+                        }
+                        "voice-offer"|"voice-answer"|"voice-ice-candidate" if joined=>{
+                            if let Err(e)=room.signal(&name,&data).await{self.state.lock().unwrap().warning=e;}
+                        }
+                        "voice-user-left"=>if let Some(id)=data["user"]["id"].as_i64(){room.remove(id).await;},
+                        _=>{}
+                    }
+                }
+                _=ticks.tick()=>{
+                    if !joined{
+                        if start.elapsed()>Duration::from_secs(12){return Err("Haven did not confirm the voice join.".into())}
+                        continue
+                    }
+                    if self.audio.output_fault.load(Relaxed){return Err("Audio output disconnected. Select another device and rejoin.".into())}
+                    let silent=self.audio.silent();
+                    if silent {
+                        if mic.take().is_some(){while frames.try_recv().is_ok(){}}
+                    } else if mic.is_none()&&!simulation{
+                        match audio::input(self.audio.clone(),capture.clone(),&self.devices.mic){
+                            Ok(stream)=>mic=Some(stream),
+                            Err(_)=>{
+                                self.audio.mic_fault.store(true,Relaxed);
+                                self.wire.send("voice-mute-state",json!({"muted":true}));
+                            }
+                        }
+                    }
+                    let mut frame=frames.try_recv().unwrap_or([0.;FRAME]);
+                    #[cfg(test)]
+                    if simulation{for (i,x) in frame.iter_mut().enumerate(){*x=0.15*(std::f32::consts::TAU*500.*i as f32/RATE as f32).sin()}}
+                    if self.audio.silent(){
+                        frame.fill(0.);
+                    }else if let Ok(mut sound)=self.clip.try_lock(){
+                        for x in &mut frame{
+                            let Some(extra)=sound.pop_front() else{break};
+                            *x=(*x+extra).clamp(-1.,1.);
+                        }
+                    }
+                    let level=(frame.iter().map(|x|x*x).sum::<f32>()/FRAME as f32).sqrt();
+                    self.audio.level.store((level*500.).min(100.) as u32,Relaxed);
+                    if level>0.012{
+                        last_voice=Instant::now();
+                        if activity.elapsed()>Duration::from_secs(10){self.wire.send("voice-activity",json!({}));activity=last_voice;}
+                    }
+                    let now=!self.audio.silent()&&last_voice.elapsed()<Duration::from_millis(320);
+                    if now!=speaking{speaking=now;self.wire.send("voice-speaking",json!({"speaking":now}));}
+                    let encoded=encoder.encode_vec_float(&frame,1500).map_err(|_|"Opus could not encode audio.")?;
+                    let sample=Sample{data:bytes::Bytes::from(encoded),duration:Duration::from_millis(20),..Default::default()};
+                    if !self.audio.stop.load(Relaxed){let _=track.write_sample(&sample).await;}
+                }
+            }
+        }
+        drop(mic);
+        drop(speaker);
+        room.close().await;
+        self.wire.send("voice-leave", json!({}));
+        Ok(())
+    }
+}

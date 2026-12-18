@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod call_ui;
 mod protocol;
 use eframe::egui::{self as eg, Color32 as C, RichText as R};
 use protocol::{Command, Event};
@@ -28,6 +29,10 @@ fn title(c: &Value) -> String {
 }
 #[derive(Default)]
 struct App {
+    token: String,
+    call: Option<voice::Voice>,
+    devices: call_ui::CallSettings,
+    identity: Value,
     host: String,
     user: String,
     password: String,
@@ -106,6 +111,8 @@ impl App {
                 self.status = reason
             }
             Event::Login(v) => {
+                self.token = s(&v, "token").into();
+                self.identity = v["user"].clone();
                 self.challenge = s(&v, "challengeToken").into();
                 if !self.challenge.is_empty() {
                     self.status = "Enter your authentication code.".into();
@@ -119,6 +126,7 @@ impl App {
             }
             Event::Packet(v) => {
                 let data = &v[1];
+                self.process_voice(v[0].as_str().unwrap_or_default(), data);
                 match v[0].as_str().unwrap_or_default() {
                     "channels-list" => {
                         self.connected = true;
@@ -489,6 +497,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(90))
         }
         if self.connected {
+            self.call_bar(ctx, theme::Palette::default());
             self.chat(ctx)
         } else {
             self.signin(ctx)
@@ -509,7 +518,8 @@ fn main() -> eframe::Result {
             ..Default::default()
         },
         Box::new(|cc| {
-            cc.egui_ctx.set_visuals(eg::Visuals::dark());
+            theme::fonts(&cc.egui_ctx);
+            theme::Palette::default().apply(&cc.egui_ctx);
             cc.egui_ctx.style_mut(|style| {
                 style.spacing.item_spacing = eg::vec2(8., 7.);
                 style.spacing.button_padding = eg::vec2(9., 6.);
@@ -535,3 +545,9 @@ fn main() -> eframe::Result {
         }),
     )
 }
+
+#[cfg(test)]
+mod loopback;
+
+mod theme;
+mod voice;
