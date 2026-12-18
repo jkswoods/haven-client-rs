@@ -17,6 +17,14 @@ The workflows use pinned action revisions. Enable Actions in the repository wher
 - **Desktop releases → Run workflow** builds artifacts for download from the run. This does not create a release or require updater keys.
 - Pushing a version tag matching `v*` starts packaging and **automatically publishes a GitHub Release** after the browser checks and all platform builds pass. Only the final publication job can write release assets. It validates installer formats, adds a source ZIP and SHA-256 checksums, prepares a draft and makes it public. Tags beginning with `v0.0.` and tags with prerelease suffixes publish as prereleases. The tag must agree with the manifest.
 
+Push the default branch with the workflows first, then push the version tag separately. For an initial import where GitHub did not run the tag event, use the following recovery path. It preserves the original tag and uses the same publisher as automatic builds.
+
+1. Run **Desktop releases** on the existing tag. With GitHub CLI, use `gh workflow run packages.yml --ref v0.0.1` with the desired tag.
+2. Wait for that workflow to finish successfully. Copy its numeric run ID from the Actions URL.
+3. Choose **Publish verified builds** on the default branch. Supply the tag and numeric build ID. This immediately publishes after validation. The workflow rejects another repository, a different build workflow, an unsuccessful run, a branch build or a commit that differs from the tag.
+
+Use the automatic tag workflow for signed updates. Manual recovery builds omit private signing credentials.
+
 | Runner | Target | Planned packages |
 | --- | --- | --- |
 | macOS | Apple Silicon and Intel | Universal DMG |

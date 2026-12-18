@@ -114,32 +114,10 @@ jobs:
   publish:
     if: github.event_name == 'push'
     needs: [verify, package]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
     permissions:
+      actions: read
       contents: write
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          pattern: Haven-Client-*
-          path: installers
-      - name: Collect verified installers, corresponding source and checksums
-        env:
-          HAVEN_UPDATER_PUBLIC_KEY: ${{ vars.HAVEN_UPDATER_PUBLIC_KEY }}
-        run: |
-          node scripts/check-public.cjs "$GITHUB_REF_NAME"
-          node scripts/collect-release.cjs
-          git archive --format=zip --prefix=haven-client-rs/ -o "publish/Haven-Client-${GITHUB_REF_NAME#v}-source.zip" HEAD
-          (cd publish && sha256sum -- * > SHA256SUMS.txt && sha256sum --check SHA256SUMS.txt)
-      - name: Publish all platforms together on GitHub Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          flags=()
-          if [[ "$GITHUB_REF_NAME" == v0.0.* || "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft "${flags[@]}" \
-            --title "Haven Client $GITHUB_REF_NAME" --notes-file docs/NOTES.md publish/*
-          gh release edit "$GITHUB_REF_NAME" --draft=false
+    uses: ./.github/workflows/publish.yml
+    with:
+      tag: ${{ github.ref_name }}
+      build: ${{ format('{0}', github.run_id) }}

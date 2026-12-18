@@ -1,0 +1,116 @@
+name: Publish verified builds
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      build:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag matching the manual build
+        required: true
+        type: string
+      build:
+        description: Successful Desktop releases run ID built from that tag
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: publish-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+  BUILD_ID: ${{ inputs.build }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      commit: ${{ steps.verify.outputs.commit }}
+    steps:
+      - name: Verify the tag, repository, workflow and build commit
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_ID" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg tag "$RELEASE_TAG" --arg sha "$commit" '
+              .head_repository.full_name == $repo and
+              .head_sha == $sha and .head_branch == $tag and
+              .path == ".github/workflows/packages.yml" and
+              (if env.GITHUB_EVENT_NAME == "push" then
+                .event == "push" and (.id|tostring) == env.GITHUB_RUN_ID
+               else
+                .event == "workflow_dispatch" and .conclusion == "success"
+               end)'
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.verify.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build }}
+          pattern: Haven-Client-*
+          path: installers
+      - name: Collect the installers, corresponding source and checksums
+        env:
+          HAVEN_UPDATER_PUBLIC_KEY: ${{ vars.HAVEN_UPDATER_PUBLIC_KEY }}
+        run: |
+          node scripts/check-public.cjs "$RELEASE_TAG"
+          node scripts/collect-release.cjs
+          git archive --format=zip --prefix=haven-client-rs/ -o "publish/Haven-Client-${RELEASE_TAG#v}-source.zip" HEAD
+          (cd publish && sha256sum -- * > SHA256SUMS.txt && sha256sum --check SHA256SUMS.txt)
+          cp docs/NOTES.md publish/NOTES.md
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: release-files-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: publish/
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-files-${{ github.run_attempt }}
+          path: release
+      - name: Publish all platforms together on GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED_COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq .sha)" == "$EXPECTED_COMMIT" ]]
+          mv release/NOTES.md NOTES.md
+          (cd release && sha256sum --check SHA256SUMS.txt)
+          flags=()
+          if [[ "$RELEASE_TAG" == v0.0.* || "$RELEASE_TAG" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$RELEASE_TAG" --verify-tag --draft "${flags[@]}" \
+            --title "Haven Client $RELEASE_TAG" --notes-file NOTES.md release/*
+          gh release edit "$RELEASE_TAG" --draft=false

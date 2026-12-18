@@ -49,6 +49,6 @@ For calls, use two participants and test direct and relayed networking. Verify a
 
 The initial Mac development builds were exercised with disposable Haven 4.17 and 4.32 installations. Checks included sign-in, chat, server plugins, a theme, safe mode, profile isolation, download prompts and navigation approval. A two-party 4.32 call exchanged synthetic audio and video through a local TURN relay. Mute and deafen were verified via the native menu. The direct synthetic call without a relay produced no usable connection.
 
-The offline Linux test binary also passed its 13 default tests under an emulated Debian 12 x86-64 guest. The optional real-server test ran separately on the Mac.
+The offline Linux test binary also passed its 13 default tests under an emulated Debian 12 x86-64 guest. A locally packaged development build rendered the manager at 1080 × 720 with Xvfb, WebKitGTK and Mesa software rendering. The optional real-server test ran separately on the Mac.
 
 Physical devices, screen sharing, a live third-party identity provider, external network conditions, physical hold-key handling, upgrades between signed releases and native Windows, Intel Mac and Linux runtime behavior still need platform testing. Cross-compilation, archive inspection and browser tests alone cannot establish those results.
