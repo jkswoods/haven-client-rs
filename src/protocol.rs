@@ -1,0 +1,158 @@
+use serde_json::{json, Value};
+use std::{
+    sync::mpsc::{Receiver, Sender, TryRecvError},
+    time::Duration,
+};
+use tungstenite::{stream::MaybeTlsStream, Message};
+pub type Command = (&'static str, Value);
+pub enum Event {
+    Login(Value),
+    Packet(Value),
+    Failure(String),
+}
+pub fn origin(s: &str) -> Result<String, String> {
+    let s = s.trim();
+    let u = url::Url::parse(&if s.contains("://") {
+        s.to_owned()
+    } else {
+        format!("https://{s}")
+    })
+    .map_err(|_| "Enter your server address.")?;
+    if u.host().is_none()
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.path() != "/"
+        || u.query().is_some()
+        || u.fragment().is_some()
+        || !(u.scheme() == "https"
+            || (u.scheme() == "http"
+                && matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))))
+    {
+        return Err("Use an HTTPS server address without a path or credentials.".into());
+    }
+    Ok(u.origin().ascii_serialization())
+}
+pub fn login(host: &str, totp: bool, body: Value) -> Result<Value, String> {
+    let agent = ureq::Agent::config_builder()
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(15)))
+        .build()
+        .new_agent();
+    let endpoint = if totp { "totp/validate" } else { "login" };
+    let mut res = agent
+        .post(format!("{host}/api/auth/{endpoint}"))
+        .send_json(body)
+        .map_err(|_| "Could not reach the server. Check its address and certificate.")?;
+    let ok = res.status().is_success();
+    let v: Value = res
+        .body_mut()
+        .with_config()
+        .limit(2097152)
+        .read_json()
+        .map_err(|_| "Unexpected response from server.")?;
+    if !ok {
+        return Err(v["error"].as_str().unwrap_or("Sign in failed.").to_owned());
+    }
+    if v["mustChangePassword"] == true || v["requirePasswordChange"] == true {
+        return Err("Change your password in Haven before signing in here.".into());
+    }
+    if v["token"].is_string() || v["challengeToken"].is_string() {
+        Ok(v)
+    } else {
+        Err("This sign-in method is unsupported.".into())
+    }
+}
+pub fn session(
+    host: &str,
+    token: String,
+    tx: Sender<Event>,
+    rx: Receiver<Command>,
+) -> Result<(), String> {
+    let endpoint = format!(
+        "{}/socket.io/?EIO=4&transport=websocket",
+        host.replacen("http", "ws", 1)
+    );
+    let (mut sock, _) = tungstenite::client::connect_with_config(endpoint.as_str(), None, 0)
+        .map_err(|_| "Cannot open the Haven WebSocket.")?;
+    let timeout = Some(Duration::from_millis(90));
+    match sock.get_mut() {
+        MaybeTlsStream::Plain(s) => s.set_read_timeout(timeout),
+        MaybeTlsStream::NativeTls(s) => s.get_mut().set_read_timeout(timeout),
+        _ => return Err("Unsupported transport.".into()),
+    }
+    .map_err(|_| "Socket configuration failed.")?;
+    let fail = |_| "Connection lost. Please reconnect.".to_string();
+    loop {
+        loop {
+            match rx.try_recv() {
+                Ok((event, data)) => sock
+                    .send(Message::Text(format!("42{}", json!([event, data])).into()))
+                    .map_err(fail)?,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    let _ = sock.close(None);
+                    return Ok(());
+                }
+            }
+        }
+        let s = match sock.read() {
+            Ok(Message::Text(s)) => s,
+            Ok(Message::Close(_)) => return Err("Server closed the connection.".into()),
+            Ok(_) => continue,
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue
+            }
+            Err(e) => return Err(fail(e)),
+        };
+        if s.starts_with('0') {
+            sock.send(Message::Text(
+                format!("40{}", json!({"token":token})).into(),
+            ))
+            .map_err(fail)?
+        } else if s == "2" {
+            sock.send(Message::Text("3".into())).map_err(fail)?
+        } else if s.starts_with("40") {
+            sock.send(Message::Text("42[\"get-channels\"]".into()))
+                .map_err(fail)?
+        } else if s.starts_with("44") || s.starts_with("41") {
+            return Err("Session rejected. Sign in again.".into());
+        } else if let Some(data) = s.strip_prefix("42") {
+            if let Ok(v) = serde_json::from_str::<Value>(data) {
+                if tx.send(Event::Packet(v)).is_err() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn addresses() {
+        assert_eq!(
+            origin("Example.org:8443/").unwrap(),
+            "https://example.org:8443"
+        );
+        for s in [
+            "http://example.org",
+            "https://user@example.org",
+            "https://example.org/login",
+            "file:///tmp",
+            "",
+        ] {
+            assert!(origin(s).is_err())
+        }
+    }
+}

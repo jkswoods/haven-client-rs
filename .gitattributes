@@ -1,9 +1,0 @@
-* text=auto eol=lf
-*.ico binary
-*.icns binary
-*.png binary
-*.webp binary
-*.woff2 binary
-
-# Preserve whitespace in verbatim upstream licensing texts.
-third-party/*.txt -whitespace
