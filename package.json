@@ -1,0 +1,19 @@
+{
+  "name": "haven-client-rs",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Optional packaging and UI test tools for Haven Client",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "tauri": "tauri",
+    "bundle": "tauri build -- --locked",
+    "test": "node --test tests/session.cjs && node tests/ui.cjs",
+    "fixture": "node tests/fixture.cjs",
+    "check": "node --check ui/app.js && node --check src/session.js",
+    "verify": "node scripts/check-public.cjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "playwright": "1.62.1"
+  }
+}

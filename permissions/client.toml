@@ -1,0 +1,23 @@
+[[permission]]
+identifier = "manage-connections"
+description = "Available only to the bundled connection manager."
+commands.allow = [
+  "client_state", "connect_server", "rename_server", "forget_server",
+  "close_server", "save_preferences", "quit_client", "check_update",
+  "start_host", "stop_host", "answer_navigation"
+]
+
+[[permission]]
+identifier = "server-notice"
+description = "Submit a rate-limited text notification from the connected server."
+commands.allow = ["server_notice"]
+
+[[permission]]
+identifier = "server-badge"
+description = "Set a rate-limited unread flag for the calling server only."
+commands.allow = ["server_badge"]
+
+[[permission]]
+identifier = "server-switch"
+description = "Suggest an address for local review with native confirmation."
+commands.allow = ["server_switch"]

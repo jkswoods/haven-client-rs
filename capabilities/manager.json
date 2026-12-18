@@ -1,0 +1,7 @@
+{
+  "identifier": "manager",
+  "description": "The local launcher is the only surface allowed to manage this machine.",
+  "local": true,
+  "webviews": ["manager"],
+  "permissions": ["manage-connections"]
+}
