@@ -79,7 +79,9 @@ The sender targets up to 720p at 15 frames per second. Select **High detail** fo
 
 Open **Voice settings → Effects**. **Deep** and **Bright** shift pitch by one to eight semitones. **Robot** and **Radio** have a strength control. Choose **Off** for your normal voice. A highlighted effect name in the call takes you straight back here.
 
-Use **Test my voice** to listen to a four-second sample privately. During a call, **Mute and test my voice** mutes you first and leaves you muted until you choose to unmute. Effects run on the microphone locally after noise suppression. They leave soundboard clips alone and reset to Off on restart.
+Choose **Test my voice** to record up to four seconds privately. In a call, **Mute and test my voice** mutes you first and leaves you muted. Play the same take through different effects or choose **Original** to compare without changing your selected preset. **New take** records again. The trash button, switching tabs and closing settings discard the recording.
+
+Effects run on the microphone locally after noise suppression. They leave soundboard playback alone and reset to Off on restart.
 
 <img src="docs/effects.png" width="440" alt="Voice changer with the Bright preset and the private microphone test" />
 

@@ -269,6 +269,30 @@ fn native_voice_round_trip() {
     assert!(clip.iter().any(|v| v.abs() > 0.03));
     assert!(!a.voice.audio.private() && a.voice.audio.silent());
     assert_eq!(quiet, a.pump_for(&mut b, 250, true));
+    let audition = |sender: &mut Endpoint, listener: &mut Endpoint, sample, preset| {
+        let mut devices = prefs.clone();
+        devices.input.effect.preset = preset;
+        let preview =
+            crate::voice::test_audio::Test::audition(sample, devices, 75, Some(&sender.voice));
+        preview
+            .done
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert!(preview
+            .controls
+            .mixer
+            .lock()
+            .unwrap()
+            .preview
+            .iter()
+            .any(|x| x.abs() > 0.03));
+        assert!(!sender.voice.audio.private() && sender.voice.audio.silent());
+        assert_eq!(quiet, sender.pump_for(listener, 300, true));
+        preview.take.try_recv().ok()
+    };
+    let sample = audition(&mut a, &mut b, None, Preset::Bright).unwrap();
+    assert!(audition(&mut a, &mut b, Some(sample), Preset::Robot).is_none());
     prefs.input.push = true;
     prefs.input.suppression = crate::voice::process::Suppression::Strong;
     a.voice.apply(&prefs, 65, true);

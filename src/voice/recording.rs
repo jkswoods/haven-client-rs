@@ -136,7 +136,7 @@ fn finish(pcm: Vec<f32>) -> Result<Vec<f32>, String> {
 }
 
 #[cfg(test)]
-fn tone(at: usize) -> Block {
+pub(super) fn tone(at: usize) -> Block {
     std::array::from_fn(|i| {
         let t = (at + i) as f32 / RATE as f32;
         if t < 0.25 {

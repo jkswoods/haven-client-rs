@@ -50,6 +50,7 @@ pub struct CallSettings {
     outputs: Vec<String>,
     pub open: bool,
     test: Option<test_audio::Test>,
+    take: Option<test_audio::Take>,
     note: String,
     binding: bool,
     tab: u8,
@@ -69,6 +70,7 @@ impl Default for CallSettings {
             outputs: vec![],
             open: false,
             test: None,
+            take: None,
             note: String::new(),
             binding: false,
             tab: 0,
@@ -96,7 +98,10 @@ impl CallSettings {
                 self.devices.input.gain = previous.gain;
                 self.devices.input.effect = previous.effect;
             }
-            2 => self.devices.input.effect = Default::default(),
+            2 => {
+                self.test = None;
+                self.devices.input.effect = Default::default();
+            }
             _ => {}
         }
         self.binding = false;
@@ -190,9 +195,26 @@ impl CallSettings {
             self.note = "Couldn’t save audio settings on this device.".into()
         }
     }
+    fn clear_test(&mut self) {
+        self.test = None;
+        self.take = None;
+    }
+    fn audition(&mut self, call: Option<&Voice>, original: bool) {
+        let mut devices = self.devices.clone();
+        if original {
+            devices.input.effect = Default::default();
+        }
+        self.note.clear();
+        self.test = Some(test_audio::Test::audition(
+            self.take.clone(),
+            devices,
+            self.volume,
+            call,
+        ));
+    }
     pub fn close(&mut self) {
         self.open = false;
-        self.test = None;
+        self.clear_test();
         self.binding = false;
         if self.dirty {
             self.save()
@@ -292,8 +314,7 @@ impl CallSettings {
             ui.add_space(3.);
             self.meter(ui, p, call);
             if let Some(test) = &self.test {
-                let caption = if test.microphone && test.started.elapsed() < Duration::from_secs(4)
-                {
+                let caption = if test.recording() {
                     "Recording locally…"
                 } else {
                     "Playing locally…"
@@ -414,6 +435,9 @@ impl CallSettings {
                     );
                 });
             });
+            if self.test.as_ref().is_some_and(test_audio::Test::recording) {
+                ui.disable();
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
                 for preset in Preset::ALL {
@@ -477,12 +501,18 @@ impl CallSettings {
         }
         if let Some(test) = &self.test {
             let duration = test.started.elapsed().as_secs_f32();
-            let recording = duration < 4.;
+            let recording = test.recording();
+            let preset = test.controls.input.lock().unwrap().effect.preset;
             ui.horizontal(|ui| {
                 let text = if recording {
-                    format!("Recording privately   {:.1} s", 4. - duration)
+                    format!("Recording privately   {:.1} s", (4. - duration).max(0.))
                 } else {
-                    "Playing privately".into()
+                    let name = if preset == Preset::Off {
+                        "Original"
+                    } else {
+                        preset.label()
+                    };
+                    format!("Playing privately  ·  {name}")
                 };
                 ui.label(bold(text, 14.).color(p.accent));
                 ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
@@ -495,6 +525,37 @@ impl CallSettings {
                 self.meter(ui, p, None);
             }
             ui.ctx().request_repaint_after(Duration::from_millis(50));
+        } else if self.take.is_some() {
+            let preset = self.devices.input.effect.preset;
+            let mut play = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.;
+                let name = if preset == Preset::Off {
+                    "Original"
+                } else {
+                    preset.label()
+                };
+                if w::labeled(ui, p, i::PLAY, &format!("Play {name}"), true, 129., 33.).clicked() {
+                    play = Some(false);
+                }
+                if preset != Preset::Off
+                    && w::labeled(ui, p, i::HEADPHONES, "Original", false, 103., 33.)
+                        .on_hover_text("Listen without the effect")
+                        .clicked()
+                {
+                    play = Some(true);
+                }
+                if w::labeled(ui, p, i::MIC, "New take", false, 109., 33.).clicked() {
+                    self.take = None;
+                    play = Some(false);
+                }
+                if w::tool(ui, p, i::TRASH_2, "Discard private recording", false).clicked() {
+                    self.take = None;
+                }
+            });
+            if let Some(original) = play {
+                self.audition(call, original);
+            }
         } else {
             let label = if sending {
                 "Mute and test my voice"
@@ -517,21 +578,19 @@ impl CallSettings {
                 .inner
                 .clicked()
             {
-                // A private test uses a separate capture and never unmutes a
-                // live call, including on cancellation, device loss or error.
-                self.note.clear();
-                self.test = Some(test_audio::Test::start(
-                    true,
-                    self.devices.clone(),
-                    self.volume,
-                    call,
-                ));
+                self.audition(call, false);
             }
         }
-        let text = if in_call {
-            "Listen back to four seconds privately. Your call mic stays muted until you unmute."
+        let text = if self.take.is_some() {
+            if in_call {
+                "Try another effect on the same take. Leaving this tab discards it. Your mic stays muted."
+            } else {
+                "Try another effect on the same take. Leaving this tab discards the recording."
+            }
+        } else if in_call {
+            "Record up to four seconds privately. Your mic stays muted until you unmute."
         } else {
-            "Listen back to four seconds privately. Effects start off when you reopen Haven."
+            "Record up to four seconds to compare effects. The recording stays in this tab."
         };
         ui.label(R::new(text).size(12.).color(p.secondary));
     }
@@ -874,8 +933,12 @@ impl App {
         let before = prefs.value();
         let mut close = false;
         let mut refresh = false;
+        if let Some(take) = prefs.test.as_ref().and_then(|t| t.take.try_recv().ok()) {
+            prefs.take = Some(take);
+        }
         if let Some(done) = prefs.test.as_ref().and_then(|t| t.done.try_recv().ok()) {
             prefs.note = match done {
+                Ok(()) if prefs.tab == 2 => String::new(),
                 Ok(()) => "Test complete.".into(),
                 Err(e) => e,
             };
@@ -909,10 +972,11 @@ impl App {
                         .enumerate()
                         .take(if call.is_some() { 4 } else { 3 })
                     {
-                        if w::hand(ui.selectable_value(&mut prefs.tab, idx as u8, *label)).clicked()
+                        if w::hand(ui.selectable_value(&mut prefs.tab, idx as u8, *label)).changed()
                         {
                             prefs.binding = false;
-                            prefs.test = None;
+                            prefs.clear_test();
+                            prefs.note.clear();
                         }
                     }
                 });
@@ -965,7 +1029,13 @@ impl App {
                         2 => Some("Reset effect"),
                         _ => None, // Each participant has their own reset.
                     };
-                    if reset.is_some_and(|label| w::hand(ui.button(label)).clicked()) {
+                    if reset.is_some_and(|label| {
+                        w::hand(ui.add_enabled(
+                            !prefs.test.as_ref().is_some_and(test_audio::Test::recording),
+                            eg::Button::new(label),
+                        ))
+                        .clicked()
+                    }) {
                         prefs.reset_tab();
                     }
                     ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
@@ -986,7 +1056,7 @@ impl App {
                 || before.devices.mic != prefs.devices.mic
                 || before.devices.output != prefs.devices.output;
             if reopen {
-                prefs.test = None;
+                prefs.clear_test();
             }
             if let Some(call) = call {
                 if before.global_key != after.global_key
