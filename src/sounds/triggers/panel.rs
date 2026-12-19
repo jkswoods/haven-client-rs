@@ -12,6 +12,8 @@ enum Action {
     Back,
     Save,
     Record(bool),
+    KeepExample,
+    UndoExample,
     Reset,
     Stop,
 }
@@ -23,7 +25,8 @@ impl Triggers {
         } else {
             self.book.rules.len().saturating_sub(3)
         };
-        available.min(335. + rows as f32 * 62.)
+        let base = if self.draft.is_some() { 408. } else { 335. };
+        available.min(base + rows as f32 * 62.)
     }
     pub(in crate::sounds) fn back(&mut self) -> bool {
         if self.draft.is_none() && self.remove.is_none() {
@@ -62,14 +65,39 @@ impl Board {
                 self.stop(scope.call);
                 let t = &mut self.triggers;
                 t.testing = test;
+                if let Some(draft) = t.draft.as_mut() {
+                    draft.candidate = None;
+                }
                 t.note.clear();
                 t.recording = Some(Recording::word(devices.clone(), scope.call));
             }
             Action::Reset => {
                 if let Some(draft) = &mut t.draft {
                     draft.takes.clear();
+                    draft.candidate = None;
                 }
                 t.note.clear();
+            }
+            Action::KeepExample => {
+                let Some(draft) = t.draft.as_mut() else {
+                    return;
+                };
+                let Some(take) = draft.candidate.take() else {
+                    return;
+                };
+                if Word::trained(&draft.takes, draft.sensitivity)
+                    .is_some_and(|word| word.can_learn(&take))
+                {
+                    draft.takes.push(take);
+                    t.note = "Example added. Save to use it in calls.".into();
+                }
+            }
+            Action::UndoExample => {
+                if let Some(draft) = t.draft.as_mut().filter(|d| d.takes.len() > TAKES) {
+                    draft.takes.pop();
+                    draft.candidate = None;
+                    t.note.clear();
+                }
             }
             Action::Save => {
                 if let Err(e) = t.commit(&self.list) {

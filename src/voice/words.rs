@@ -7,7 +7,7 @@ use super::audio::{Block, Controls};
 use crate::eg;
 use matcher::Detector;
 pub(super) use matcher::PAUSE_FRAMES;
-pub use matcher::{Take, Word, TAKES};
+pub use matcher::{Sensitivity, Take, Word, MAX_TAKES, TAKES};
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering::*},

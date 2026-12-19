@@ -34,9 +34,35 @@ pub(crate) fn phrase(width: usize, backwards: bool) -> Vec<f32> {
 }
 
 pub(crate) fn word(backwards: bool) -> Word {
-    let word = Word([6, 7, 8].map(|n| Take::learn(&phrase(n, backwards)).unwrap()));
+    let word = Word::trained(
+        &[6, 7, 8].map(|n| Take::learn(&phrase(n, backwards)).unwrap()),
+        Sensitivity::Balanced,
+    )
+    .unwrap();
     assert!(word.valid());
     word
+}
+
+#[test]
+fn old_three_take_profiles_still_work_and_corrections_must_belong_to_the_phrase() {
+    let original = word(false);
+    let takes = original.takes().cloned().collect::<Vec<_>>();
+    let old = serde_json::json!({"word":takes});
+    let restored: Word = serde_json::from_value(old).unwrap();
+    assert!(restored.valid());
+    assert_eq!(restored.sensitivity, Sensitivity::Balanced);
+    let good = Take::learn(&phrase(9, false)).unwrap();
+    let wrong = Take::learn(&phrase(7, true)).unwrap();
+    assert!(restored.can_learn(&good));
+    assert!(!restored.can_learn(&wrong));
+    let mut examples = takes;
+    examples.extend([good.clone(), good.clone()]);
+    let expanded = Word::trained(&examples, Sensitivity::More).unwrap();
+    assert!(expanded.valid() && expanded.matches(&good));
+    assert!(!expanded.can_learn(&good));
+    assert!(!expanded.matches(&wrong));
+    examples.push(good);
+    assert!(Word::trained(&examples, Sensitivity::More).is_none());
 }
 
 #[test]
@@ -81,11 +107,15 @@ fn matching_can_start_inside_continuous_mic_speech() {
 #[test]
 fn a_shorter_word_cannot_shadow_an_existing_longer_phrase() {
     let short = word(false);
-    let long = Word([6, 7, 8].map(|n| {
-        let mut joined = phrase(n, false);
-        joined.extend(phrase(n, true));
-        Take::learn(&joined).unwrap()
-    }));
+    let long = Word::trained(
+        &[6, 7, 8].map(|n| {
+            let mut joined = phrase(n, false);
+            joined.extend(phrase(n, true));
+            Take::learn(&joined).unwrap()
+        }),
+        Sensitivity::Balanced,
+    )
+    .unwrap();
     assert!(long.valid());
     assert!(long.overlaps(&short) && short.overlaps(&long));
     assert!(!short.overlaps(&word(true)));

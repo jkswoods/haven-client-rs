@@ -14,6 +14,7 @@ pub(super) struct Rule {
     pub name: String,
     pub path: String,
     pub enabled: bool,
+    #[serde(flatten)]
     pub word: Word,
 }
 #[derive(Default, Clone, Serialize, Deserialize)]

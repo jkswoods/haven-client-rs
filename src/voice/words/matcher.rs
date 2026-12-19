@@ -1,6 +1,6 @@
 //! Speaker-trained keyword spotting. Every 20 ms we keep just the shape of
 //! the speech spectrum. No dictionary, language model, transcript or PCM
-//! recording is needed to compare new speech with the three examples.
+//! recording is needed to compare new speech with the local examples.
 use crate::voice::audio::{Block, FRAME, RATE};
 use realfft::{num_complex::Complex32, RealFftPlanner, RealToComplex};
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,16 @@ const MAX: usize = 125;
 // before choosing a clip so neighboring alignments compete with each other.
 const DECISION_FRAMES: u8 = 6;
 pub const TAKES: usize = 3;
+pub const MAX_TAKES: usize = TAKES + 2;
+
+#[derive(Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Sensitivity {
+    Strict,
+    #[default]
+    Balanced,
+    More,
+}
 type Feature = [i8; DIM];
 const QUIET: Feature = [0; DIM];
 
@@ -170,18 +180,56 @@ impl Take {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub struct Word(pub [Take; TAKES]);
+pub struct Word {
+    // Keep the original three-example array in the same on-disk field so
+    // upgrading never requires recording existing triggers again.
+    #[serde(rename = "word")]
+    examples: [Take; TAKES],
+    #[serde(default)]
+    pub sensitivity: Sensitivity,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    variations: Vec<Take>,
+}
 impl Word {
+    pub fn trained(takes: &[Take], sensitivity: Sensitivity) -> Option<Self> {
+        let (examples, variations) = takes.split_first_chunk::<TAKES>()?;
+        (takes.len() <= MAX_TAKES).then(|| Self {
+            examples: examples.clone(),
+            sensitivity,
+            variations: variations.to_vec(),
+        })
+    }
+    pub fn takes(&self) -> impl Iterator<Item = &Take> {
+        self.examples.iter().chain(&self.variations)
+    }
+    pub fn can_learn(&self, take: &Take) -> bool {
+        self.variations.len() < MAX_TAKES - TAKES && self.related(take)
+    }
+    fn related(&self, take: &Take) -> bool {
+        // An additional example must agree with the original phrase.
+        // Never let a chain of corrections drift to a different word.
+        take.valid() && self.examples.iter().any(|old| old.consistent(take))
+    }
     pub fn valid(&self) -> bool {
-        let [a, b, c] = &self.0;
-        self.0.iter().all(Take::valid) && a.consistent(b) && a.consistent(c) && b.consistent(c)
+        let [a, b, c] = &self.examples;
+        self.examples.iter().all(Take::valid)
+            && a.consistent(b)
+            && a.consistent(c)
+            && b.consistent(c)
+            && self.variations.len() <= MAX_TAKES - TAKES
+            && self.variations.iter().all(|take| self.related(take))
     }
     fn threshold(&self) -> f32 {
-        let [a, b, c] = &self.0;
+        let [a, b, c] = &self.examples;
         let typical = (a.compare(b) + b.compare(c) + a.compare(c)) / 3.;
         // Allow some natural variation, with a ceiling on how permissive
         // three inconsistent examples can make the live recognizer.
-        (typical * 1.02 + 0.065).clamp(0.135, 0.216)
+        let balanced = (typical * 1.15 + 0.047).clamp(0.135, 0.236);
+        match self.sensitivity {
+            Sensitivity::Strict => balanced * 0.88,
+            Sensitivity::Balanced => balanced,
+            Sensitivity::More => (balanced * 1.13).min(0.27),
+        }
     }
     pub fn matches(&self, take: &Take) -> bool {
         // Private testing follows exactly the same sliding alignment as a call.
@@ -195,7 +243,7 @@ impl Word {
         // Test both directions. A shorter trigger can be a prefix of a
         // longer one even when the longer one was taught first.
         let recognizes = |word: &Self, examples: &Self| {
-            examples.0.iter().filter(|t| word.matches(t)).count() >= 2
+            examples.takes().filter(|t| word.matches(t)).take(2).count() >= 2
         };
         recognizes(self, other) || recognizes(other, self)
     }
@@ -224,6 +272,7 @@ struct Walk {
     costs: Vec<Cost>,
     reference: Vec<Feature>,
     center: [f32; DIM],
+    previous_score: f32,
 }
 // Partially remove the constant coloration of the owner's mic. Use the
 // same fixed reference for live speech so there is no running voice profile.
@@ -254,6 +303,7 @@ impl Walk {
             costs,
             reference,
             center,
+            previous_score: f32::INFINITY,
         }
     }
     fn step(&mut self, input: &Feature, spoken: Option<usize>) -> f32 {
@@ -311,7 +361,10 @@ impl Walk {
             *slot = best;
             left = best;
         }
-        if left.span * 3 < n * 2 || left.span * 2 > n * 3 {
+        // Speech in a sentence is often faster than an isolated recording.
+        // Keep the original consistency test for enrollment and old profiles.
+        let (low, high) = if sliding { (3, 5) } else { (2, 3) };
+        if left.span * high < n * low || left.span * low > n * high {
             return f32::INFINITY;
         }
         let score = left.cost / (n + left.span) as f32;
@@ -325,14 +378,14 @@ impl Walk {
 }
 
 struct Tracker {
-    rows: [Walk; TAKES],
+    rows: Vec<Walk>,
     threshold: f32,
     best: f32,
     spoken: usize,
 }
 impl Tracker {
     fn new(word: &Word) -> Self {
-        let rows = word.0.each_ref().map(Walk::new);
+        let rows = word.takes().map(Walk::new).collect();
         Self {
             rows,
             threshold: word.threshold(),
@@ -344,18 +397,25 @@ impl Tracker {
         self.spoken = 0;
         self.best = f32::INFINITY;
         for row in &mut self.rows {
+            row.previous_score = f32::INFINITY;
             row.costs.fill(NONE);
             row.costs[0] = START;
         }
     }
     fn step(&mut self, input: &Feature) -> f32 {
         self.spoken = self.spoken.saturating_add(usize::from(*input != QUIET));
-        let mut costs =
-            std::array::from_fn::<_, TAKES, _>(|i| self.rows[i].step(input, Some(self.spoken)));
-        costs.sort_unstable_by(f32::total_cmp);
-        // Require support from two takes. A single coincidental match
-        // or a particularly bad third recording must not decide the result.
-        (costs[0] + costs[1]) * 0.5 / self.threshold
+        let mut best = f32::INFINITY;
+        let mut second = f32::INFINITY;
+        for row in &mut self.rows {
+            // The final consonant can land one 20 ms frame earlier in one
+            // recording. Let two *different* examples agree across that edge.
+            let score = row.step(input, Some(self.spoken));
+            let cost = score.min(row.previous_score + 0.012);
+            row.previous_score = score;
+            second = second.min(best.max(cost));
+            best = best.min(cost);
+        }
+        (0.58 * best + 0.42 * second) / self.threshold
     }
 }
 
@@ -419,7 +479,10 @@ impl Detector {
             return None;
         }
         self.pending += 1;
-        if self.pending < DECISION_FRAMES {
+        // A clear match should complete before a quick push-to-talk release.
+        // Close competitors still get the full 100 ms to disambiguate.
+        let clear = best.0 <= 0.68 && next > best.0 + 0.30;
+        if self.pending < DECISION_FRAMES && !(clear && self.pending >= 3) {
             return None;
         }
         self.pending = 0;

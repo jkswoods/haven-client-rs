@@ -3,7 +3,7 @@
 use super::{editor::Scope, *};
 use crate::voice::{
     recording::Recording,
-    words::{Listener, Take, Word, TAKES},
+    words::{Listener, Sensitivity, Take, Word, MAX_TAKES, TAKES},
 };
 use std::path::PathBuf;
 mod panel;
@@ -14,7 +14,7 @@ use store::{Book, Rule};
 
 const LIMIT: usize = 8;
 const NAME_LIMIT: usize = 48;
-const COOLDOWN: Duration = Duration::from_secs(5);
+const COOLDOWN: Duration = Duration::from_millis(2500);
 const ECHO_TAIL: Duration = Duration::from_millis(450);
 
 #[derive(Default)]
@@ -24,6 +24,8 @@ struct Draft {
     path: String,
     filter: String,
     takes: Vec<Take>,
+    sensitivity: Sensitivity,
+    candidate: Option<Take>,
 }
 
 struct Live {
@@ -129,7 +131,8 @@ impl Triggers {
             draft.editing = index;
             draft.name = rule.name.clone();
             draft.path = rule.path.clone();
-            draft.takes = rule.word.0.to_vec();
+            draft.takes = rule.word.takes().cloned().collect();
+            draft.sensitivity = rule.word.sensitivity;
         } else if let Some(clip) = selected {
             draft.path = clip.path.clone();
         }
@@ -141,6 +144,7 @@ impl Triggers {
         let Some(draft) = &mut self.draft else {
             return false;
         };
+        draft.candidate = None;
         let take = match result.and_then(|samples| Take::learn(&samples).map_err(String::from)) {
             Ok(take) => take,
             Err(e) => {
@@ -149,14 +153,25 @@ impl Triggers {
             }
         };
         if testing {
-            let Ok(takes) = draft.takes.clone().try_into() else {
+            let Some(word) = Word::trained(&draft.takes, draft.sensitivity) else {
                 return false;
             };
-            if Word(takes).matches(&take) {
+            let matched = word.matches(&take);
+            if word.can_learn(&take) {
+                draft.candidate = Some(take);
+            }
+            if matched {
                 self.note = "Matched! Playing privately.".into();
                 return true;
             }
-            self.note = "No match. Try the same pace or record the examples again.".into();
+            self.note = if draft.candidate.is_some() {
+                "Nearly matched. Keep this example to teach Haven how you said it."
+            } else if draft.sensitivity != Sensitivity::More {
+                "No match. Try More sensitivity or record the phrase again."
+            } else {
+                "No match. Record the examples again at your usual speaking pace."
+            }
+            .into();
         } else if draft.takes.iter().any(|prev| !prev.consistent(&take)) {
             self.note = "That sounded different. Try the same phrase and pace.".into();
         } else if draft.takes.len() < TAKES {
@@ -172,13 +187,8 @@ impl Triggers {
         if !clips.iter().any(|c| c.path == draft.path && valid(&c.path)) {
             return Err("Choose an available sound.");
         }
-        let word = Word(
-            draft
-                .takes
-                .clone()
-                .try_into()
-                .map_err(|_| "Record three examples first.")?,
-        );
+        let word =
+            Word::trained(&draft.takes, draft.sensitivity).ok_or("Record three examples first.")?;
         if !word.valid() {
             return Err("Try recording the phrase again at a steady pace.");
         }
@@ -253,6 +263,13 @@ impl Board {
             .filter_map(|path| self.list.iter().position(|c| &c.path == path))
     }
     pub(super) fn pump_triggers(&mut self, ctx: &eg::Context, call: &Voice) {
+        if let Some(end) = self.triggers.until {
+            if let Some(wait) = end.checked_duration_since(Instant::now()) {
+                ctx.request_repaint_after(wait);
+            } else {
+                self.triggers.until = None;
+            }
+        }
         if call.audio.silent()
             || self.triggers.cooling()
             || self.prefs.level == 0

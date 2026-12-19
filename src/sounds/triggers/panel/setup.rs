@@ -197,7 +197,7 @@ impl Board {
         let ready = self.list.iter().any(|c| c.path == draft.path);
         let valid = ready && !draft.name.trim().is_empty();
         let takes = draft.takes.len();
-        let done = takes == TAKES;
+        let done = takes >= TAKES;
         ui.add_space(5.);
         eg::Frame::new()
             .fill(p.card)
@@ -221,12 +221,21 @@ impl Board {
                                 ui,
                                 p,
                                 i::ROTATE_CCW,
-                                "Record all three examples again",
+                                "Clear all examples and teach the phrase again",
                                 false,
                             )
                             .clicked()
                         {
                             action = Some(Action::Reset);
+                        }
+                        if takes > TAKES {
+                            let undo = ui.small_button(format!("+{}  ×", takes - TAKES));
+                            if w::hand(undo)
+                                .on_hover_text("Remove the last extra example")
+                                .clicked()
+                            {
+                                action = Some(Action::UndoExample);
+                            }
                         }
                         for i in (0..TAKES).rev() {
                             let (r, _) =
@@ -239,10 +248,40 @@ impl Board {
                         }
                     });
                 });
-                let message = if done {
+                if done {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        ui.label(R::new("Sensitivity").size(13.).color(p.secondary));
+                        for (mode, name, help) in [
+                            (
+                                Sensitivity::Strict,
+                                "Strict",
+                                "Use if similar words play this sound.",
+                            ),
+                            (
+                                Sensitivity::Balanced,
+                                "Balanced",
+                                "Recommended for most phrases.",
+                            ),
+                            (
+                                Sensitivity::More,
+                                "More",
+                                "Catch more variations. Similar words may also trigger the sound.",
+                            ),
+                        ] {
+                            let r = ui.selectable_value(&mut draft.sensitivity, mode, name);
+                            if w::hand(r).on_hover_text(help).changed() {
+                                t.note.clear();
+                            }
+                        }
+                    });
+                }
+                let message = if done && draft.sensitivity == Sensitivity::More {
+                    "More matches can include similar words. Test privately first."
+                } else if done {
                     "Test your phrase. Only you will hear the sound."
                 } else {
-                    "Say it on its own. Pause before and after."
+                    "Say it on its own. Vary your pace a little each time."
                 };
                 ui.label(R::new(message).size(13.).color(p.secondary));
                 ui.add_space(3.);
@@ -277,6 +316,15 @@ impl Board {
                         .clicked()
                     {
                         action = Some(Action::Record(done));
+                    }
+                    if done
+                        && takes < MAX_TAKES
+                        && draft.candidate.is_some()
+                        && w::hand(ui.button("Keep example"))
+                            .on_hover_text("Add this private test to your examples when you save.")
+                            .clicked()
+                    {
+                        action = Some(Action::KeepExample);
                     }
                     if self.playback.is_some()
                         && w::tool(ui, p, i::SQUARE_STOP, "Stop playback", true).clicked()

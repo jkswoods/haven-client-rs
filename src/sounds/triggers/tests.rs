@@ -49,7 +49,7 @@ fn private_training_is_explicit_and_saved_patterns_can_be_removed() {
     saved.edit(None, Some(&clip("second")));
     let d = saved.draft.as_mut().unwrap();
     d.name = "Also drum roll".into();
-    d.takes = word(false).0.to_vec();
+    d.takes = word(false).takes().cloned().collect();
     assert!(saved.commit(&[clip("second")]).is_err());
     saved.edit(Some(0), None);
     saved.draft.as_mut().unwrap().path = clip("second").path;
@@ -106,7 +106,7 @@ fn a_failed_write_stops_matching_and_preserves_the_draft_for_retry() {
     t.edit(None, Some(&clip("first")));
     let draft = t.draft.as_mut().unwrap();
     draft.name = "Victory".into();
-    draft.takes = word(false).0.to_vec();
+    draft.takes = word(false).takes().cloned().collect();
     assert!(t.commit(&[clip("first")]).is_err());
     assert!(!t.enabled() && t.draft.is_some() && t.problem.is_some());
     t.file = Some(path);
@@ -423,8 +423,15 @@ fn compact_soundboard_can_save_pause_resume_and_remove_without_manage_rights() {
     for n in [6, 7, 8] {
         app.board.triggers.finish_take(Ok(phrase(n, false)));
     }
+    click(&mut app, "More");
+    app.board.triggers.testing = true;
+    assert!(app.board.triggers.finish_take(Ok(phrase(8, false))));
+    click(&mut app, "Keep example");
     click(&mut app, "Save & enable");
     assert!(app.board.triggers.enabled());
+    let saved = Triggers::load("trigger-compact");
+    assert_eq!(saved.book.rules[0].word.sensitivity, Sensitivity::More);
+    assert_eq!(saved.book.rules[0].word.takes().count(), 4);
     click(&mut app, "Pause all");
     assert!(!app.board.triggers.enabled());
     click(&mut app, "Resume");
