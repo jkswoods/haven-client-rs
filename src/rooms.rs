@@ -480,6 +480,39 @@ impl App {
                     .desired_height(3.),
             );
         }
+        if self.addons.wheel() && joined {
+            ui.horizontal(|ui| {
+                let width = ui.available_width() - 37.;
+                if w::labeled(
+                    ui,
+                    p,
+                    i::AUDIO_LINES,
+                    "Soundboard",
+                    self.board.open,
+                    width,
+                    30.,
+                )
+                .on_hover_text("Browse sounds for this call")
+                .clicked()
+                {
+                    self.board.open_list();
+                }
+                if w::tool_at(
+                    ui,
+                    p,
+                    i::SQUARE_STOP,
+                    "Stop sound",
+                    false,
+                    28.,
+                    16.,
+                    p.secondary,
+                )
+                .clicked()
+                {
+                    self.board.stop(self.call.as_ref());
+                }
+            });
+        }
         if leave {
             self.call = None;
         }

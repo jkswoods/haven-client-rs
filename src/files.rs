@@ -170,7 +170,7 @@ impl Pending {
         }
     }
 }
-fn read(file: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn read(file: &Path) -> Result<Vec<u8>, String> {
     let input = fs::File::open(file).map_err(|_| "Couldn’t open the file.")?;
     if !input
         .metadata()

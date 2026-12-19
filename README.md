@@ -1,8 +1,8 @@
 # Haven Native
 
-An independent desktop client for self-hosted Haven. Rust and egui draw the interface in one window. The client connects directly to Haven over HTTPS and Socket.IO. It uses WebRTC and Opus for voice. No Electron, browser or system WebView is required.
+An independent desktop client for self-hosted Haven. Rust and egui draw the native interface. The client connects directly to Haven over HTTPS and Socket.IO. It uses WebRTC and Opus for voice. No Electron, browser or system WebView is required.
 
-**[Download Haven Native 0.0.2-alpha.2](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.2)** · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
+**[Download Haven Native 0.0.2-alpha.3](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.3)** · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
 
 ![Haven Native showing the server sidebar, a channel with a shared photo, emoji and the member list](docs/preview.png)
 
@@ -14,19 +14,39 @@ An independent desktop client for self-hosted Haven. Rust and egui draw the inte
 | --- | --- |
 | macOS on Apple silicon | `Haven-Native-macOS-arm64.dmg` or the matching ZIP |
 | macOS on Intel | `Haven-Native-macOS-x86_64.dmg` or the matching ZIP |
-| Windows x64 | `Haven-Native-Windows-x64.exe` (portable) |
+| Windows x64 | `Haven-Native-Windows-x64-Setup.exe` (per-user installer) or `Haven-Native-Windows-x64.exe` (portable) |
 | Linux x86_64 | `Haven-Native-Linux-x86_64.deb` or the matching `.tar.gz` |
 
-The macOS apps are ad hoc signed and lack Apple notarisation. The Windows executable is unsigned. Your OS may warn or block the download. Compare its SHA-256 digest with `SHA256SUMS.txt` on the same release. Linux builds target Ubuntu 24.04 and compatible distributions.
+The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare its SHA-256 digest with `SHA256SUMS.txt` on the same release. Linux builds target Ubuntu 24.04 and compatible distributions.
+
+On Windows, run **Setup** to add Haven Native to the Start menu and create an optional desktop shortcut. The portable EXE runs directly from a writable folder. On macOS, drag the app out of the disk image before opening it.
 
 ## Get started
 
-1. Enter the HTTPS address of your Haven server and sign in with an existing account. Enter your authenticator code if prompted. The **+** in the left rail adds another server. Click a server icon to switch. Addresses and server labels are saved locally. Sessions and drafts last until you sign out or quit.
-2. Open a channel and use **Enter** to send or **Shift+Enter** for a new line. Use the **+** beside the composer to attach a file, or drop a file into the chat. Click a photo to enlarge it. Hover a message to reply or react. Click an avatar for a profile.
-3. In **Voice settings**, choose devices, test your mic and speakers, adjust gain and sensitivity, or set up push-to-talk. Choose **Join voice** and allow microphone access when prompted. Push-to-talk uses a key while Haven has focus. Headphones help reduce echo. Direct calls can reveal your IP address to participants. Haven Native honours the server’s relay policy.
-4. Open **Soundboard** or press **Alt+Shift+S** while outside a text field. Choose a slice or press **1–8**. **Private preview** plays through your output device. **Play to voice** mixes the clip into your outgoing audio while unmuted in a channel that allows it. **Stop** cuts off the clip.
+1. Enter the HTTPS address of your Haven server and sign in with an existing account. Enter your authenticator code if prompted. The **+** in the left rail adds another server. Click a server icon to switch. Leave **Keep me signed in on this device** checked to restore your session after restarting.
+2. Open a channel and use **Enter** to send or **Shift+Enter** for a new line. Use the **+** beside the composer to attach a file, or drop a file into the chat. Click a photo to enlarge it. Hover a message to reply or react. Photos and link cards reserve space as they load. Click an avatar to open a profile beside it.
+3. In **Voice settings**, choose devices, test your mic and speakers, adjust gain and sensitivity, or set up push-to-talk. **Input mode** includes on-device noise suppression. Try **Balanced** first, **Strong** for more noise reduction or **Off** for the original signal. Choose **Join voice** and allow microphone access when prompted. Push-to-talk uses a key while Haven has focus. Headphones help reduce echo. Direct calls can reveal your IP address to participants. Haven Native honours the server’s relay policy.
+4. During a call, open **Soundboard** to browse sounds. Choose **Private preview** to listen or **Play to voice** to share in a channel that allows it.
 
 Use **Ctrl** on Windows and Linux or **⌘** on macOS with **K** to jump, **F** to search, **E** for emoji and **Shift+I** to attach an image from the clipboard. Type `:` for emoji suggestions or `@` for mentions.
+
+## Soundboard in calls and games
+
+**Alt+Shift+S** opens the soundboard outside a text field. In **Sounds**, select a clip and choose **Place on wheel**. Your eight slots and playback volume are saved for this server and account. You can rearrange them under **My wheel**. **Stop** ends playback.
+
+![Haven Native showing a waveform with a selected region, start and end times, volume and a private preview](docs/editor.png)
+
+With **Manage Soundboard** permission, open **Add sound** and choose an audio file up to 5 minutes and 32 MiB. Drag the handles or type start and end times, set the clip volume and preview the selection. The editor fits the selection to the server’s file size limit and the client’s 30-second playback limit. **Upload sound** shares the selected audio with the server. To change an existing sound’s volume for everyone, select it in **Sounds**, open its slider icon and save the new level.
+
+<img src="docs/soundboard.png" width="420" alt="Haven Native practising the in-game wheel with eight numbered sounds" />
+
+Enable the optional overlay under **In game**. Hold **Alt+Q** (**Option+Q** on macOS), point towards a sound and release. Return to the centre to cancel. If the game captures the pointer, press **1–8** while holding the shortcut, repeat a number to cancel or press **0** to stop. Keep the **In game** tab open to practise privately. Close the soundboard and join voice to share while unmuted. You can change the shortcut and wheel size.
+
+Use a windowed or borderless game. Exclusive fullscreen and some games can hide the overlay. On Linux, global shortcuts require X11. You can still use the soundboard inside Haven on Wayland.
+
+## Saved sign-in
+
+Each server gets a separate session in the system credential store (Windows Credential Manager, macOS Keychain or Linux Secret Service). Sign out or remove the server to forget the session. If the session expires or the credential store is unavailable, sign in manually. Haven Native saves neither your password nor an unlocked encryption key. After reopening, you may need to unlock **Encryption** in a private conversation.
 
 ## Direct messages
 
@@ -38,9 +58,9 @@ Private conversations use local search over loaded messages. Public link cards a
 
 ## Updating
 
-Install this build manually once if you have an older preview. Open **Updates** to **Check for updates** or change automatic checks and downloads. Automatic checks contact GitHub at startup and every six hours. Prerelease builds include prereleases by default.
+If you’re running a build older than 0.0.2-alpha.2, install manually once. Open **Updates** to **Check for updates** or change automatic checks and downloads. Automatic checks contact GitHub at startup and every six hours. Prerelease builds include prereleases by default.
 
-**Install and restart** verifies the signed manifest, version, platform, size and SHA-256 digest, then tests the new executable before replacing the old one. Finish any calls and save drafts before restarting. You’ll need to sign in again. Use a writable app folder on macOS or a portable executable on Windows or Linux. For managed Linux installations, download and install the new package from Releases.
+**Install and restart** verifies the signed manifest, version, platform, size and SHA-256 digest, then tests the new executable before replacing the old one. Finish any calls and save drafts before restarting. Use a writable app folder on macOS, the per-user installation or portable executable on Windows, or a writable binary on Linux. For managed Linux installations, download and install the new package from Releases.
 
 ## Themes and plugins
 
@@ -58,11 +78,11 @@ Channel chat includes history, search, drafts, typing indicators, pins, a member
 
 Forums are read-only. Use another Haven client for creating and managing groups, recovery of lost keys, registration, SSO, video, screen sharing and SFU calls. This alpha has no acoustic echo cancellation. The encryption implementation has interoperability tests and has not undergone an independent audit.
 
-We tested against a disposable Haven 4.32.0 server, including two-way Opus audio between native peers and between a native peer and Chromium. Those tests used generated audio on a local network. Hardware microphone quality, internet calls and TURN connectivity still need field testing.
+We tested against a disposable Haven 4.32.0 server, including two-way Opus audio between native peers and between a native peer and Chromium. Those tests used generated audio on a local network. Hardware microphone quality, internet calls, TURN connectivity and overlay behaviour in individual games still need field testing.
 
 ## Build and test
 
-Use stable Rust, a C/C++ toolchain and CMake. On Ubuntu, install `libasound2-dev libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake build-essential`. See the [build workflow](.github/workflows/native.yml) for the platform matrix.
+Use stable Rust, a C/C++ toolchain and CMake. On Ubuntu, install `libasound2-dev libdbus-1-dev libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake build-essential`. See the [build workflow](.github/workflows/native.yml) for the platform matrix.
 
 ```sh
 cargo fmt --check
@@ -73,6 +93,6 @@ cargo run --locked
 
 The [live tests](src/loopback.rs) are opt-in. Use only a disposable loopback Haven server with no external ICE servers, three disposable accounts in a shared voice-enabled channel, stock extensions, test images, custom emoji and soundboard clips. They create keys and a group, change presence, send and delete messages, upload files and join voice. Set `HAVEN_TEST_PORT`, `HAVEN_TEST_LOGIN`, `HAVEN_TEST_SECOND` and `HAVEN_TEST_THIRD`. The last three values are paths to private login JSON files outside this repository. For the interoperability test, install Node.js and set `HAVEN_E2E_JS` to an absolute trusted path to Haven’s `public/js/e2e.js` beside `e2e-group.js`. Run `cargo test --locked -- --ignored --test-threads=1`. Set `HAVEN_VERIFY_RELEASE` to a published version without its leading v to verify the download for the current platform.
 
-Pushing a `v` tag matching the package version builds and tests four targets. The workflow publishes seven packages, checksums, third-party notices, `updates.json` and its Ed25519 signature together on GitHub Releases. Only the signing step receives the repository secret `HAVEN_RELEASE_SIGNING_KEY`. Forks need their own signing key and public key, and their own release URLs in `src/updates/release.rs`. Prerelease versions are marked as such. A manual workflow run only creates build artifacts.
+Pushing a `v` tag matching the package version builds and tests four targets. The workflow publishes eight packages, checksums, third-party notices, `updates.json` and its Ed25519 signature together on GitHub Releases. Only the signing step receives the repository secret `HAVEN_RELEASE_SIGNING_KEY`. Forks need their own signing key and public key, and their own release URLs in `src/updates/release.rs`. Prerelease versions are marked as such. A manual workflow run only creates build artifacts.
 
 [AGPL-3.0-only](LICENSE) · [Artwork and font credits](assets/CREDITS.md) · [Third-party notices](THIRD-PARTY-NOTICES.txt)

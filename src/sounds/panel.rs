@@ -1,4 +1,4 @@
-use super::{platform::Modifier, *};
+use super::{editor::Scope, platform::Modifier, *};
 use crate::chat::preview;
 const DIGITS: [eg::Key; COUNT] = [
     eg::Key::Num1,
@@ -12,7 +12,9 @@ const DIGITS: [eg::Key; COUNT] = [
 ];
 
 impl Board {
-    fn library_panel(&mut self, ui: &mut eg::Ui, p: Palette, height: f32) {
+    fn library_panel(&mut self, ui: &mut eg::Ui, p: Palette, height: f32, scope: &Scope<'_>) {
+        let full = self.tab == Tab::Library;
+        let mut visible = vec![];
         ui.set_width(ui.available_width());
         let search = ui.add(
             eg::TextEdit::singleline(&mut self.query)
@@ -28,32 +30,67 @@ impl Board {
             .filter(|(_, c)| filter.is_empty() || c.name.to_lowercase().contains(&filter))
             .map(|(id, _)| id)
             .collect::<Vec<_>>();
+        // Never send a previously selected clip that a new search has hidden.
+        if full && search.changed() && self.selected.is_some_and(|id| !ids.contains(&id)) {
+            self.deselect();
+        }
+        let tuning = full && self.selected.is_some() && scope.manage && self.tuning;
         if search.lost_focus() && ui.input(|i| i.key_pressed(eg::Key::Enter)) {
             if let Some(id) = ids.first() {
                 self.select(*id)
             }
         }
         ui.add_space(3.);
-        w::caption(ui, p, &format!("Server sounds   ·   {}", ids.len()));
+        ui.horizontal(|ui| {
+            w::caption(ui, p, &format!("Server sounds   ·   {}", ids.len()));
+            if full {
+                ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                    let active = scope.allowed && scope.call.is_some_and(|c| !c.audio.silent());
+                    let (label, color) = if active {
+                        ("Sharing available", p.accent)
+                    } else {
+                        ("Preview only", p.muted)
+                    };
+                    ui.label(R::new(label).size(12.).color(color));
+                    ui.label(w::glyph(
+                        if active { i::RADIO } else { i::HEADPHONES },
+                        14.,
+                        color,
+                    ));
+                });
+            }
+        });
         if ids.is_empty() && self.loading.is_none() && !filter.is_empty() {
             ui.colored_label(p.muted, "No matching sounds.");
         }
         if self.loading.is_some() {
             ui.spinner();
         }
+        // Leave a whole number of rows visible at rest. When scrolling we
+        // still clip at the list boundary so controls below remain clear.
+        let row_height = if full { 42. } else { 38. };
+        let gap = ui.spacing().item_spacing.y;
+        let space = height - 74. - if tuning { 42. } else { 0. };
+        let rows = ((space + gap) / (row_height + gap)).floor().max(1.);
         eg::ScrollArea::vertical()
-            .id_salt("sounds")
+            .id_salt(("sounds", full))
             .auto_shrink([false, false])
-            .max_height(height - 72.)
-            .show_rows(ui, 38., ids.len(), |ui, range| {
+            .max_height(rows * (row_height + gap) - gap)
+            .show_rows(ui, if full { 42. } else { 38. }, ids.len(), |ui, range| {
                 for index in range {
                     let id = ids[index];
+                    if full {
+                        visible.push(id);
+                    }
                     let clip = &self.list[id];
                     let number = self.position(id);
-                    let (rect, response) = ui.allocate_exact_size(
-                        eg::vec2(ui.available_width() - 6., 38.),
-                        eg::Sense::click(),
+                    let (rect, _) = ui.allocate_exact_size(
+                        eg::vec2(ui.available_width() - 6., if full { 42. } else { 38. }),
+                        eg::Sense::hover(),
                     );
+                    let row = rect;
+                    let response =
+                        ui.interact(row, ui.id().with(("select", id)), eg::Sense::click());
                     let selected = self.selected == Some(id);
                     let tint = number.map_or(p.muted, radial::colour);
                     let draw = ui.painter();
@@ -77,7 +114,21 @@ impl Board {
                     } else {
                         w::icon(draw, icon, i::MUSIC_2, 16., p.muted);
                     }
-                    let right = rect.right_center() - eg::vec2(10., 0.);
+                    let right = row.right_center() - eg::vec2(10., 0.);
+                    let mut extra = 0.;
+                    if full && row.width() > 360. {
+                        extra = 100.;
+                        if let Some(clip) = self.audio(id) {
+                            radial::waveform(
+                                draw,
+                                right - eg::vec2(140., 0.),
+                                &clip.peaks,
+                                82.,
+                                17.,
+                                if selected { p.accent } else { tint },
+                            );
+                        }
+                    }
                     let (caption, ink) = match self.sample(id) {
                         Some(Sample::Ready(a)) => (format!("{:.1}s", a.duration()), p.muted),
                         Some(Sample::Loading(_)) => ("…".into(), p.muted),
@@ -92,7 +143,8 @@ impl Board {
                         ink,
                     );
                     let pos = icon + eg::vec2(20., 0.);
-                    let available = right.x - pos.x - if caption.is_empty() { 0. } else { 53. };
+                    let available =
+                        right.x - pos.x - extra - if caption.is_empty() { 0. } else { 53. };
                     let mut text = eg::text::LayoutJob::simple_singleline(
                         clip.name.clone(),
                         eg::FontId::proportional(14.),
@@ -108,6 +160,13 @@ impl Board {
                     }
                 }
             });
+        if full {
+            self.visible_sounds(visible);
+            if tuning && self.tuning {
+                ui.add_space(3.);
+                self.volume_bar(ui, p, scope);
+            }
+        }
     }
     fn wheel_panel(&mut self, ui: &mut eg::Ui, p: Palette, height: f32) {
         let (rect, r) =
@@ -211,18 +270,16 @@ impl Board {
             ui.colored_label(p.muted,format!("{ready} of {COUNT} slots ready   ·   Saved for this server"));
         });
     }
-    fn footer(
-        &mut self,
-        ui: &mut eg::Ui,
-        p: Palette,
-        call: Option<&Voice>,
-        allowed: bool,
-        output: &str,
-    ) {
+    fn footer(&mut self, ui: &mut eg::Ui, p: Palette, scope: &Scope<'_>) {
+        let call = scope.call;
+        let allowed = scope.allowed;
+        let output = scope.output;
         let width = ui.available_width();
         let ready = self.selected.filter(|id| self.audio(*id).is_some());
         let selected = self.selected.and_then(|id| self.list.get(id));
-        let message = if self.assigning {
+        let message = if self.tab == Tab::Game {
+            "Wheel volume".to_owned()
+        } else if self.assigning {
             format!(
                 "Choose a slot for {}",
                 selected.map_or("this sound", |c| &c.name)
@@ -245,10 +302,14 @@ impl Board {
         } else if !allowed {
             "Join a voice channel to share sounds.".into()
         } else {
-            "Choose a sound or press 1–8.".into()
+            if self.tab == Tab::Library {
+                "Choose a sound.".into()
+            } else {
+                "Choose a sound or press 1–8.".into()
+            }
         };
         ui.horizontal(|ui| {
-            let limit = ((width - 205.) / 8.).max(13.) as usize;
+            let limit = ((width - if width > 600. { 290. } else { 205. }) / 8.).max(13.) as usize;
             ui.label(
                 bold(preview(&message, limit), 14.).color(if self.assigning {
                     p.accent
@@ -259,7 +320,11 @@ impl Board {
             .on_hover_text(message);
             ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
                 ui.spacing_mut().slider_width = 88.;
-                ui.add(eg::Slider::new(&mut self.prefs.level, 0..=100).suffix("%"));
+                ui.add(eg::Slider::new(&mut self.prefs.level, 0..=100).suffix("%"))
+                    .on_hover_text("Your playback volume for previews and sounds sent to voice.");
+                if width > 600. && self.tab != Tab::Game {
+                    ui.label(R::new("Playback").size(13.).color(p.secondary));
+                }
                 ui.label(w::glyph(i::VOLUME_2, 17., p.muted));
             });
         });
@@ -300,6 +365,19 @@ impl Board {
                             self.place(n, None);
                         }
                     }
+                    if self.tab == Tab::Library
+                        && scope.manage
+                        && w::tool(
+                            ui,
+                            p,
+                            i::SLIDERS_HORIZONTAL,
+                            "Edit this clip’s server volume",
+                            self.tuning,
+                        )
+                        .clicked()
+                    {
+                        self.tuning = !self.tuning;
+                    }
                 } else {
                     ui.colored_label(
                         p.muted,
@@ -324,9 +402,9 @@ impl Board {
                                 ui,
                                 p,
                                 i::RADIO,
-                                if compact { "Share" } else { "Play to voice" },
+                                if compact { "To voice" } else { "Play to voice" },
                                 can_share,
-                                if compact { 93. } else { 141. },
+                                if compact { 102. } else { 141. },
                                 36.,
                             )
                         })
@@ -345,18 +423,23 @@ impl Board {
                     }
                     let preview = ui
                         .add_enabled_ui(ready.is_some(), |ui| {
-                            if compact {
+                            if width < 416. {
                                 w::tool(ui, p, i::HEADPHONES, "Private preview", false)
                             } else {
                                 w::labeled(
                                     ui,
                                     p,
                                     i::HEADPHONES,
-                                    "Private preview",
+                                    if compact {
+                                        "Preview"
+                                    } else {
+                                        "Private preview"
+                                    },
                                     false,
-                                    157.,
+                                    if compact { 104. } else { 157. },
                                     36.,
                                 )
+                                .on_hover_text("Listen privately on this device")
                             }
                         })
                         .inner;
@@ -368,7 +451,9 @@ impl Board {
                         }
                     }
                 }
-                if w::tool(ui, p, i::SQUARE_STOP, "Stop playback", false).clicked() {
+                if self.playback.is_some()
+                    && w::tool(ui, p, i::SQUARE_STOP, "Stop playback", false).clicked()
+                {
                     self.stop(call)
                 }
             });
@@ -378,6 +463,14 @@ impl Board {
 impl App {
     pub fn show_board(&mut self, ctx: &eg::Context, p: Palette) {
         let allowed = self.board_ready();
+        let scope = Scope {
+            host: &self.host,
+            token: &self.token,
+            output: &self.devices.devices.output,
+            call: self.call.as_ref(),
+            allowed,
+            manage: upload::allowed(&self.identity),
+        };
         let b = &mut self.board;
         if !self.addons.wheel() {
             b.open = false;
@@ -397,6 +490,14 @@ impl App {
         }
         if !b.open {
             return;
+        }
+        if !scope.manage {
+            b.tuning = false;
+            if b.tab == Tab::Add {
+                b.stop(scope.call);
+                b.open_list();
+                b.hint = "You need Manage Soundboard permission to upload.".into();
+            }
         }
         let before = b.prefs.clone();
         let response = eg::Modal::new("wheel".into())
@@ -419,23 +520,23 @@ impl App {
                     });
                 });
                 ui.horizontal(|ui| {
-                    if b.tab == Tab::Library && !compact {
-                        b.tab = Tab::Wheel;
-                    }
                     for (tab, label) in [
-                        (Tab::Wheel, "My wheel"),
                         (Tab::Library, "Sounds"),
+                        (Tab::Wheel, "My wheel"),
                         (Tab::Game, "In game"),
+                        (Tab::Add, "Add sound"),
                     ] {
-                        if tab == Tab::Library && !compact {
+                        if tab == Tab::Add && !scope.manage {
                             continue;
                         }
                         if w::hand(ui.selectable_value(&mut b.tab, tab, label)).changed() {
+                            b.tuning = false;
                             b.assigning = false;
                         }
                     }
                     ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                        if b.prefs.enabled && b.tab != Tab::Game && !compact {
+                        if b.prefs.enabled && matches!(b.tab, Tab::Library | Tab::Wheel) && !compact
+                        {
                             w::keycap(ui, p, &b.prefs.shortcut.label());
                             ui.colored_label(p.muted, "In game");
                         }
@@ -445,19 +546,19 @@ impl App {
                 ui.allocate_ui(eg::vec2(width, height), |ui| {
                     if b.tab == Tab::Game {
                         b.game_panel(ui, p, height);
+                    } else if b.tab == Tab::Add {
+                        b.add_panel(ui, p, height, &scope);
+                    } else if b.tab == Tab::Library {
+                        b.library_panel(ui, p, height, &scope);
                     } else if compact {
-                        if b.tab == Tab::Library {
-                            b.library_panel(ui, p, height)
-                        } else {
-                            b.wheel_panel(ui, p, height)
-                        }
+                        b.wheel_panel(ui, p, height);
                     } else {
                         let left = (width - height - 16.).clamp(230., 305.);
                         ui.horizontal_top(|ui| {
                             ui.allocate_ui_with_layout(
                                 eg::vec2(left, height),
                                 eg::Layout::top_down(eg::Align::Min),
-                                |ui| b.library_panel(ui, p, height),
+                                |ui| b.library_panel(ui, p, height, &scope),
                             );
                             ui.allocate_ui_with_layout(
                                 eg::vec2(ui.available_width(), height),
@@ -467,15 +568,12 @@ impl App {
                         });
                     }
                 });
+                if b.tab == Tab::Add {
+                    return;
+                }
                 ui.add_space(6.);
                 ui.separator();
-                b.footer(
-                    ui,
-                    p,
-                    self.call.as_ref(),
-                    allowed,
-                    &self.devices.devices.output,
-                );
+                b.footer(ui, p, &scope);
             });
         if response.should_close() {
             if b.assigning {

@@ -225,7 +225,11 @@ impl App {
                 self.board.stop(self.call.as_ref());
                 self.board.invalidate();
             }
+            "server-setting-changed" if s(data, "key") == "max_sound_kb" => {
+                self.board.configure(&json!({"max_sound_kb":data["value"]}));
+            }
             "server-settings" => {
+                self.board.configure(data);
                 self.nav.icon = s(data, "server_icon").into();
                 self.nav.banner = s(data, "server_banner").into();
                 self.nav.server = preview(

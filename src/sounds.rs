@@ -1,10 +1,12 @@
 //! The soundboard fetches the same authenticated library as Haven. A private
 //! preview never enters the capture queue. Sharing is a separate user action.
 mod deck;
+mod editor;
 mod overlay;
 mod panel;
 mod platform;
 mod radial;
+mod upload;
 use crate::{
     eg, icons as i, protocol, s,
     theme::{bold, Palette},
@@ -83,6 +85,9 @@ pub fn audio_file(host: &str, token: &str, path: &str) -> Result<Vec<f32>, Strin
         .map_err(|_| "Unable to decode this sound. Try an MP3 or WAV clip.".to_string())
 }
 fn decode(raw: Vec<u8>, path: &str) -> Result<Vec<f32>, ()> {
+    decode_limit(raw, path, 30)
+}
+fn decode_limit(raw: Vec<u8>, path: &str, seconds: usize) -> Result<Vec<f32>, ()> {
     let stream = MediaSourceStream::new(Box::new(Cursor::new(raw)), Default::default());
     let mut hint = Hint::new();
     if let Some((_, ext)) = path.rsplit_once('.') {
@@ -97,9 +102,12 @@ fn decode(raw: Vec<u8>, path: &str) -> Result<Vec<f32>, ()> {
     let mut codec = default::get_codecs()
         .make(&track.codec_params, &Default::default())
         .map_err(|_| ())?;
-    let mut mono = vec![];
+    let mut pcm = vec![];
     let mut rate = 0;
-    for _ in 0..10000 {
+    let mut seen = 0usize;
+    let mut previous = 0.;
+    let limit = seconds * RATE as usize;
+    for _ in 0..60000 {
         let Ok(packet) = reader.next_packet() else {
             break;
         };
@@ -120,34 +128,34 @@ fn decode(raw: Vec<u8>, path: &str) -> Result<Vec<f32>, ()> {
         {
             return Err(());
         }
+        if rate != 0 && rate != spec.rate {
+            return Err(());
+        }
         rate = spec.rate;
         let mut buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
         buf.copy_interleaved_ref(decoded);
         for frame in buf.samples().chunks_exact(count) {
             let x = frame.iter().sum::<f32>() / count as f32;
-            mono.push(if x.is_finite() { x.clamp(-1., 1.) } else { 0. });
-        }
-        if mono.len() > rate as usize * 30 {
-            return Err(());
+            let sample = if x.is_finite() { x.clamp(-1., 1.) } else { 0. };
+            // Resample while decoding so long, high-rate sources don't need
+            // a second, full-length allocation at the original sample rate.
+            while pcm.len() as u64 * rate as u64 <= seen as u64 * RATE as u64 {
+                if pcm.len() >= limit {
+                    return Err(());
+                }
+                let gap = seen as u64 * RATE as u64 - pcm.len() as u64 * rate as u64;
+                pcm.push(sample + (previous - sample) * (gap as f32 / RATE as f32));
+            }
+            previous = sample;
+            seen += 1;
         }
     }
-    if mono.is_empty() || rate == 0 {
+    if pcm.is_empty() {
         return Err(());
     }
-    let len = mono.len() * RATE as usize / rate as usize;
-    if len > RATE as usize * 30 {
-        return Err(());
-    }
-    Ok((0..len)
-        .map(|n| {
-            let pos = n as f64 * rate as f64 / RATE as f64;
-            let i = pos as usize;
-            let first = mono[i];
-            let last = mono.get(i + 1).copied().unwrap_or(first);
-            first + (last - first) * pos.fract() as f32
-        })
-        .collect())
+    Ok(pcm)
 }
+
 pub use deck::Board;
 use deck::*;
 pub use overlay::Overlay;

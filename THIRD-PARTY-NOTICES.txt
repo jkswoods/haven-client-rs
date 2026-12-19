@@ -362,6 +362,7 @@ time-core 0.1.9    MIT OR Apache-2.0    4bf96504d6e83c, 7fdbca77dec670
 tiny-skia 0.12.0    BSD-3-Clause    b6300e2c10f165
 tiny-skia-path 0.12.0    BSD-3-Clause    b6300e2c10f165
 tinystr 0.8.5    Unicode-3.0    cde87abe221f41
+tinyvec 1.13.3    Zlib OR Apache-2.0 OR MIT    283ea6cc2997a1, 943f36fd309fb5, bccaa8b6c09f94
 tokio 1.54.2    MIT    3e1bef82aa0dfe
 tokio-util 0.7.20    MIT    3e1bef82aa0dfe
 tracing 0.1.45    MIT    c1e08ee9a7288b
@@ -372,6 +373,7 @@ tungstenite 0.28.0    MIT OR Apache-2.0    954f335b8baf5e, a69edb2155ca65
 turn 0.11.0    MIT OR Apache-2.0    6c20917694e80c, 954f335b8baf5e
 typenum 1.20.1    MIT OR Apache-2.0    65dc2a869ff7fe, 87ebb37988efc3, db11fec9946737
 unicase 2.10.0    MIT OR Apache-2.0    05f344491a7d18, 954f335b8baf5e
+unicode-normalization 0.1.26    (MIT OR Apache-2.0) AND Unicode-3.0    033a9383ff21d1, 361d7912957842, 954f335b8baf5e
 unicode-segmentation 1.14.0    MIT OR Apache-2.0    033a9383ff21d1, 954f335b8baf5e
 universal-hash 0.5.1    MIT OR Apache-2.0    7cfd98aeed13ac, e8541ea93f027a
 untrusted 0.9.0    ISC    a1fff344297822
@@ -652,7 +654,7 @@ limitations under the License.
 
 ========================================================================
 033a9383ff21d1
-unicode-segmentation 1.14.0
+unicode-normalization 0.1.26, unicode-segmentation 1.14.0
 
 Copyright (c) 2015 The Rust Project Developers
 
@@ -2740,7 +2742,7 @@ DEALINGS IN THE SOFTWARE.
 
 ========================================================================
 283ea6cc2997a1
-as-raw-xcb-connection 1.0.1, cpal 0.16.0, encoding_rs 0.8.44, kurbo 0.13.2, nohash-hasher 0.2.0, polycool 0.4.0, rustls-platform-verifier 0.7.1, siphasher 1.0.5, static_assertions 1.1.0, substring 1.4.5, ureq 3.6.0, ureq-proto 0.7.2, utf8_iter 1.1.0, utf_types 1.0.0, waitgroup 0.1.2, x11rb 0.13.2, x11rb-protocol 0.13.2, zeroize 1.9.2, zune-core 0.5.5, zune-jpeg 0.5.17
+as-raw-xcb-connection 1.0.1, cpal 0.16.0, encoding_rs 0.8.44, kurbo 0.13.2, nohash-hasher 0.2.0, polycool 0.4.0, rustls-platform-verifier 0.7.1, siphasher 1.0.5, static_assertions 1.1.0, substring 1.4.5, tinyvec 1.13.3, ureq 3.6.0, ureq-proto 0.7.2, utf8_iter 1.1.0, utf_types 1.0.0, waitgroup 0.1.2, x11rb 0.13.2, x11rb-protocol 0.13.2, zeroize 1.9.2, zune-core 0.5.5, zune-jpeg 0.5.17
 
 Apache License
                            Version 2.0, January 2004
@@ -3772,6 +3774,50 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+========================================================================
+361d7912957842
+unicode-normalization 0.1.26
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2023 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
 
 ========================================================================
 37412fff76e3ad
@@ -11089,7 +11135,7 @@ SOFTWARE.
 
 ========================================================================
 943f36fd309fb5
-bytemuck 1.25.2
+bytemuck 1.25.2, tinyvec 1.13.3
 
 Copyright (c) 2019 Daniel "Lokathor" Gee.
 
@@ -11136,7 +11182,7 @@ DEALINGS IN THE SOFTWARE.
 
 ========================================================================
 954f335b8baf5e
-ahash 0.8.17, arc-swap 1.9.5, arrayvec 0.7.9, asn1-rs 0.6.2, atomic-waker 1.1.2, base64 0.22.1, base64 0.23.1, bitflags 1.3.2, bitflags 2.13.2, cfg-if 1.0.5, cgl 0.3.2, core-foundation 0.10.1, core-foundation 0.9.4, core-foundation-sys 0.8.7, core-graphics 0.23.2, core-graphics-types 0.1.3, core_detect 1.0.0, coreaudio-rs 0.13.0, crc-catalog 2.5.0, crossbeam-channel 0.5.17, crossbeam-utils 0.8.23, dasp_sample 0.11.0, data-url 0.3.2, dbus-secret-service 4.2.1, der-parser 9.0.0, dtls 0.13.0, ecolor 0.31.1, eframe 0.31.1, egui 0.31.1, egui-winit 0.31.1, egui_glow 0.31.1, emath 0.31.1, epaint 0.31.1, epaint_default_fonts 0.31.1, equivalent 1.0.3, errno 0.3.15, fastrand 2.5.0, ff 0.13.1, filetime 0.2.30, flate2 1.1.11, form_urlencoded 1.2.3, gethostname 1.1.0, gif 0.14.2, global-hotkey 0.11.0, glow 0.16.0, group 0.13.0, hashbrown 0.16.1, httparse 1.10.1, idna 1.1.0, idna_adapter 1.2.2, interceptor 0.15.0, keyboard-types 0.8.3, lazy_static 1.5.1, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, lock_api 0.4.14, log 0.4.35, num 0.4.3, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2, num-traits 0.2.19, oid-registry 0.7.1, once_cell 1.21.4, openssl-probe 0.2.2, opus 0.3.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, png 0.18.1, polling 3.12.0, pollster 1.0.3, primal-check 0.3.4, profiling 1.0.18, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, roxmltree 0.21.3, rtcp 0.14.0, rtp 0.14.0, rusticata-macros 4.1.0, rustix 0.38.44, rustix 1.1.6, rustls 0.23.49, rustls-native-certs 0.8.5, scoped-tls 1.0.1, scopeguard 1.2.0, sdp 0.10.0, security-framework 3.7.0, security-framework-sys 2.17.0, signal-hook-registry 1.4.9, simplecss 0.2.2, smallvec 1.16.6, smol_str 0.2.2, socket2 0.5.10, socket2 0.6.7, stable_deref_trait 1.2.1, stun 0.9.0, svgtypes 0.16.2, tar 0.4.47, tempfile 3.27.0, ttf-parser 0.25.1, tungstenite 0.28.0, turn 0.11.0, unicase 2.10.0, unicode-segmentation 1.14.0, url 2.5.9, uuid 1.29.3, webrtc 0.14.0, webrtc-data 0.12.0, webrtc-ice 0.14.0, webrtc-mdns 0.10.0, webrtc-sctp 0.13.0, webrtc-srtp 0.16.0, webrtc-util 0.12.0, weezl 0.1.12, x509-parser 0.16.0, yasna 0.5.2
+ahash 0.8.17, arc-swap 1.9.5, arrayvec 0.7.9, asn1-rs 0.6.2, atomic-waker 1.1.2, base64 0.22.1, base64 0.23.1, bitflags 1.3.2, bitflags 2.13.2, cfg-if 1.0.5, cgl 0.3.2, core-foundation 0.10.1, core-foundation 0.9.4, core-foundation-sys 0.8.7, core-graphics 0.23.2, core-graphics-types 0.1.3, core_detect 1.0.0, coreaudio-rs 0.13.0, crc-catalog 2.5.0, crossbeam-channel 0.5.17, crossbeam-utils 0.8.23, dasp_sample 0.11.0, data-url 0.3.2, dbus-secret-service 4.2.1, der-parser 9.0.0, dtls 0.13.0, ecolor 0.31.1, eframe 0.31.1, egui 0.31.1, egui-winit 0.31.1, egui_glow 0.31.1, emath 0.31.1, epaint 0.31.1, epaint_default_fonts 0.31.1, equivalent 1.0.3, errno 0.3.15, fastrand 2.5.0, ff 0.13.1, filetime 0.2.30, flate2 1.1.11, form_urlencoded 1.2.3, gethostname 1.1.0, gif 0.14.2, global-hotkey 0.11.0, glow 0.16.0, group 0.13.0, hashbrown 0.16.1, httparse 1.10.1, idna 1.1.0, idna_adapter 1.2.2, interceptor 0.15.0, keyboard-types 0.8.3, lazy_static 1.5.1, linux-raw-sys 0.12.1, linux-raw-sys 0.4.15, lock_api 0.4.14, log 0.4.35, num 0.4.3, num-bigint 0.4.8, num-complex 0.4.6, num-integer 0.1.47, num-iter 0.1.46, num-rational 0.4.2, num-traits 0.2.19, oid-registry 0.7.1, once_cell 1.21.4, openssl-probe 0.2.2, opus 0.3.1, parking_lot 0.12.5, parking_lot_core 0.9.12, percent-encoding 2.3.2, png 0.18.1, polling 3.12.0, pollster 1.0.3, primal-check 0.3.4, profiling 1.0.18, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, roxmltree 0.21.3, rtcp 0.14.0, rtp 0.14.0, rusticata-macros 4.1.0, rustix 0.38.44, rustix 1.1.6, rustls 0.23.49, rustls-native-certs 0.8.5, scoped-tls 1.0.1, scopeguard 1.2.0, sdp 0.10.0, security-framework 3.7.0, security-framework-sys 2.17.0, signal-hook-registry 1.4.9, simplecss 0.2.2, smallvec 1.16.6, smol_str 0.2.2, socket2 0.5.10, socket2 0.6.7, stable_deref_trait 1.2.1, stun 0.9.0, svgtypes 0.16.2, tar 0.4.47, tempfile 3.27.0, ttf-parser 0.25.1, tungstenite 0.28.0, turn 0.11.0, unicase 2.10.0, unicode-normalization 0.1.26, unicode-segmentation 1.14.0, url 2.5.9, uuid 1.29.3, webrtc 0.14.0, webrtc-data 0.12.0, webrtc-ice 0.14.0, webrtc-mdns 0.10.0, webrtc-sctp 0.13.0, webrtc-srtp 0.16.0, webrtc-util 0.12.0, weezl 0.1.12, x509-parser 0.16.0, yasna 0.5.2
 
 Apache License
                         Version 2.0, January 2004
@@ -13495,6 +13541,16 @@ AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR 
 WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
 NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
+
+========================================================================
+bccaa8b6c09f94
+tinyvec 1.13.3
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ========================================================================
 bdcd4825d5221f

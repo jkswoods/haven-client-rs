@@ -117,6 +117,16 @@ impl Endpoint {
         );
         Self { voice, rx }
     }
+    fn pump_for(&mut self, other: &mut Self, ms: u64, hold: bool) -> u64 {
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < deadline {
+            self.voice.audio.hold(hold);
+            self.poll();
+            other.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        other.voice.snapshot().audible
+    }
     fn poll(&mut self) {
         for evt in self.rx.try_iter() {
             match evt {
@@ -175,6 +185,7 @@ fn native_voice_round_trip() {
         std::thread::sleep(Duration::from_millis(10));
     }
     a.voice.mute(true);
+    assert!(crate::sounds::Board::fixture_playback(&a.voice, false).is_err());
     let mut run = |ms| {
         let until = Instant::now() + Duration::from_millis(ms);
         while Instant::now() < until {
@@ -199,23 +210,33 @@ fn native_voice_round_trip() {
         ..Default::default()
     };
     prefs.input.push = true;
+    prefs.input.suppression = crate::voice::process::Suppression::Strong;
     a.voice.apply(&prefs, 65, true);
     a.voice.mute(false);
-    let mut run = |ms, hold| {
-        let deadline = Instant::now() + Duration::from_millis(ms);
-        while Instant::now() < deadline {
-            a.voice.audio.hold(hold);
-            a.poll();
-            b.poll();
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        b.voice.snapshot().audible
-    };
-    let quiet = run(320, false);
-    assert_eq!(quiet, run(420, false));
-    assert!(run(600, true) > quiet + 5, "push-to-talk did not open");
-    let quiet = run(400, false);
-    assert_eq!(quiet, run(320, false));
+    let quiet = a.pump_for(&mut b, 320, false);
+    assert_eq!(quiet, a.pump_for(&mut b, 420, false));
+    assert!(
+        a.pump_for(&mut b, 600, true) > quiet + 5,
+        "push-to-talk did not open"
+    );
+    let quiet = a.pump_for(&mut b, 400, false);
+    assert_eq!(quiet, a.pump_for(&mut b, 320, false));
+    // Private playback cannot reach the peer. A deliberate share bypasses
+    // the mic gate and denoiser, but never mute or deafen.
+    crate::sounds::Board::fixture_playback(&a.voice, true).unwrap();
+    assert_eq!(
+        quiet,
+        a.pump_for(&mut b, 660, false),
+        "private preview leaked into the call"
+    );
+    crate::sounds::Board::fixture_playback(&a.voice, false).unwrap();
+    assert!(
+        a.pump_for(&mut b, 660, false) > quiet + 6,
+        "soundboard never reached the peer"
+    );
+    a.voice.deafen(true);
+    assert!(crate::sounds::Board::fixture_playback(&a.voice, false).is_err());
+    a.voice.deafen(false);
     assert_eq!(
         a.voice
             .audio

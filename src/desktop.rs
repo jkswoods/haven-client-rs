@@ -1038,6 +1038,7 @@ fn busy(app: &App) -> bool {
         || app.files.pending.is_some()
         || !app.files.attachments.is_empty()
         || app.files.busy()
+        || app.board.busy()
         || app.nav.edit.is_some()
 }
 fn resize(ctx: &eg::Context) {

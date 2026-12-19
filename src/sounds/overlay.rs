@@ -18,7 +18,11 @@ struct Route {
 impl Route {
     fn new(app: &App) -> Option<Self> {
         let b = &app.board;
-        if !app.connected || !app.addons.wheel() || !b.prefs.enabled {
+        if !app.connected
+            || !app.addons.wheel()
+            || !b.prefs.enabled
+            || (b.open && b.tab == Tab::Add)
+        {
             return None;
         }
         let private = b.open && b.tab == Tab::Game;
@@ -96,7 +100,9 @@ impl Aim {
     }
     fn key(&mut self, id: usize) {
         self.choice = (!self.keyed || self.choice != Some(id)).then_some(id);
-        self.keyed = self.choice.is_some();
+        // Stay in keyboard mode after a second press cancels the selection.
+        // Pointer drift in the game must never undo an intentional cancellation.
+        self.keyed = true;
         self.delta = eg::Vec2::ZERO;
     }
 }
@@ -259,7 +265,9 @@ impl Hud {
                             .and_then(|id| app.board.audio(id))
                             .is_some();
                         let hint = if aim.choice.is_none() {
-                            if self.numbers_busy {
+                            if aim.keyed {
+                                "Press 1–8 to choose    ·    Release to cancel"
+                            } else if self.numbers_busy {
                                 "Number keys busy    ·    Move to choose"
                             } else if self.numbers {
                                 "Move or press 1–8    ·    0 stops    ·    Release to cancel"
@@ -462,6 +470,7 @@ mod tests {
         a.point(eg::pos2(270., 80.));
         assert_eq!(a.choice, Some(5));
         a.key(5);
+        a.point(eg::pos2(80., 200.));
         assert_eq!(a.choice, None);
     }
     #[test]
