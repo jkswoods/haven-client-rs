@@ -234,6 +234,7 @@ impl Desktop {
         previous.applied = None;
         previous.password.clear();
         previous.devices.close();
+        previous.files.leave_draft();
         previous.board.open = false;
         if let Some(c) = &mut previous.call {
             c.screen.stop();

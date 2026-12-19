@@ -928,3 +928,85 @@ fn native_incoming_call_and_cues() {
     });
     a.call = None;
 }
+
+#[test]
+#[ignore = "requires two disposable loopback accounts with uploads and DMs"]
+fn native_edited_image_uploads() {
+    use super::{dm, files, picture};
+    let mut a = desktop_fixture("HAVEN_TEST_LOGIN");
+    let mut b = desktop_fixture("HAVEN_TEST_SECOND");
+    for app in [&mut a, &mut b] {
+        until(app, "signed in for images", |c| {
+            c.connected && c.dm.fixture_key() && !c.nav.loading
+        });
+    }
+    let aid = a.identity["id"].as_i64().unwrap();
+    let bid = b.identity["id"].as_i64().unwrap();
+    let common = a
+        .channels
+        .iter()
+        .find(|ch| {
+            !super::flag(ch, "is_dm")
+                && !super::flag(ch, "read_only")
+                && b.channels.iter().any(|other| other["code"] == ch["code"])
+        })
+        .unwrap()
+        .clone();
+    a.select(common.clone());
+    b.select(common);
+    for private in [false, true] {
+        if private {
+            a.start_dm(bid);
+            b.start_dm(aid);
+        }
+        until(&mut a, "ready to send picture", |app| {
+            app.can_post() && !app.nav.loading && super::flag(&app.active, "is_dm") == private
+        });
+        until(&mut b, "ready to receive picture", |app| {
+            app.can_post() && !app.nav.loading && super::flag(&app.active, "is_dm") == private
+        });
+        assert_eq!(a.active["code"], b.active["code"]);
+        let text = format!("Local photo check {} {}", std::process::id(), private);
+        a.draft = text.clone();
+        let file = picture::fixture();
+        let edited = file.bytes().unwrap();
+        a.files.pending = Some(file);
+        a.submit();
+        until(&mut a, "image upload", |app| !app.files.busy());
+        assert!(a.files.note.is_empty(), "{}", a.files.note);
+        until(&mut b, "edited picture received", |app| {
+            app.messages
+                .iter()
+                .any(|m| dm::readable(m).starts_with(&text))
+        });
+        let message = b
+            .messages
+            .iter()
+            .find(|m| dm::readable(m).starts_with(&text))
+            .unwrap();
+        let payload = files::parse(dm::readable(message).lines().nth(1).unwrap()).unwrap();
+        assert!(payload.image);
+        assert_eq!(payload.encrypted, private);
+        let blob = files::download(&b.host, &b.token, &payload.path).unwrap();
+        let plain = if private {
+            assert!(!blob.starts_with(b"\x89PNG"));
+            b.dm.cipher(&b.active).unwrap().open(&blob).unwrap()
+        } else {
+            blob
+        };
+        let rgba = image::load_from_memory(&plain).unwrap().into_rgba8();
+        assert_eq!(rgba.dimensions(), (160, 240));
+        assert_eq!(rgba.get_pixel(112, 36).0, [19, 22, 29, 255]);
+        if private {
+            assert_eq!(plain, edited);
+        }
+        let id = message["id"].clone();
+        a.emit(
+            "delete-message",
+            json!({"channelCode":a.active["code"],"messageId":id}),
+        );
+        until(&mut b, "remove picture", |app| {
+            !app.messages.iter().any(|m| m["id"] == id)
+        });
+    }
+}

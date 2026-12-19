@@ -102,7 +102,8 @@ impl App {
     }
     pub fn submit(&mut self) {
         let content = self.draft.trim();
-        if !self.can_post()
+        if self.files.picture.open()
+            || !self.can_post()
             || (content.is_empty() && self.files.pending.is_none())
             || self.files.busy()
         {
@@ -113,6 +114,7 @@ impl App {
             payload["replyTo"] = reply["id"].clone();
         }
         if let Some(path) = self.files.pending.take() {
+            self.files.picture = Default::default();
             self.begin_upload(path, payload)
         } else {
             if let Err(e) = self.protect(&mut payload) {
@@ -227,15 +229,7 @@ impl App {
                 ),
             );
         }
-        if let Some(file) = &self.files.pending {
-            let title = preview(&file.name(), 60);
-            ui.horizontal(|ui| {
-                ui.label(format!("Attached  ·  {title}"));
-                if ui.small_button("Remove").clicked() {
-                    self.files.pending = None;
-                }
-            });
-        }
+        self.attachment_bar(ui, p);
         self.input_bar(ui, p);
     }
     fn message_menu(&self, ui: &mut eg::Ui, p: Palette, m: &Value, search: bool) -> Option<Action> {

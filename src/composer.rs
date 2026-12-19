@@ -68,13 +68,16 @@ fn partial(draft: &str, caret: usize) -> Option<(&str, Range<usize>)> {
     }
     Some((token, before[..at].chars().count()..caret))
 }
-fn clipboard() -> Result<Pending, String> {
+pub(crate) fn clipboard() -> Result<Pending, String> {
     use image::ImageEncoder;
     let mut clip = arboard::Clipboard::new().map_err(|_| "Clipboard unavailable.")?;
     let data = clip
         .get_image()
         .map_err(|_| "Copy an image to the clipboard first.")?;
-    if data.width.saturating_mul(data.height) > 23_000_000 {
+    if data.width > 12288
+        || data.height > 12288
+        || data.width.saturating_mul(data.height) > 23_000_000
+    {
         return Err("Clipboard image too large.".into());
     }
     let mut bytes = Vec::new();
@@ -86,7 +89,10 @@ fn clipboard() -> Result<Pending, String> {
             image::ExtendedColorType::Rgba8,
         )
         .map_err(|_| "Couldn’t read that image.")?;
-    Ok(Pending::Pasted(bytes))
+    if bytes.len() > 32 * 1024 * 1024 {
+        return Err("Clipboard image is larger than 32 MiB.".into());
+    }
+    Ok(Pending::Pasted(bytes.into()))
 }
 impl App {
     fn composer_id(&self) -> eg::Id {
@@ -228,6 +234,7 @@ impl App {
         let focus = ui.memory(|m| m.has_focus(id));
         let available = ui.memory(|m| m.top_modal_layer().is_none())
             && !self.picker.visible()
+            && !self.files.picture.open()
             && !self.board.open
             && !self.addons.open;
         if available && focus {
@@ -295,7 +302,10 @@ impl App {
                                 ui,
                                 p,
                                 i::CIRCLE_PLUS,
-                                "Attach a file · Right-click to paste an image",
+                                &format!(
+                                    "Attach a file  ·  Right-click for more\nPaste image  {}",
+                                    w::shortcut("Shift + I")
+                                ),
                                 false,
                                 33.,
                                 22.,
@@ -426,6 +436,10 @@ impl App {
                     }
                 });
             });
+        if (choose_file || paste) && self.files.pending.is_some() {
+            self.status = "Remove your current attachment before adding another.".into();
+            return;
+        }
         if choose_file {
             if let Some(path) = rfd::FileDialog::new()
                 .set_title("Attach a file")
@@ -436,13 +450,7 @@ impl App {
             }
         }
         if paste {
-            match clipboard() {
-                Ok(image) => {
-                    self.files.pending = Some(image);
-                    self.nav.composer_focus = true
-                }
-                Err(e) => self.status = e,
-            }
+            self.files.paste(ui.ctx().clone());
         }
         if send || submit {
             self.submit();

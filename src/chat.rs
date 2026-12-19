@@ -76,6 +76,7 @@ impl App {
             && (!flag(ch, "is_nsfw") || self.nav.nsfw)
     }
     pub fn select(&mut self, c: Value) {
+        self.files.leave_draft();
         if self.active["code"].is_string() {
             let previous = s(&self.active, "code").to_owned();
             if !self.draft.is_empty() {

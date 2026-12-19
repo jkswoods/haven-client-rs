@@ -30,6 +30,19 @@ On Windows, run **Setup** to add Haven Native to the Start menu and create an op
 
 Use **Ctrl** on Windows and Linux or **⌘** on macOS with **K** to jump, **F** to search, **E** for emoji and **Shift+I** to attach an image from the clipboard. Type `:` for emoji suggestions or `@` for mentions.
 
+## Edit an image before sending
+
+In development builds, attach or drop a picture, or use **Ctrl+Shift+I** (**⌘+Shift+I** on macOS) to paste one. Click the thumbnail or **Edit**.
+
+- **Crop** by dragging a frame. Move or resize it, or double-click to restore the whole picture.
+- Drag **Cover** over details to remove them from the copy. **Arrow** points out a detail. Rotate, undo, redo or reset from the toolbar.
+- Choose **Compact** to fit within 1920 × 1920. Opaque compact photos use JPEG. Full-size or transparent copies use PNG.
+- **Apply** replaces only the draft. Check its dimensions and file size before **Send**. The original file is untouched. The edited copy has no embedded metadata and uses the normal encrypted attachment path in DMs.
+
+Editing supports still PNG, JPEG, WebP and BMP images up to 23 megapixels, 12,288 pixels per side and 32 MiB. Animated images can be sent unchanged.
+
+<img src="docs/edit-image.png" width="760" alt="Local image editor showing an arrow over the harbour artwork" />
+
 ## Screen sharing in development builds
 
 The **native** branch adds screen sharing to direct WebRTC calls on servers that allow streams. The alpha.3 download above has voice only.

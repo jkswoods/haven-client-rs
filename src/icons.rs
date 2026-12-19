@@ -148,3 +148,6 @@ pub const USER_ROUND_PEN: char = '';
 pub const TEXT_CURSOR_INPUT: char = '';
 pub const CHEVRONS_UP_DOWN: char = '';
 pub const WAND_SPARKLES: char = '';
+pub const CROP: char = '\u{e0ab}';
+pub const REDO_2: char = '\u{e2a0}';
+pub const MOVE_UP_RIGHT: char = '\u{e493}';

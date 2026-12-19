@@ -160,13 +160,40 @@ pub fn upload(host: &str, token: &str, file: &Path) -> Result<String, String> {
 #[derive(Clone)]
 pub enum Pending {
     Disk(PathBuf),
-    Pasted(Vec<u8>),
+    Pasted(std::sync::Arc<[u8]>),
+    Edited {
+        bytes: std::sync::Arc<[u8]>,
+        jpeg: bool,
+    },
 }
 impl Pending {
+    pub fn bytes(&self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Disk(path) => read(path),
+            Self::Pasted(v) | Self::Edited { bytes: v, .. } => Ok(v.to_vec()),
+        }
+    }
+    pub fn same_source(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Disk(a), Self::Disk(b)) => a == b,
+            (Self::Pasted(a), Self::Pasted(b))
+            | (Self::Edited { bytes: a, .. }, Self::Edited { bytes: b, .. }) => {
+                std::sync::Arc::ptr_eq(a, b)
+            }
+            _ => false,
+        }
+    }
+    pub fn editable(&self) -> bool {
+        let name = self.name();
+        matches!(mime(&name), "image/png" | "image/webp" | "image/jpeg")
+            || name.to_lowercase().ends_with(".bmp")
+    }
     pub fn name(&self) -> String {
         match self {
             Self::Disk(file) => safe_name(&file.file_name().unwrap_or_default().to_string_lossy()),
             Self::Pasted(_) => "pasted-image.png".into(),
+            Self::Edited { jpeg: true, .. } => "edited-image.jpg".into(),
+            Self::Edited { jpeg: false, .. } => "edited-image.png".into(),
         }
     }
 }
@@ -194,10 +221,7 @@ fn send_file(
     file: &Pending,
     key: Option<&Cipher>,
 ) -> Result<String, String> {
-    let mut bytes = match file {
-        Pending::Disk(path) => read(path)?,
-        Pending::Pasted(bytes) => bytes.clone(),
-    };
+    let mut bytes = file.bytes()?;
     if bytes.is_empty() || bytes.len() as u64 > LIMIT {
         return Err("Select a file up to 32 MiB.".into());
     }
@@ -295,6 +319,8 @@ enum Done {
 #[derive(Default)]
 pub struct Files {
     pub pending: Option<Pending>,
+    pub picture: crate::picture::Workspace,
+    pasting: Option<Receiver<Result<Pending, String>>>,
     pub backup: Option<(String, String)>,
     active: Option<Receiver<Result<Done, String>>>,
     uploading: Option<std::sync::Arc<Pending>>,
@@ -303,13 +329,32 @@ pub struct Files {
 }
 impl Files {
     pub fn busy(&self) -> bool {
-        self.active.is_some()
+        self.active.is_some() || self.pasting.is_some()
+    }
+    pub fn paste(&mut self, ctx: crate::eg::Context) {
+        if self.busy() || self.pending.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.pasting = Some(rx);
+        self.note = "Preparing clipboard image…".into();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::composer::clipboard());
+            ctx.request_repaint();
+        });
+    }
+    pub fn leave_draft(&mut self) {
+        if self.pasting.take().is_some() {
+            self.note.clear();
+        }
+        self.picture = Default::default();
     }
 }
 impl App {
     pub fn begin_upload(&mut self, path: Pending, mut body: Value) {
         let cipher = self.dm.cipher(&self.active).cloned();
         if flag(&self.active, "is_dm") && cipher.is_none() {
+            self.files.pending = Some(path);
             self.status = "Unlock this conversation first.".into();
             return;
         }
@@ -377,6 +422,22 @@ impl App {
     }
     pub fn poll_files(&mut self) {
         use std::sync::mpsc::TryRecvError;
+        if let Some(rx) = &self.files.pasting {
+            let result = match rx.try_recv() {
+                Ok(value) => value,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => Err("Couldn’t read this image.".into()),
+            };
+            self.files.pasting = None;
+            self.files.note.clear();
+            match result {
+                Ok(file) => {
+                    self.files.pending = Some(file);
+                    self.nav.composer_focus = true;
+                }
+                Err(e) => self.files.note = e,
+            }
+        }
         let Some(rx) = &self.files.active else { return };
         let outcome = match rx.try_recv() {
             Ok(v) => v,

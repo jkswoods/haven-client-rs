@@ -14,6 +14,7 @@ mod media_ui;
 mod messages;
 mod notifications;
 mod people;
+mod picture;
 mod protocol;
 mod rich;
 mod rooms;
@@ -429,6 +430,7 @@ impl App {
             self.lightbox(ctx, p);
             self.show_picker(ctx, p);
             self.screen_modal(ctx, p);
+            self.picture_dialog(ctx, p);
         } else {
             if self.applied.is_none() {
                 theme::Palette::default().apply(ctx);
