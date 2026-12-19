@@ -864,3 +864,67 @@ fn native_concurrent_screens() {
         assert_eq!(p.voice.snapshot().links.len(), 2);
     }
 }
+
+#[test]
+#[ignore = "requires two disposable accounts with voice DMs and no external ICE"]
+fn native_incoming_call_and_cues() {
+    use super::notifications::Cue;
+    let mut a = desktop_fixture("HAVEN_TEST_LOGIN");
+    let mut b = desktop_fixture("HAVEN_TEST_SECOND");
+    for app in [&mut a, &mut b] {
+        until(app, "connected for incoming test", |c| c.connected);
+        assert_eq!(
+            get_json(&app.host, "/api/ice-servers", Some(&app.token)).unwrap()["iceServers"],
+            json!([])
+        );
+        app.devices.devices.test_tone = true;
+    }
+    let id = b.identity["id"].as_i64().unwrap();
+    a.start_dm(id);
+    until(&mut a, "open voice DM", |c| {
+        c.active["dm_target"]["id"] == id
+    });
+    let code = super::s(&a.active, "code").to_owned();
+    b.emit("get-channels", json!({}));
+    until(&mut b, "other end has DM", |c| {
+        c.channels.iter().any(|ch| ch["code"] == code)
+    });
+    a.join_voice();
+    until(&mut a, "joined voice DM", |c| {
+        c.call.as_ref().is_some_and(Voice::joined)
+    });
+    a.notice_changes();
+    assert!(a.feedback.drain().any(|cue| cue == Cue::Join));
+    until(&mut b, "incoming call", |c| {
+        c.notice_changes();
+        c.feedback.drain().any(|event| event == Cue::Incoming)
+    });
+    assert!(b.call.is_none());
+    assert_eq!(b.feedback.incoming().unwrap().code, code);
+    let dm = b
+        .channels
+        .iter()
+        .find(|ch| ch["code"] == code)
+        .unwrap()
+        .clone();
+    b.select(dm);
+    b.join_voice();
+    until(&mut b, "answered", |c| {
+        c.notice_changes();
+        c.feedback.incoming().is_none() && c.call.as_ref().is_some_and(Voice::joined)
+    });
+    until(&mut a, "audible arrival", |c| {
+        c.feedback.drain().any(|event| event == Cue::Arrive)
+    });
+    let call = b.call.as_ref().unwrap();
+    call.mute(true);
+    b.notice_changes();
+    assert!(b.feedback.drain().any(|event| event == Cue::Mute));
+    b.call = None;
+    b.notice_changes();
+    assert!(b.feedback.drain().any(|event| event == Cue::Leave));
+    until(&mut a, "audible departure", |c| {
+        c.feedback.drain().any(|event| event == Cue::Depart)
+    });
+    a.call = None;
+}

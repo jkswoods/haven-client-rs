@@ -276,6 +276,17 @@ impl App {
                 }
                 self.profiles.mode = s(data, "visibilityMode").into();
                 update_list(&mut self.people, event, data);
+                if let Some(me) = self.people.iter().find(|u| u["id"] == self.identity["id"]) {
+                    for key in ["status", "statusText", "displayName", "role", "roles"] {
+                        if !me[key].is_null()
+                            && !(key == "status"
+                                && self.identity["status"] == "invisible"
+                                && me[key] == "offline")
+                        {
+                            self.identity[key] = me[key].clone();
+                        }
+                    }
+                }
                 if let Some(card) = &mut self.profiles.card {
                     if let Some(next) = self.people.iter().find(|u| u["id"] == card["id"]) {
                         for key in ["online", "status", "statusText", "avatar", "avatarShape"] {

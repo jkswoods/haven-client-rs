@@ -12,6 +12,7 @@ pub mod icons;
 mod media;
 mod media_ui;
 mod messages;
+mod notifications;
 mod people;
 mod protocol;
 mod rich;
@@ -73,6 +74,7 @@ struct App {
     agreement: terms::Agreement,
     files: files::Files,
     nav: chat::State,
+    feedback: notifications::Feedback,
     board: sounds::Board,
     addons: extensions::Manager,
     applied: Option<theme::Palette>,
@@ -149,7 +151,11 @@ impl App {
     fn receive(&mut self, e: Event) {
         match e {
             Event::Failure(reason) => {
+                let was_online = self.connected;
                 self.disconnect();
+                if was_online {
+                    self.feedback.queue(notifications::Cue::Offline);
+                }
                 self.status = reason
             }
             Event::Login(v) => {

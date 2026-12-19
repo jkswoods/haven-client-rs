@@ -48,6 +48,16 @@ Use **Test my voice** to listen to a four-second sample privately. During a call
 
 <img src="docs/effects.png" width="440" alt="Voice changer with the Bright preset and the private microphone test" />
 
+## Notification sounds in development builds
+
+**Settings → Notification sounds** has a volume control, **Mute all** and nine categories. Pick any of the 24 cues and press Play to hear it locally, even when the category is off. Ordinary channel activity starts off. DMs, mentions, replies and calls are on. A send sound waits for the server to echo your message.
+
+Incoming DM calls have **Answer**, **Decline** and a local dismiss button. Ringing never opens your microphone. Answering uses your existing voice settings. Do Not Disturb silences incoming alerts. Mutes and silent messages are respected, and bursts of activity are rate limited.
+
+The sounds were made with [ElevenLabs](https://elevenlabs.io). They are embedded in the client, use the selected output device and never enter the soundboard or voice send path.
+
+<img src="docs/notifications.png" width="760" alt="Local sound settings with a mute switch, volume and individual previews" />
+
 ## Soundboard in calls and games
 
 In development builds, **Play** is on each sound. Check the destination above the list. While you’re unmuted in a call that allows sounds, Play sends to the call and the headphones button previews privately. Outside a call or while muted, Play is private. WebM and Ogg recordings with Opus audio are supported. Only the first 30 seconds of longer recordings play.

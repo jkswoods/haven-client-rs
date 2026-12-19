@@ -396,6 +396,7 @@ impl App {
                 {
                     match self.protect(&mut payload) {
                         Ok(()) => {
+                            self.feedback.sending(crate::s(&payload, "code"), true);
                             self.emit("send-message", payload);
                             return;
                         }

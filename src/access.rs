@@ -179,7 +179,7 @@ fn validate(host: &str, slot: &Slot) -> Result<Value, &'static str> {
         return Err(EXPIRED);
     }
     let mut auth = json!({"user":{"id":saved.id,"username":saved.username,
-        "displayName":info["displayName"],"avatar":info["avatar"],
+        "displayName":info["displayName"],"avatar":info["avatar"],"status":info["status"],"statusText":info["statusText"],
         "e2ePassphrase":saved.separate_dm_key,"isAdmin":saved.admin}});
     auth["token"] = Value::String(std::mem::take(&mut saved.token));
     Ok(auth)

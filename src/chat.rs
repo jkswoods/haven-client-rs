@@ -206,6 +206,7 @@ impl App {
         self.extension_event(event, data);
         self.process_voice(event, data);
         let here = data["channelCode"] == self.active["code"] && self.active["code"].is_string();
+        self.notify_packet(event, data, here);
         let group = flag(&self.active, "is_group");
         if here
             && flag(&self.active, "is_dm")
@@ -318,7 +319,7 @@ impl App {
                     }
                 }
             }
-            "new-message" => {
+            "new-message" if data["message"]["user_id"] != self.identity["id"] => {
                 if let Some(ch) = self
                     .channels
                     .iter_mut()

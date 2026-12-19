@@ -174,6 +174,7 @@ pub struct Desktop {
     jump: Jump,
     join: Join,
     settings: bool,
+    notifications: crate::notifications::Notifications,
     forget: Option<String>,
     updates: Updater,
     overlay: crate::sounds::Overlay,
@@ -201,6 +202,7 @@ impl Desktop {
             jump: Default::default(),
             join: Default::default(),
             settings: false,
+            notifications: Default::default(),
             forget: None,
             updates: Default::default(),
             overlay: Default::default(),
@@ -277,9 +279,15 @@ impl Desktop {
         self.save();
     }
     fn poll(&mut self, ctx: &eg::Context) {
+        self.active.feedback.focused =
+            ctx.input(|i| i.focused) && ctx.memory(|m| m.top_modal_layer().is_none());
         self.active.pump(ctx);
         self.active.voice_keys(ctx, true);
+        let in_voice =
+            self.active.call.is_some() || self.parked.values().any(|app| app.call.is_some());
         for app in self.parked.values_mut() {
+            app.feedback.focused = false;
+            app.nav.other_voice = in_voice && app.call.is_none();
             app.pump(ctx);
             app.voice_keys(ctx, false);
         }
@@ -888,6 +896,99 @@ impl Desktop {
         }
     }
 
+    fn incoming_call(&mut self, ctx: &eg::Context, p: Palette) {
+        let mut apps = std::iter::once(&self.active).chain(self.parked.values());
+        let Some((app, ring)) = apps.find_map(|a| a.feedback.incoming().map(|r| (a, r))) else {
+            return;
+        };
+        let Some(channel) = app
+            .channels
+            .iter()
+            .find(|c| c["code"] == ring.code && crate::flag(c, "is_dm"))
+        else {
+            return;
+        };
+        if !app.connected {
+            return;
+        }
+        let busy = self.active.call.is_some() || self.parked.values().any(|s| s.call.is_some());
+        let host = app.host.clone();
+        let code = ring.code.clone();
+        let mut answer = false;
+        let mut decline = false;
+        let mut dismiss = false;
+        eg::TopBottomPanel::top("incoming-dm-call")
+            .frame(
+                eg::Frame::new()
+                    .fill(p.active)
+                    .inner_margin(eg::Margin::symmetric(12, 7)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(w::glyph(i::PHONE_INCOMING, 19., p.success));
+                    let label = if crate::flag(channel, "is_group") {
+                        format!("{} • {}", ring.caller, s(channel, "name"))
+                    } else {
+                        ring.caller.clone()
+                    };
+                    let desc = format!("{} is calling", clean_label(&label));
+                    let room = if busy {
+                        "Leave your call to answer".into()
+                    } else {
+                        app.nav.server.clone()
+                    };
+                    let width = (ui.available_width() - 240.).max(80.);
+                    ui.allocate_ui_with_layout(
+                        eg::vec2(width, 38.),
+                        eg::Layout::top_down(eg::Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.;
+                            ui.add(eg::Label::new(bold(&desc, 15.)).truncate())
+                                .on_hover_text(desc);
+                            ui.add(
+                                eg::Label::new(R::new(room).color(p.secondary).size(12.))
+                                    .truncate(),
+                            );
+                        },
+                    );
+                    ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                        dismiss = w::tool(ui, p, i::X, "Dismiss on this device", false).clicked();
+                        decline =
+                            w::labeled(ui, p, i::PHONE_OFF, "Decline", false, 89., 32.).clicked();
+                        if !busy
+                            && channel["voice_enabled"] != false
+                            && channel["voice_enabled"] != 0
+                        {
+                            answer = w::labeled(ui, p, i::PHONE, "Answer", true, 92., 32.)
+                                .on_hover_text("Join with your voice settings")
+                                .clicked();
+                        }
+                    });
+                });
+            });
+        if answer {
+            let channel = channel.clone();
+            self.switch(host);
+            if self.active.active["code"] != code {
+                self.active.select(channel);
+            }
+            self.active.feedback.finish(&code);
+            self.active.join_voice();
+        } else if dismiss || decline {
+            let app = if self.active.host == host {
+                Some(&mut self.active)
+            } else {
+                self.parked.get_mut(&host)
+            };
+            if let Some(app) = app {
+                app.feedback.finish(&code);
+                if decline {
+                    app.emit("dm-call-decline", serde_json::json!({"code":code}));
+                }
+            }
+        }
+    }
+
     fn settings(&mut self, ctx: &eg::Context, p: Palette) {
         if std::mem::take(&mut self.active.nav.settings) {
             self.settings = true
@@ -899,6 +1000,11 @@ impl Desktop {
                 .show(ctx, |ui| {
                     let width = (ctx.screen_rect().width() - 70.).min(365.);
                     ui.set_width(width);
+                    let row = if ctx.screen_rect().height() < 530. {
+                        33.
+                    } else {
+                        37.
+                    };
                     ui.horizontal(|ui| {
                         ui.label(bold("Settings", 21.));
                         ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
@@ -914,7 +1020,7 @@ impl Desktop {
                             "Profile and status",
                             false,
                             width,
-                            37.,
+                            row,
                         )
                         .clicked()
                         {
@@ -923,13 +1029,19 @@ impl Desktop {
                             }
                             close = true;
                         }
-                        if w::labeled(ui, p, i::AUDIO_LINES, "Voice settings", false, width, 37.)
+                        if w::labeled(ui, p, i::AUDIO_LINES, "Voice settings", false, width, row)
                             .clicked()
                         {
                             self.active.open_voice();
                             close = true;
                         }
-                        if w::labeled(ui, p, i::PALETTE, "Themes and plugins", false, width, 37.)
+                        if w::labeled(ui, p, i::BELL, "Notification sounds", false, width, row)
+                            .clicked()
+                        {
+                            self.notifications.open = true;
+                            close = true;
+                        }
+                        if w::labeled(ui, p, i::PALETTE, "Themes and plugins", false, width, row)
                             .clicked()
                         {
                             self.active.addons.open = true;
@@ -943,7 +1055,7 @@ impl Desktop {
                             "Encrypted messages",
                             false,
                             width,
-                            37.,
+                            row,
                         )
                         .clicked()
                         {
@@ -952,7 +1064,7 @@ impl Desktop {
                         }
                         ui.separator();
                     }
-                    if w::labeled(ui, p, i::PLUS, "Add a server", false, width, 37.).clicked() {
+                    if w::labeled(ui, p, i::PLUS, "Add a server", false, width, row).clicked() {
                         self.open_join();
                         close = true;
                     }
@@ -967,7 +1079,7 @@ impl Desktop {
                         },
                         self.updates.pending(),
                         width,
-                        37.,
+                        row,
                     )
                     .clicked()
                     {
@@ -982,7 +1094,7 @@ impl Desktop {
                             "Sign out of this server",
                             false,
                             width,
-                            37.,
+                            row,
                         )
                         .clicked()
                     {
@@ -1095,6 +1207,7 @@ impl eframe::App for Desktop {
             self.active.applied = Some(p);
         }
         self.bar(ctx, p);
+        self.incoming_call(ctx, p);
         self.rail(ctx, p);
         self.active.nav.other_voice = self.parked.values().any(|app| app.call.is_some());
         self.active.window_handle = crate::voice::screen::ui::parent(frame);
@@ -1102,6 +1215,8 @@ impl eframe::App for Desktop {
         self.quick_switch(ctx, p);
         self.server_dialog(ctx, p);
         self.settings(ctx, p);
+        self.notifications
+            .show(ctx, p, &self.active.devices.devices.output);
         self.updates
             .show(ctx, p, busy(&self.active) || self.parked.values().any(busy));
         if self.updates.installing() && ctx.input(|s| s.viewport().close_requested()) {
@@ -1117,6 +1232,8 @@ impl eframe::App for Desktop {
                 .unwrap_or(&mut self.active)
         };
         self.overlay.update(ctx, owner);
+        self.notifications
+            .update(std::iter::once(&mut self.active).chain(self.parked.values_mut()));
     }
 }
 #[cfg(test)]

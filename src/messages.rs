@@ -119,6 +119,7 @@ impl App {
                 self.status = e.into();
                 return;
             }
+            self.feedback.sending(crate::s(&payload, "code"), false);
             self.emit("send-message", payload);
         }
         self.nav.reply = None;
