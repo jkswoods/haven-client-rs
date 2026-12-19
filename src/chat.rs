@@ -214,12 +214,17 @@ impl App {
                     }
                     self.addons.start(&self.host, &self.user);
                     self.status.clear();
+                    self.signed_in();
                     self.emit("get-server-settings", json!({}));
                 }
                 self.connected = true;
                 self.joined(data);
             }
             "library-updated" if s(data, "kind") == "emojis" => self.media.reload_emoji(),
+            "library-updated" if s(data, "kind") == "sounds" => {
+                self.board.stop(self.call.as_ref());
+                self.board.invalidate();
+            }
             "server-settings" => {
                 self.nav.icon = s(data, "server_icon").into();
                 self.nav.banner = s(data, "server_banner").into();

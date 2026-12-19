@@ -13,7 +13,7 @@ pub(crate) enum Action {
     File(crate::files::Attachment),
     View(crate::media::Viewer),
     Unlock,
-    Profile(i64),
+    Profile(i64, eg::Rect),
     Pick,
     Parent(i64),
     Reply,
@@ -47,7 +47,7 @@ impl App {
         match a {
             Action::File(file) => self.retrieve(file),
             Action::View(v) => self.media.viewer = Some(v),
-            Action::Profile(id) => self.open_profile(id),
+            Action::Profile(id, rect) => self.profile_at(id, rect),
             Action::Pick => self.picker.open(emoji::Target::Reaction(m)),
             Action::Parent(id) => {
                 self.filter.clear();
@@ -465,7 +465,7 @@ impl App {
                     self.avatar_at(ui, p, person, rect, p.bg, false);
                     if let Some(uid) = uid {
                         if w::hand(r).on_hover_text(name).clicked() {
-                            action = Some(Action::Profile(uid))
+                            action = Some(Action::Profile(uid, rect))
                         }
                     }
                 }
@@ -514,9 +514,10 @@ impl App {
                                 ) + 1.,
                             );
                             let r = ui.add_sized(eg::vec2(width, 18.), button);
+                            let anchor = r.rect;
                             if let Some(id) = uid {
                                 if w::hand(r).on_hover_text("View profile").clicked() {
-                                    action = Some(Action::Profile(id))
+                                    action = Some(Action::Profile(id, anchor))
                                 }
                             }
                             ui.label(R::new(time_ui::clock(created)).size(11.5).color(p.muted))

@@ -18,7 +18,7 @@ jobs:
       matrix:
         include:
           - {os: ubuntu-24.04, label: linux-x86_64}
-          - {os: windows-latest, label: windows-x86_64}
+          - {os: windows-2025, label: windows-x86_64}
           - {os: macos-latest, label: macos-arm64}
           - {os: macos-15-intel, label: macos-x86_64}
     runs-on: ${{ matrix.os }}
@@ -29,6 +29,7 @@ jobs:
       CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
       LIBOPUS_NO_PKG: '1'
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
     defaults:
       run:
         shell: bash
@@ -40,7 +41,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake
+          sudo apt-get install -y libasound2-dev libdbus-1-dev libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake
       - name: Set up Rust and verify the release tag
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
@@ -66,12 +67,15 @@ jobs:
           if otool -L 'dist/Haven Native.app/Contents/MacOS/haven-native' | grep -E 'WebKit|/opt/homebrew/|/usr/local/'; then exit 1; fi
           hdiutil create -volname 'Haven Native' -srcfolder 'dist/Haven Native.app' -format UDZO "dist/Haven-Native-macOS-$(uname -m).dmg"
           hdiutil verify "dist/Haven-Native-macOS-$(uname -m).dmg"
-      - name: Bundle Windows
+      - name: Verify the Windows credential store
+        if: runner.os == 'Windows'
+        run: cargo test --locked --release windows_credential_round_trip -- --ignored
+      - name: Build and test Windows installer and portable application
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          New-Item -Type Directory -Path dist
-          Copy-Item target/release/haven-native.exe dist/Haven-Native-Windows-x64.exe
+        env:
+          HAVEN_CI_ENVIRONMENT: ${{ runner.environment }}
+        run: ./packaging/windows.ps1 -Version $env:VERSION -SmokeTest
       - name: Bundle Linux
         if: runner.os == 'Linux'
         run: |
@@ -117,7 +121,7 @@ jobs:
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]
-          for f in Haven-Native-macOS-{x86_64,arm64}.{zip,dmg} Haven-Native-Windows-x64.exe Haven-Native-Linux-x86_64.{tar.gz,deb}; do
+          for f in Haven-Native-macOS-{x86_64,arm64}.{zip,dmg} Haven-Native-Windows-x64{,-Setup}.exe Haven-Native-Linux-x86_64.{tar.gz,deb}; do
             test -s "$f"
           done
           cp ../THIRD-PARTY-NOTICES.txt .
@@ -127,6 +131,6 @@ jobs:
           [[ "$(gh api "repos/$GH_REPO/commits/refs/tags/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
           gh release create "$tag" --verify-tag --draft "${flags[@]}" \
             --title "Haven Native $tag" --generate-notes \
-            --notes "Native Rust desktop client. Choose the file for your OS and CPU. macOS builds are ad-hoc signed and are not notarised. The Windows binary is unsigned. See the README at this tag for tested features and limitations." \
+            --notes "Native Rust desktop client. Choose the file for your OS and CPU. macOS builds are ad-hoc signed and are not notarised. Windows setup and portable builds are unsigned. See the README at this tag for tested features and limitations." \
             Haven-* updates.json updates.json.sig THIRD-PARTY-NOTICES.txt SHA256SUMS.txt
           gh release edit "$tag" --draft=false

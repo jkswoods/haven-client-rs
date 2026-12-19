@@ -206,11 +206,7 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 4.;
                 for pic in group {
                     let cipher = if let Some(file) = pic.file.as_ref().filter(|f| f.encrypted) {
-                        let Some(key) = self.dm.file_key(&self.active, file.epoch) else {
-                            ui.colored_label(p.muted, "Attachment locked");
-                            continue;
-                        };
-                        Some(key)
+                        self.dm.file_key(&self.active, file.epoch)
                     } else {
                         None
                     };
@@ -221,27 +217,46 @@ impl App {
                         eg::vec2(w, height)
                     };
                     let visible = near(ui);
-                    let state = self.media.image(
-                        ui.ctx(),
-                        &pic.url,
-                        cipher,
-                        if sticker { 350 } else { 1536 },
-                        visible,
-                    );
+                    let locked = pic.file.as_ref().is_some_and(|f| f.encrypted) && cipher.is_none();
+                    let state = if locked {
+                        Load::Waiting
+                    } else {
+                        self.media.image(
+                            ui.ctx(),
+                            &pic.url,
+                            cipher,
+                            if sticker { 350 } else { 1536 },
+                            visible,
+                        )
+                    };
+                    // Haven sends attachments without dimensions. Reserve the same
+                    // tile before, during and after download, even on retries.
                     let extent = if multi {
                         eg::vec2(w, (w * 0.78).min(196.))
-                    } else if let Load::Ready(tex) = &state {
-                        let sz = tex.size_vec2();
-                        sz * (max.x / sz.x).min(max.y / sz.y).min(1.)
+                    } else if sticker {
+                        eg::Vec2::splat(max.x.min(max.y))
                     } else {
-                        eg::vec2(max.x.min(310.), max.y.min(136.))
+                        eg::vec2(max.x, (max.x * 0.5).min(max.y))
                     };
                     let (rect, response) = ui.allocate_exact_size(extent, eg::Sense::click());
                     match state {
                         Load::Ready(tex) => {
+                            let picture = if multi {
+                                rect
+                            } else {
+                                // Preserve a single photo's full composition. The
+                                // grid shows thumbnails with the originals one click away.
+                                let size = tex.size_vec2();
+                                let scale =
+                                    (rect.width() / size.x).min(rect.height() / size.y).min(1.);
+                                if !sticker {
+                                    ui.painter().rect_filled(rect, p.radius, p.input);
+                                }
+                                eg::Rect::from_center_size(rect.center(), size * scale)
+                            };
                             w::picture(
                                 ui.painter(),
-                                rect,
+                                picture,
                                 &tex,
                                 if sticker { 0 } else { p.radius },
                             );
@@ -260,7 +275,16 @@ impl App {
                         Load::Waiting => {
                             ui.painter().rect_filled(rect, p.radius, p.input);
                             if visible && ui.is_rect_visible(rect) {
-                                w::icon(ui.painter(), rect.center(), i::IMAGE, 24., p.muted);
+                                w::icon(
+                                    ui.painter(),
+                                    rect.center(),
+                                    if locked { i::LOCK_KEYHOLE } else { i::IMAGE },
+                                    24.,
+                                    p.muted,
+                                );
+                                if locked {
+                                    response.on_hover_text("Attachment locked");
+                                }
                             }
                         }
                         Load::Failed(reason) => {
@@ -297,121 +321,258 @@ impl App {
         })
     }
 
+    /// Lay out the entire preview once. A slow provider, a tall portrait,
+    /// missing metadata or a thumbnail retry can only change the pixels inside.
     fn link_card(&self, ui: &mut eg::Ui, p: Palette, url: &str) -> Option<Action> {
         let id = ui.id().with("expand");
         let folded = self.media.folded.borrow().contains(&id);
-        let width = ui.available_width().min(420.);
-        let mut action = None;
-        let state = self.media.preview(url, !folded && near(ui));
-        if let Load::Failed(reason) = state {
-            let r = ui.small_button("Retry preview").on_hover_text(reason);
-            if w::hand(r).clicked() {
-                self.media.retry(url)
-            }
+        let width = ui.available_width().clamp(1., 470.);
+        let height = if folded {
+            34.
+        } else if width < 315. {
+            154.
+        } else {
+            136.
+        };
+        let request = !folded && near(ui);
+        let (card, _) = ui.allocate_exact_size(eg::vec2(width, height), eg::Sense::hover());
+        if !request && !ui.is_rect_visible(card) {
             return None;
         }
-        let card = eg::Frame::new()
-            .fill(p.card)
-            .corner_radius(p.radius)
-            .inner_margin(eg::Margin {
-                left: 15,
-                right: 12,
-                top: 8,
-                bottom: 12,
-            })
-            .show(ui, |ui| {
-                ui.set_width((width - 27.).max(30.));
-                ui.spacing_mut().item_spacing.y = 5.;
-                let Load::Ready(data) = state else {
-                    if folded {
-                        if w::hand(ui.link("Show preview")).clicked() {
-                            self.media.folded.borrow_mut().remove(&id);
-                        }
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.add(eg::Spinner::new().size(13.).color(p.muted));
-                            ui.label(R::new("Loading preview…").size(12.).color(p.muted));
-                        });
-                    }
-                    return;
-                };
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.;
-                    if data.video {
-                        ui.label(w::glyph(i::CLAPPERBOARD, 15., p.secondary));
-                    }
-                    let site = if data.site.is_empty() || data.site.eq_ignore_ascii_case(&data.host)
-                    {
-                        data.host.clone()
-                    } else {
-                        format!("{}  ·  {}", data.site, data.host)
-                    };
-                    ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                        if w::tool_at(
-                            ui,
-                            p,
-                            if folded {
-                                i::CHEVRON_DOWN
-                            } else {
-                                i::CHEVRON_UP
-                            },
-                            "Toggle preview",
-                            false,
-                            21.,
-                            14.,
-                            p.muted,
-                        )
-                        .clicked()
-                        {
-                            let mut set = self.media.folded.borrow_mut();
-                            if !set.remove(&id) {
-                                set.insert(id);
-                            }
-                        }
-                        ui.with_layout(eg::Layout::left_to_right(eg::Align::Center), |ui| {
-                            ui.add(eg::Label::new(bold(site, 12.).color(p.secondary)).truncate());
-                        });
-                    });
-                });
-                if folded {
-                    return;
-                }
-                let title = if data.title.is_empty() {
-                    &data.host
-                } else {
-                    &data.title
-                };
-                let r = ui.add(
-                    eg::Label::new(bold(title, 15.).color(p.link))
-                        .wrap()
-                        .selectable(false)
-                        .sense(eg::Sense::click()),
-                );
-                if w::hand(r).on_hover_text(url).clicked() {
-                    ui.ctx().open_url(eg::OpenUrl::new_tab(url))
-                }
-                if !data.detail.is_empty() {
-                    ui.label(R::new(&data.detail).color(p.secondary).size(13.5));
-                }
-                if !data.images.is_empty() {
-                    ui.add_space(2.);
-                    let pics = data
-                        .images
-                        .iter()
-                        .cloned()
-                        .map(Picture::external)
-                        .collect::<Vec<_>>();
-                    action = self.gallery(ui, p, &pics, ui.available_width(), 222.);
-                }
-            });
-        let r = card.response.rect;
-        ui.painter().rect_filled(
-            eg::Rect::from_min_size(r.min + eg::vec2(0., 3.), eg::vec2(3., r.height() - 6.)),
+        let state = self.media.preview(url, request);
+        let draw = ui.painter().with_clip_rect(card.intersect(ui.clip_rect()));
+        let origin = media::external(url)
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        let header = card.left_top() + eg::vec2(15., 9.);
+        let fold = eg::Rect::from_center_size(
+            card.right_top() + eg::vec2(-17., 17.),
+            eg::Vec2::splat(28.),
+        );
+        let toggle = w::hand(ui.interact(fold, id, eg::Sense::click())).on_hover_text(if folded {
+            "Show preview"
+        } else {
+            "Hide preview"
+        });
+        if toggle.clicked() {
+            let mut set = self.media.folded.borrow_mut();
+            if !set.remove(&id) {
+                set.insert(id);
+            }
+        }
+        draw.rect_filled(card, p.radius, p.card);
+        draw.rect_filled(
+            eg::Rect::from_min_size(card.min + eg::vec2(0., 3.), eg::vec2(3., height - 6.)),
             2,
             p.link,
         );
+        if toggle.hovered() {
+            draw.rect_filled(fold, 7, p.hover);
+        }
+        w::icon(
+            &draw,
+            fold.center(),
+            if folded {
+                i::CHEVRON_DOWN
+            } else {
+                i::CHEVRON_UP
+            },
+            14.,
+            p.secondary,
+        );
+        let text = |pos: eg::Pos2,
+                    value: &str,
+                    size: f32,
+                    colour: C,
+                    heavy: bool,
+                    max: f32,
+                    rows: usize| {
+            let font = if heavy {
+                eg::FontId::new(size, eg::FontFamily::Name("Semibold".into()))
+            } else {
+                eg::FontId::proportional(size)
+            };
+            let mut job = eg::text::LayoutJob::simple(value.to_owned(), font, colour, max.max(1.));
+            job.wrap.max_rows = rows;
+            job.wrap.overflow_character = Some('…');
+            let line = draw.layout_job(job);
+            let h = line.size().y;
+            draw.galley(pos, line, colour);
+            h
+        };
+        let (site, icon) = match &state {
+            Load::Ready(data) => {
+                let site = if data.site.is_empty() || data.site.eq_ignore_ascii_case(&data.host) {
+                    data.host.clone()
+                } else {
+                    format!("{}  ·  {}", data.site, data.host)
+                };
+                (
+                    site,
+                    if data.video {
+                        i::CLAPPERBOARD
+                    } else {
+                        i::LINK_2
+                    },
+                )
+            }
+            _ => (origin, i::LINK_2),
+        };
+        w::icon(&draw, header + eg::vec2(6., 8.), icon, 14., p.secondary);
+        text(
+            header + eg::vec2(20., 0.),
+            &site,
+            12.,
+            p.secondary,
+            true,
+            width - 68.,
+            1,
+        );
+        if folded {
+            return None;
+        }
+        let start = header + eg::vec2(0., 25.);
+        let bottom = card.right_bottom() - eg::vec2(12., 11.);
+        let body = eg::Rect::from_min_max(start, bottom);
+        let data = match state {
+            Load::Waiting => {
+                for (n, f) in [0.67, 0.91, 0.8].into_iter().enumerate() {
+                    let rect = eg::Rect::from_min_size(
+                        start + eg::vec2(0., 7. + 23. * n as f32),
+                        eg::vec2((width - 30.).max(1.) * f, if n == 0 { 14. } else { 10. }),
+                    );
+                    draw.rect_filled(rect, 5, p.line);
+                }
+                return None;
+            }
+            Load::Failed(reason) => {
+                let r = w::hand(ui.interact(body, id.with("retry"), eg::Sense::click()))
+                    .on_hover_text(reason);
+                w::icon(
+                    &draw,
+                    body.left_center() + eg::vec2(9., 0.),
+                    i::REFRESH_CW,
+                    18.,
+                    p.link,
+                );
+                text(
+                    body.left_center() + eg::vec2(25., -9.),
+                    "Retry preview",
+                    14.,
+                    p.link,
+                    true,
+                    width - 55.,
+                    1,
+                );
+                if r.clicked() {
+                    self.media.retry(url)
+                }
+                return None;
+            }
+            Load::Ready(data) => data,
+        };
+        let mut copy = body;
+        let mut action = None;
+        if !data.images.is_empty() && width > 175. {
+            let side = (body.width() * 0.35).clamp(54., 153.);
+            let image_height = (side * 0.85).min(body.height());
+            let area = eg::Rect::from_min_size(
+                eg::pos2(body.right() - side, body.top()),
+                eg::vec2(side, image_height),
+            );
+            copy.max.x = area.left() - 12.;
+            let mut slides = vec![];
+            let mut selected = None;
+            let count = data.images.len();
+            for (n, src) in data.images.iter().enumerate() {
+                let bounds = if count == 1 {
+                    area
+                } else {
+                    let h = if count == 2 {
+                        area.height()
+                    } else {
+                        (area.height() - 3.) / 2.
+                    };
+                    let w = if count == 3 && n == 2 {
+                        side
+                    } else {
+                        (side - 3.) / 2.
+                    };
+                    eg::Rect::from_min_size(
+                        area.min + eg::vec2((n % 2) as f32 * (w + 3.), (n / 2) as f32 * (h + 3.)),
+                        eg::vec2(w, h),
+                    )
+                };
+                let r = ui.interact(bounds, id.with(("thumb", n)), eg::Sense::click());
+                draw.rect_filled(bounds, 6, p.input);
+                match self.media.image(ui.ctx(), src, None, 1536, request) {
+                    Load::Ready(tex) => {
+                        w::picture(&draw, bounds, &tex, 6);
+                        let r = r.on_hover_cursor(eg::CursorIcon::ZoomIn);
+                        if r.hovered() {
+                            draw.circle_filled(bounds.center(), 13., C::from_black_alpha(165));
+                            w::icon(&draw, bounds.center(), i::MAXIMIZE_2, 14., C::WHITE);
+                        }
+                        if r.clicked() {
+                            selected = Some(slides.len());
+                        }
+                        slides.push((tex, None));
+                    }
+                    Load::Waiting => w::icon(&draw, bounds.center(), i::IMAGE, 18., p.muted),
+                    Load::Failed(reason) => {
+                        w::icon(&draw, bounds.center(), i::REFRESH_CW, 16., p.muted);
+                        if w::hand(r).on_hover_text(reason).clicked() {
+                            self.media.retry(src)
+                        }
+                    }
+                }
+            }
+            action = selected.map(|current| {
+                Action::View(Viewer {
+                    slides,
+                    current,
+                    zoom: 1.,
+                    pan: eg::Vec2::ZERO,
+                })
+            });
+        }
+        let link =
+            w::hand(ui.interact(copy, id.with("link"), eg::Sense::click())).on_hover_text(url);
+        let title = if data.title.is_empty() {
+            &data.host
+        } else {
+            &data.title
+        };
+        let title_h = text(
+            start,
+            title,
+            15.,
+            if link.hovered() { p.text } else { p.link },
+            true,
+            copy.width(),
+            2,
+        );
+        if !data.detail.is_empty() {
+            let remaining = (copy.height() - title_h - 5.).max(0.);
+            let lines = (remaining / 16.).floor() as usize;
+            if lines > 0 {
+                text(
+                    start + eg::vec2(0., title_h + 5.),
+                    &data.detail,
+                    13.5,
+                    p.secondary,
+                    false,
+                    copy.width(),
+                    lines,
+                );
+            }
+        }
+        if link.clicked() {
+            ui.ctx().open_url(eg::OpenUrl::new_tab(url))
+        }
         action
     }
+
     pub fn lightbox(&mut self, ctx: &eg::Context, p: Palette) {
         let Some(v) = &mut self.media.viewer else {
             return;

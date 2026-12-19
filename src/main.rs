@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod access;
 mod call_ui;
 mod chat;
 mod composer;
@@ -63,6 +64,7 @@ impl Default for SessionId {
 }
 #[derive(Default)]
 struct App {
+    access: access::Access,
     media: media::Media,
     picker: emoji::Picker,
     complete: composer::Completion,
@@ -152,6 +154,9 @@ impl App {
             Event::Login(v) => {
                 self.token = s(&v, "token").into();
                 self.identity = v["user"].clone();
+                if !s(&self.identity, "username").is_empty() {
+                    self.user = s(&self.identity, "username").to_owned();
+                }
                 self.challenge = s(&v, "challengeToken").into();
                 if !self.challenge.is_empty() {
                     self.status = "Enter your authentication code.".into();
@@ -167,13 +172,18 @@ impl App {
         }
     }
     fn disconnect(&mut self) {
+        use zeroize::Zeroize;
+        self.token.zeroize();
+        self.password.zeroize();
         *self = Self {
+            access: access::Access::with_remember(self.access.remember),
             host: self.host.clone(),
             host_fixed: self.host_fixed,
             user: self.user.clone(),
             art: self.art.take(),
             ..Default::default()
         };
+        self.refresh_saved();
     }
     fn signin(&mut self, ctx: &eg::Context) {
         let p = theme::Palette::default();
@@ -209,7 +219,7 @@ impl App {
                     .show(&mut ui, |ui| {
                         let challenge = !self.challenge.is_empty();
                         ui.add_space(
-                            ((size.y - if challenge { 320. } else { 502. }) * 0.5).max(17.),
+                            ((size.y - if challenge { 320. } else { 542. }) * 0.5).max(17.),
                         );
                         ui.horizontal_top(|ui| {
                             ui.add_space((left - 8.).max(0.));
@@ -305,6 +315,10 @@ impl App {
                                             "I’m 18 or older and accept the terms.",
                                         ));
                                         self.terms_button(ui);
+                                        widgets::hand(ui.checkbox(
+                                            &mut self.access.remember,
+                                            "Keep me signed in on this device",
+                                        )).on_hover_text("Save this server session in the system credential store. Your password and authentication codes stay out of storage.");
                                     }
                                     ui.add_space(10.);
                                     let ready = self.accepted
@@ -337,6 +351,17 @@ impl App {
                                 {
                                     self.disconnect();
                                 }
+                                if self.access.saved && !challenge && !busy {
+                                    ui.horizontal_wrapped(|ui|{
+                                        if widgets::hand(ui.link("Reconnect")).clicked(){self.resume();}
+                                        if widgets::hand(ui.link("Forget saved sign-in")).clicked(){
+                                            match access::forget(&self.host){
+                                                Ok(())=>{self.access.saved=false;self.status.clear();}
+                                                Err(e)=>self.status=e.into(),
+                                            }
+                                        }
+                                    });
+                                }
                                 ui.add_space(6.);
                                 ui.colored_label(
                                     if self.rx.is_some() {
@@ -360,6 +385,7 @@ impl App {
             };
             self.receive(e)
         }
+        self.poll_session(ctx);
         self.unlock_messages();
         self.media.poll(ctx);
         self.poll_avatar();
@@ -369,6 +395,7 @@ impl App {
         if self.connected {
             self.sync_extensions();
             self.poll_files();
+            self.pump_board(ctx);
         }
     }
     fn render(&mut self, ctx: &eg::Context) {

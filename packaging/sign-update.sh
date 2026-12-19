@@ -16,7 +16,8 @@ root = pathlib.Path('dist')
 assets = []
 expected = ['Haven-Native-macOS-%s.%s' % (cpu, kind)
             for cpu in ['arm64', 'x86_64'] for kind in ['zip', 'dmg']]
-expected += ['Haven-Native-Windows-x64.exe', 'Haven-Native-Linux-x86_64.tar.gz',
+expected += ['Haven-Native-Windows-x64.exe', 'Haven-Native-Windows-x64-Setup.exe',
+             'Haven-Native-Linux-x86_64.tar.gz',
              'Haven-Native-Linux-x86_64.deb']
 if sorted(p.name for p in root.glob('Haven-*')) != sorted(expected):
     raise SystemExit('The set of platform files is incomplete or unexpected')

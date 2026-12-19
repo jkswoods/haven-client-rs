@@ -167,6 +167,9 @@ impl Voice {
             *self.audio.switch.lock().unwrap() = Some(devices.clone())
         }
     }
+    pub fn joined(&self) -> bool {
+        self.state.lock().unwrap().joined
+    }
     pub fn snapshot(&self) -> Snapshot {
         self.state.lock().unwrap().clone()
     }
@@ -194,7 +197,7 @@ impl Voice {
         self.audio.mixer.lock().unwrap().preview.clear()
     }
     pub fn play(&self, pcm: Vec<f32>) -> bool {
-        if self.audio.silent() || !self.snapshot().joined {
+        if self.audio.silent() || !self.joined() {
             return false;
         }
         self.audio.mixer.lock().unwrap().preview = pcm.clone().into();

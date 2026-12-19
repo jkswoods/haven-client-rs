@@ -707,3 +707,99 @@ fn preview_and_authenticated_images() {
     assert!(provider.fetch("/uploads/moved.png").is_err());
     server.join().unwrap();
 }
+
+#[cfg(test)]
+mod stability {
+    use super::*;
+    use crate::{theme, App, C};
+    use serde_json::json;
+
+    fn image(ctx: &eg::Context, dims: [usize; 2]) -> Cached {
+        let tex = ctx.load_texture(
+            "preview",
+            eg::ColorImage::new(dims, C::WHITE),
+            Default::default(),
+        );
+        Cached::Movie(Movie {
+            frames: vec![(tex, 0)],
+            duration: 0,
+            pixels: dims[0] * dims[1],
+        })
+    }
+
+    #[test]
+    fn previews_never_move_the_next_message() {
+        let ctx = eg::Context::default();
+        theme::fonts(&ctx);
+        let app = App::default();
+        let url = "https://example.org/article";
+        let upload = "/uploads/photo.png";
+        let remote = "https://example.org/image.jpg";
+        let messages = [
+            json!({"content":upload}),
+            json!({"content":url}),
+            json!({"content":remote}),
+        ];
+        let put = |key, value| {
+            let now = Instant::now();
+            app.media.store.borrow_mut().insert(
+                key,
+                Entry {
+                    value,
+                    used: now,
+                    created: now,
+                },
+            );
+        };
+        let measure = |width: f32| {
+            let mut positions = Vec::new();
+            let input = eg::RawInput {
+                screen_rect: Some(eg::Rect::from_min_size(
+                    eg::Pos2::ZERO,
+                    eg::vec2(width, 1200.),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                eg::CentralPanel::default().show(ctx, |ui| {
+                    positions.clear();
+                    for (idx, m) in messages.iter().enumerate() {
+                        ui.push_id(idx, |ui| {
+                            app.message_content(ui, theme::Palette::default(), m, 15.)
+                        });
+                        positions.push(ui.next_widget_position().y);
+                    }
+                });
+            });
+            positions
+        };
+        for width in [232., 310., 580.] {
+            app.media.store.borrow_mut().clear();
+            let reference = measure(width);
+            assert!(reference[0] > 90. && reference[1] - reference[0] > 130.);
+            let photo = Key::Image(upload.into(), None, 1536);
+            let preview = Key::Preview(url.into());
+            let thumb = Key::Image(remote.into(), None, 1536);
+            put(photo.clone(), image(&ctx, [48, 520]));
+            put(preview.clone(), Cached::Info(Arc::new(Card::parse(url,&json!({"title":"A long title ".repeat(15),"description":"Details ".repeat(40),"image":remote})).unwrap())));
+            assert_eq!(reference, measure(width));
+            put(thumb.clone(), image(&ctx, [800, 30]));
+            assert_eq!(reference, measure(width));
+            for key in [photo, preview, thumb] {
+                put(key, Cached::Error("Retry".into()));
+            }
+            assert_eq!(reference, measure(width));
+            for path in [upload, url, remote] {
+                app.media.retry(path);
+            }
+            assert_eq!(reference, measure(width));
+            put(
+                Key::Preview(url.into()),
+                Cached::Info(Arc::new(
+                    Card::parse(url, &json!({"title":"Text only"})).unwrap(),
+                )),
+            );
+            assert_eq!(reference, measure(width));
+        }
+    }
+}

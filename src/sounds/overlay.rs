@@ -1,0 +1,526 @@
+//! A non-activating, click-through native viewport. A press belongs to one
+//! call (or a private rehearsal), one server session and one slot layout.
+use super::{
+    platform::{Binding, Gesture, Screen, Shortcuts},
+    *,
+};
+use crate::SessionId;
+
+#[derive(PartialEq, Eq, Clone)]
+struct Route {
+    session: u64,
+    call: Option<Instant>,
+    binding: Binding,
+    revision: u64,
+    numbers: bool,
+    size: u32,
+}
+impl Route {
+    fn new(app: &App) -> Option<Self> {
+        let b = &app.board;
+        if !app.connected || !app.addons.wheel() || !b.prefs.enabled {
+            return None;
+        }
+        let private = b.open && b.tab == Tab::Game;
+        let call = if private {
+            None
+        } else {
+            if !app.board_ready() {
+                return None;
+            }
+            Some(app.call.as_ref()?.start)
+        };
+        let SessionId(session) = app.session_id;
+        Some(Self {
+            session,
+            call,
+            binding: b.prefs.shortcut.clone(),
+            revision: b.revision,
+            numbers: b.prefs.numbers,
+            size: b.prefs.size,
+        })
+    }
+}
+struct Aim {
+    start: eg::Pos2,
+    centre: eg::Pos2,
+    active: bool,
+    delta: eg::Vec2,
+    choice: Option<usize>,
+    keyed: bool,
+    threshold: f32,
+}
+impl Aim {
+    fn new(start: eg::Pos2, centre: eg::Pos2, threshold: f32) -> Self {
+        Self {
+            start,
+            centre,
+            active: start.distance(centre) < threshold,
+            threshold,
+            choice: None,
+            keyed: false,
+            delta: eg::Vec2::ZERO,
+        }
+    }
+    fn point(&mut self, point: eg::Pos2) {
+        if self.keyed {
+            return;
+        }
+        // Near a screen edge the whole wheel is shifted inwards. Don't
+        // select the nearest wedge until the pointer moves into the wheel.
+        if !self.active {
+            if point.distance(self.start) < self.threshold * 0.5
+                || point.distance(self.centre) > self.threshold / 0.39
+            {
+                return;
+            }
+            self.active = true;
+        }
+        self.delta = point - self.centre;
+        let length = self.delta.length();
+        // Hysteresis at the centre and between adjacent wedges avoids
+        // vibrating between two choices when the cursor is on a boundary.
+        if length < self.threshold * 0.74 {
+            self.choice = None;
+            return;
+        }
+        if let Some(old) = self.choice {
+            let angle = old as f32 * std::f32::consts::FRAC_PI_4 - std::f32::consts::FRAC_PI_2;
+            if self.delta.normalized().dot(eg::Vec2::angled(angle)) > 0.902 {
+                return;
+            }
+        }
+        if length >= self.threshold {
+            self.choice = Some(radial::pick(self.delta))
+        }
+    }
+    fn key(&mut self, id: usize) {
+        self.choice = (!self.keyed || self.choice != Some(id)).then_some(id);
+        self.keyed = self.choice.is_some();
+        self.delta = eg::Vec2::ZERO;
+    }
+}
+struct Hud {
+    aim: Aim,
+    began: Instant,
+    drawn: bool,
+    top: eg::Pos2,
+    extent: eg::Vec2,
+    numbers: bool,
+    numbers_busy: bool,
+    escape: bool,
+    blocked: bool,
+    toast: Option<(Instant, String, bool)>,
+}
+impl Hud {
+    fn new(screen: Screen, scale: f32, size: u32, numbers: bool, escape: bool) -> Self {
+        let dpi = scale * screen.scale;
+        let factor = (size as f32 / 100.)
+            .min(screen.bounds.height() / (585. * dpi))
+            .min(screen.bounds.width() / (540. * dpi));
+        let extent = eg::vec2(530., 565.) * factor;
+        let inset = extent * (0.5 * dpi);
+        let centre = screen
+            .pointer
+            .clamp(screen.bounds.min + inset, screen.bounds.max - inset);
+        let top = eg::Pos2::ZERO + centre.to_vec2() / dpi - extent * 0.5;
+        let aim = Aim::new(screen.pointer, centre, 214. * 0.39 * factor * dpi);
+        Self {
+            aim,
+            began: Instant::now(),
+            drawn: false,
+            top,
+            extent,
+            numbers,
+            numbers_busy: false,
+            escape,
+            blocked: false,
+            toast: None,
+        }
+    }
+    fn note(&mut self, text: impl Into<String>, ok: bool) {
+        self.toast = Some((Instant::now(), text.into(), ok));
+    }
+    fn draw(&mut self, ctx: &eg::Context, app: &App, private: bool) {
+        let builder = eg::ViewportBuilder::default()
+            .with_title("Haven · Soundboard")
+            .with_decorations(false)
+            .with_active(false)
+            .with_resizable(false)
+            .with_transparent(true)
+            .with_always_on_top()
+            .with_taskbar(false)
+            .with_mouse_passthrough(true)
+            .with_position(self.top)
+            .with_inner_size(self.extent);
+        ctx.show_viewport_immediate(
+            eg::ViewportId::from_hash_of("haven-game-wheel"),
+            builder,
+            |ctx, class| {
+                if class != eg::ViewportClass::Immediate {
+                    return;
+                }
+                let p = Palette::default();
+                eg::CentralPanel::default()
+                    .frame(eg::Frame::NONE)
+                    .show(ctx, |ui| {
+                        let rect = ui.max_rect();
+                        let c = rect.center();
+                        let unit = (rect.width() / 530.).min(rect.height() / 565.);
+                        let chip = |y: f32, icon: char, caption: &str, tint: C| {
+                            let draw = ui.painter();
+                            let font = eg::FontId::new(
+                                14. * unit,
+                                eg::FontFamily::Name("Semibold".into()),
+                            );
+                            let mut job = eg::text::LayoutJob::simple_singleline(
+                                caption.into(),
+                                font,
+                                p.text,
+                            );
+                            job.wrap.max_width = rect.width() - 84. * unit;
+                            job.wrap.max_rows = 1;
+                            job.wrap.overflow_character = Some('…');
+                            let line = draw.layout_job(job);
+                            let bounds = eg::Rect::from_center_size(
+                                c + eg::vec2(0., y * unit),
+                                eg::vec2(line.size().x + 60. * unit, 36. * unit),
+                            );
+                            draw.rect_filled(
+                                bounds,
+                                20,
+                                C::from_rgba_unmultiplied(13, 18, 30, 245),
+                            );
+                            draw.rect_stroke(
+                                bounds,
+                                20,
+                                eg::Stroke::new(1_f32, tint.gamma_multiply(0.56)),
+                                eg::StrokeKind::Inside,
+                            );
+                            w::icon(
+                                draw,
+                                bounds.left_center() + eg::vec2(20. * unit, 0.),
+                                icon,
+                                17. * unit,
+                                tint,
+                            );
+                            draw.galley(
+                                bounds.left_center() + eg::vec2(37. * unit, -line.size().y * 0.5),
+                                line,
+                                p.text,
+                            );
+                        };
+                        if let Some((_, text, ok)) = &self.toast {
+                            chip(
+                                175.,
+                                if *ok { i::AUDIO_LINES } else { i::VOLUME_X },
+                                text,
+                                if *ok { p.accent } else { p.secondary },
+                            );
+                            return;
+                        }
+                        let muted = self.blocked;
+                        if private {
+                            chip(
+                                -249.,
+                                i::HEADPHONES,
+                                "Practice  ·  Only you can hear this",
+                                p.link,
+                            );
+                        } else if muted {
+                            chip(
+                                -249.,
+                                i::MIC_OFF,
+                                "Sharing paused  ·  Release to cancel",
+                                p.danger,
+                            );
+                        } else if let Some(call) = &app.call {
+                            chip(
+                                -249.,
+                                i::RADIO,
+                                &format!("Voice  ·  {}", crate::chat::preview(&call.name, 35)),
+                                p.accent,
+                            );
+                        }
+                        let wheel = radial::Wheel {
+                            deck: &app.board,
+                            live: true,
+                            hover: self.aim.choice,
+                            selected: None,
+                            pointer: Some(self.aim.delta),
+                            theme: p,
+                        };
+                        let t = (self.began.elapsed().as_secs_f32() / 0.1).min(1.);
+                        wheel.paint(ui, c, 214. * unit * (1. - 0.06 * (1. - t).powi(3)));
+                        let aim = &self.aim;
+                        let ready = aim
+                            .choice
+                            .and_then(|n| app.board.slot(n))
+                            .and_then(|id| app.board.audio(id))
+                            .is_some();
+                        let hint = if aim.choice.is_none() {
+                            if self.numbers_busy {
+                                "Number keys busy    ·    Move to choose"
+                            } else if self.numbers {
+                                "Move or press 1–8    ·    0 stops    ·    Release to cancel"
+                            } else {
+                                "Move to choose    ·    Release here to cancel"
+                            }
+                        } else if !ready {
+                            "Sound unavailable    ·    Release to cancel"
+                        } else if !private && muted {
+                            "Release and try again when unmuted"
+                        } else if aim.keyed {
+                            if self.escape {
+                                "Release to play    ·    Esc cancels"
+                            } else {
+                                "Release to play    ·    Repeat number to cancel"
+                            }
+                        } else {
+                            "Release to play    ·    Move back to centre to cancel"
+                        };
+                        chip(249., i::KEYBOARD, hint, p.secondary);
+                        self.drawn = true;
+                    });
+            },
+        );
+        ctx.request_repaint_after(Duration::from_millis(if self.toast.is_some() {
+            80
+        } else {
+            12
+        }));
+    }
+}
+
+#[derive(Default)]
+pub struct Overlay {
+    route: Option<Route>,
+    shortcuts: Option<Shortcuts>,
+    hud: Option<Hud>,
+    error: String,
+}
+impl Overlay {
+    fn bind(&mut self, ctx: &eg::Context, route: Option<Route>) -> Result<(), String> {
+        self.hud = None;
+        self.error.clear();
+        self.route = route;
+        if let Some(keys) = &mut self.shortcuts {
+            keys.clear()
+        }
+        let Some(target) = &self.route else {
+            return Ok(());
+        };
+        if self.shortcuts.is_none() {
+            self.shortcuts = Some(Shortcuts::new(ctx)?)
+        }
+        self.shortcuts.as_mut().unwrap().register(&target.binding)
+    }
+    pub fn update(&mut self, ctx: &eg::Context, app: &mut App) {
+        let target = Route::new(app);
+        if target != self.route {
+            if let Err(error) = self.bind(ctx, target) {
+                self.error = error
+            }
+        }
+        app.board.shortcut_note = self.error.clone();
+        let Some(route) = &self.route else { return };
+        let Some(keys) = &mut self.shortcuts else {
+            return;
+        };
+        let private = route.call.is_none();
+        let blocked = !private && app.call.as_ref().is_none_or(|c| c.audio.silent());
+        if let Some(hud) = &mut self.hud {
+            hud.blocked |= blocked;
+        }
+        while let Some(action) = keys.next() {
+            match action {
+                Gesture::Begin => {
+                    if self.hud.as_ref().is_some_and(|h| h.toast.is_none()) {
+                        continue;
+                    }
+                    if !private && ctx.input(|i| i.focused) && ctx.wants_keyboard_input() {
+                        continue;
+                    }
+                    let Some(screen) = keys.pointer.screen() else {
+                        app.board.shortcut_note =
+                            "Couldn’t find the display under the pointer.".into();
+                        continue;
+                    };
+                    let numbers = route.numbers && keys.numbers();
+                    let mut hud = Hud::new(
+                        screen,
+                        ctx.zoom_factor(),
+                        route.size,
+                        numbers,
+                        keys.escape(),
+                    );
+                    hud.blocked = blocked;
+                    hud.numbers_busy = route.numbers && !numbers;
+                    self.hud = Some(hud);
+                }
+                Gesture::Choose(n) => {
+                    if let Some(h) = &mut self.hud {
+                        h.aim.key(n)
+                    }
+                }
+                Gesture::Cancel => {
+                    keys.release_numbers();
+                    self.hud = None;
+                }
+                Gesture::Stop => {
+                    keys.release_numbers();
+                    if let Some(h) = self.hud.as_mut().filter(|h| h.toast.is_none()) {
+                        app.board.stop(app.call.as_ref());
+                        h.note("Stopped", false);
+                    }
+                }
+                Gesture::Release => {
+                    keys.release_numbers();
+                    let Some(h) = self.hud.as_mut().filter(|h| h.toast.is_none()) else {
+                        continue;
+                    };
+                    if let Some(pt) = keys.pointer.location() {
+                        h.aim.point(pt)
+                    }
+                    if !h.drawn
+                        || h.began.elapsed() > Duration::from_secs(9)
+                        || h.aim.choice.is_none()
+                    {
+                        self.hud = None;
+                        continue;
+                    }
+                    let Some(id) = h.aim.choice.and_then(|i| app.board.slot(i)) else {
+                        h.note("Empty slot", false);
+                        continue;
+                    };
+                    // A missing clip never queues a delayed transmission. Check
+                    // the permission, mute and joined state again at release.
+                    if !private
+                        && (h.blocked
+                            || !app.board_ready()
+                            || app.call.as_ref().is_none_or(|c| c.audio.silent()))
+                    {
+                        h.note("Sharing paused", false);
+                        continue;
+                    }
+                    match app.board.play(
+                        id,
+                        app.call.as_ref(),
+                        &app.devices.devices.output,
+                        private,
+                    ) {
+                        Ok(()) => {
+                            let mode = if private { "Preview" } else { "Playing" };
+                            h.note(
+                                format!(
+                                    "{mode}  ·  {}",
+                                    crate::chat::preview(&app.board.list[id].name, 34)
+                                ),
+                                true,
+                            );
+                        }
+                        Err(e) => h.note(e, false),
+                    }
+                }
+            }
+        }
+        if let Some(h) = &mut self.hud {
+            if let Some((since, _, _)) = &h.toast {
+                if since.elapsed() > Duration::from_millis(760) {
+                    self.hud = None;
+                    return;
+                }
+            } else {
+                if h.began.elapsed() > Duration::from_secs(9) {
+                    keys.release_numbers();
+                    self.hud = None;
+                    return;
+                }
+                if let Some(pt) = keys.pointer.location() {
+                    h.aim.point(pt)
+                }
+            }
+            h.draw(ctx, app, private);
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn centre_cancels_and_a_locked_mouse_cannot_override_number_keys() {
+        let mut a = Aim::new(eg::pos2(120., 80.), eg::pos2(120., 80.), 40.);
+        a.point(eg::pos2(130., 81.));
+        assert!(a.choice.is_none());
+        a.point(eg::pos2(120., 10.));
+        assert_eq!(a.choice, Some(0));
+        a.point(eg::pos2(120., 48.));
+        assert_eq!(a.choice, Some(0));
+        a.point(a.start);
+        assert!(a.choice.is_none());
+        a.key(5);
+        a.point(eg::pos2(270., 80.));
+        assert_eq!(a.choice, Some(5));
+        a.key(5);
+        assert_eq!(a.choice, None);
+    }
+    #[test]
+    fn edge_does_not_arm_until_the_pointer_enters_the_visible_wheel() {
+        let bounds = eg::Rect::from_min_size(eg::Pos2::ZERO, eg::vec2(1920., 1080.));
+        let mut h = Hud::new(
+            Screen {
+                pointer: eg::pos2(2., 2.),
+                bounds,
+                scale: 1.,
+            },
+            1.,
+            100,
+            false,
+            false,
+        );
+        assert!(bounds.contains_rect(eg::Rect::from_min_size(h.top, h.extent)));
+        h.aim.point(eg::pos2(8., 15.));
+        assert!(h.aim.choice.is_none());
+        let c = h.top + h.extent * 0.5;
+        h.aim.point(c + eg::vec2(0., 112.));
+        assert_eq!(h.aim.choice, Some(4));
+        h.aim.point(c);
+        assert_eq!(h.aim.choice, None);
+    }
+    #[test]
+    fn opens_under_the_pointer_when_space_permits() {
+        let pointer = eg::pos2(-1510., 540.);
+        let bounds = eg::Rect::from_min_size(eg::pos2(-1920., 0.), eg::vec2(1920., 1080.));
+        let h = Hud::new(
+            Screen {
+                pointer,
+                bounds,
+                scale: 1.25,
+            },
+            1.1,
+            95,
+            true,
+            true,
+        );
+        assert!(h.aim.centre.distance(pointer) < 0.01);
+        assert!(((h.top.to_vec2() + h.extent * 0.5) * 1.375 - pointer.to_vec2()).length() < 0.01);
+    }
+    #[test]
+    fn placement_fits_negative_secondary_screen() {
+        let bounds = eg::Rect::from_min_max(eg::pos2(-1920., -800.), eg::pos2(0., 280.));
+        let h = Hud::new(
+            Screen {
+                pointer: bounds.center(),
+                bounds,
+                scale: 1.5,
+            },
+            1.,
+            130,
+            false,
+            false,
+        );
+        let centre = (h.top.to_vec2() + h.extent * 0.5) * 1.5;
+        assert!((centre - bounds.center().to_vec2()).length() < 0.01);
+        assert!(h.extent.y * 1.5 < bounds.height());
+    }
+}

@@ -7,7 +7,7 @@
 <key>CFBundleIconFile</key><string>icon.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.0.2</string>
-<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleVersion</key><string>4</string>
 <key>NSMicrophoneUsageDescription</key><string>Haven uses the microphone when you test your microphone or join voice with input enabled.</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

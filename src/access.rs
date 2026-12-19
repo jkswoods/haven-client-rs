@@ -1,0 +1,456 @@
+//! A bookmark alone is never enough to log in. Each successful sign-in gets
+//! an independent vault entry scoped to the canonical origin and installation.
+//! Removing the local pointer disables resume even when the OS vault is locked.
+use crate::{configuration, dm::digest, flag, protocol, s, App, Event};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::mpsc::{self, Receiver},
+    time::Duration,
+};
+use zeroize::{Zeroize, Zeroizing};
+
+const LOCKED: &str = "Couldn’t access the system credential store. Unlock it or sign in manually.";
+const EXPIRED: &str = "This session has expired. Sign in again.";
+const UNSAVED:&str="Couldn’t save this sign-in in the system credential store. You’ll need to sign in again next time.";
+
+#[derive(Serialize, Deserialize)]
+struct Session {
+    origin: String,
+    token: String,
+    id: i64,
+    username: String,
+    separate_dm_key: bool,
+    admin: bool,
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.token.zeroize()
+    }
+}
+impl Session {
+    fn from_login(app: &App) -> Option<Self> {
+        let user = &app.identity;
+        let saved = Self {
+            origin: digest(app.host.as_bytes()),
+            token: app.token.clone(),
+            id: user["id"].as_i64()?,
+            username: s(user, "username").to_string(),
+            separate_dm_key: flag(user, "e2ePassphrase"),
+            admin: flag(user, "isAdmin"),
+        };
+        saved.valid(&app.host).then_some(saved)
+    }
+    fn valid(&self, host: &str) -> bool {
+        protocol::origin(host).as_deref() == Ok(host)
+            && digest(host.as_bytes()) == self.origin
+            && self.id > 0
+            && !self.username.trim().is_empty()
+            && !self.token.is_empty()
+            && self.token.bytes().all(|b| b.is_ascii_graphic())
+    }
+}
+
+#[derive(Clone)]
+struct Slot {
+    marker: PathBuf,
+    tag: String,
+}
+fn marker(host: &str) -> PathBuf {
+    configuration()
+        .join("sessions")
+        .join(digest(host.as_bytes()))
+}
+impl Slot {
+    fn read(host: &str) -> Option<Self> {
+        let marker = marker(host);
+        let tag = fs::read_to_string(&marker).ok()?;
+        if tag.len() != 32 || !tag.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        Some(Self { marker, tag })
+    }
+    fn key(&self) -> String {
+        format!(
+            "{}-{}",
+            self.marker.file_name().unwrap().to_string_lossy(),
+            self.tag
+        )
+    }
+    fn current(&self) -> bool {
+        fs::read_to_string(&self.marker).is_ok_and(|tag| tag == self.tag)
+    }
+    fn create(host: &str) -> Result<Self, &'static str> {
+        let mut nonce = [0u8; 16];
+        SystemRandom::new().fill(&mut nonce).map_err(|_| UNSAVED)?;
+        let tag = nonce.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let marker = marker(host);
+        fs::create_dir_all(marker.parent().unwrap()).map_err(|_| UNSAVED)?;
+        let old = Slot::read(host);
+        fs::write(&marker, &tag).map_err(|_| UNSAVED)?;
+        if let Some(old) = old {
+            old.erase_secret();
+        }
+        Ok(Self { marker, tag })
+    }
+    fn erase_secret(self) {
+        std::thread::spawn(move || {
+            vault::delete(&self.key());
+        });
+    }
+    fn remove(self) -> Result<(), &'static str> {
+        if self.current() {
+            fs::remove_file(&self.marker)
+                .map_err(|_| "Couldn’t forget this session. Check the app’s folder permissions.")?;
+        }
+        self.erase_secret();
+        Ok(())
+    }
+    fn store(&self, session: &Session) -> Result<(), &'static str> {
+        let bytes = Zeroizing::new(serde_json::to_vec(session).map_err(|_| UNSAVED)?);
+        if !self.current() {
+            return Ok(());
+        }
+        if bytes.len() > 2500 || vault::put(&self.key(), &bytes).is_err() {
+            let _ = self.clone().remove();
+            return Err(UNSAVED);
+        }
+        // A sign-out can race a slow unlock prompt.
+        if !self.current() {
+            vault::delete(&self.key());
+        }
+        Ok(())
+    }
+    fn load(&self, host: &str) -> Result<Session, &'static str> {
+        let raw = Zeroizing::new(vault::get(&self.key()).map_err(|_| LOCKED)?);
+        serde_json::from_slice::<Session>(&raw)
+            .ok()
+            .filter(|v| v.valid(host) && self.current())
+            .ok_or(EXPIRED)
+    }
+}
+pub fn forget(host: &str) -> Result<(), &'static str> {
+    if let Some(slot) = Slot::read(host) {
+        slot.remove()?;
+    }
+    Ok(())
+}
+#[cfg(not(test))]
+mod vault {
+    const SERVICE: &str = "org.havenclient.HavenNative.session";
+    pub fn put(key: &str, data: &[u8]) -> keyring::Result<()> {
+        keyring::Entry::new(SERVICE, key)?.set_secret(data)
+    }
+    pub fn get(key: &str) -> keyring::Result<Vec<u8>> {
+        keyring::Entry::new(SERVICE, key)?.get_secret()
+    }
+    pub fn delete(key: &str) {
+        if let Ok(e) = keyring::Entry::new(SERVICE, key) {
+            let _ = e.delete_credential();
+        }
+    }
+}
+
+fn validate(host: &str, slot: &Slot) -> Result<Value, &'static str> {
+    let mut saved = slot.load(host)?;
+    let mut res = protocol::http()
+        .get(format!("{host}/api/auth/validate"))
+        .header("Authorization", format!("Bearer {}", saved.token))
+        .call()
+        .map_err(|_| "Can’t reach this server. Try reconnecting.")?;
+    if matches!(res.status().as_u16(), 401 | 403 | 404) {
+        slot.clone().remove()?;
+        return Err(EXPIRED);
+    }
+    if !res.status().is_success() {
+        return Err("The server couldn’t check this sign-in. Try again later.");
+    }
+    let info: Value = res
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024)
+        .read_json()
+        .map_err(|_| "This server couldn’t verify the saved session.")?;
+    if s(&info, "username") != saved.username || !slot.current() {
+        slot.clone().remove()?;
+        return Err(EXPIRED);
+    }
+    let mut auth = json!({"user":{"id":saved.id,"username":saved.username,
+        "displayName":info["displayName"],"avatar":info["avatar"],
+        "e2ePassphrase":saved.separate_dm_key,"isAdmin":saved.admin}});
+    auth["token"] = Value::String(std::mem::take(&mut saved.token));
+    Ok(auth)
+}
+
+pub struct Access {
+    pub remember: bool,
+    pub saved: bool,
+    resuming: bool,
+    writing: Option<Receiver<Result<(), &'static str>>>,
+}
+impl Default for Access {
+    fn default() -> Self {
+        Self {
+            remember: true,
+            saved: false,
+            resuming: false,
+            writing: None,
+        }
+    }
+}
+impl Access {
+    pub fn with_remember(remember: bool) -> Self {
+        Self {
+            remember,
+            ..Default::default()
+        }
+    }
+}
+impl App {
+    pub fn resume(&mut self) {
+        if self.connected || self.rx.is_some() || !self.host_fixed || self.host.is_empty() {
+            return;
+        }
+        let Some(slot) = Slot::read(&self.host) else {
+            self.access.saved = false;
+            return;
+        };
+        self.access.saved = true;
+        self.access.resuming = true;
+        let host = self.host.clone();
+        let (send, rx) = mpsc::channel();
+        let (tx, recv) = mpsc::channel();
+        self.tx = Some(tx);
+        self.rx = Some(rx);
+        self.status = "Restoring your session…".into();
+        std::thread::spawn(move || {
+            let result = validate(&host, &slot).map_err(String::from).and_then(|v| {
+                let token = s(&v, "token").to_string();
+                if send.send(Event::Login(v)).is_err() {
+                    return Ok(());
+                }
+                protocol::session(&host, token, send.clone(), recv)
+            });
+            if let Err(e) = result {
+                let _ = send.send(Event::Failure(e));
+            }
+        });
+    }
+    pub fn signed_in(&mut self) {
+        if self.access.resuming {
+            self.access.resuming = false;
+            return;
+        }
+        if !self.access.remember {
+            if let Err(e) = forget(&self.host) {
+                self.status = e.into();
+            }
+            self.access.saved = false;
+            return;
+        }
+        let Some(saved) = Session::from_login(self) else {
+            return;
+        };
+        let Ok(slot) = Slot::create(&self.host) else {
+            self.status = UNSAVED.into();
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.access.writing = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(slot.store(&saved));
+        });
+    }
+    pub fn poll_session(&mut self, ctx: &crate::eg::Context) {
+        if let Some(rx) = &self.access.writing {
+            match rx.try_recv() {
+                Ok(Ok(())) => self.access.saved = true,
+                Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {
+                    self.access.saved = false;
+                    self.status = UNSAVED.into();
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                    return;
+                }
+            }
+            self.access.writing = None;
+        }
+    }
+    pub fn refresh_saved(&mut self) {
+        self.access.saved = self.host_fixed && Slot::read(&self.host).is_some();
+    }
+}
+
+#[cfg(test)]
+mod vault {
+    use std::{
+        collections::HashMap,
+        sync::{LazyLock, Mutex},
+    };
+    static DATA: LazyLock<Mutex<HashMap<String, Vec<u8>>>> = LazyLock::new(Default::default);
+    pub fn put(key: &str, data: &[u8]) -> Result<(), ()> {
+        DATA.lock().unwrap().insert(key.to_owned(), data.to_vec());
+        Ok(())
+    }
+    pub fn get(key: &str) -> Result<Vec<u8>, ()> {
+        DATA.lock().unwrap().get(key).cloned().ok_or(())
+    }
+    pub fn delete(key: &str) {
+        DATA.lock().unwrap().remove(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture(host: &str) -> Session {
+        Session {
+            origin: digest(host.as_bytes()),
+            id: 101,
+            username: "guest".into(),
+            token: "temporary-session".into(),
+            admin: false,
+            separate_dm_key: false,
+        }
+    }
+    #[test]
+    fn saved_signin_is_bound_to_one_origin_and_signout_wins_a_race() {
+        let host = "https://session.example";
+        let old = Slot::create(host).unwrap();
+        old.store(&fixture(host)).unwrap();
+        assert!(old.load(host).is_ok());
+        assert!(old.load("https://other.example").is_err());
+        assert!(old.load("https://session.example:8443").is_err());
+        let marker = fs::read_to_string(&old.marker).unwrap();
+        assert_eq!(marker.len(), 32);
+        assert!(!marker.contains("temporary-session"));
+        let current = Slot::create(host).unwrap();
+        current.store(&fixture(host)).unwrap();
+        old.store(&fixture(host)).unwrap();
+        assert!(!old.current());
+        assert!(current.load(host).is_ok());
+        forget(host).unwrap();
+        current.store(&fixture(host)).unwrap();
+        assert!(Slot::read(host).is_none());
+        assert!(current.load(host).is_err());
+    }
+    #[test]
+    fn never_remembers_a_password_or_challenge_and_respects_opt_out() {
+        let mut app = App {
+            host: "https://remember.example".into(),
+            user: "guest".into(),
+            password: "example-password".into(),
+            challenge: "example-challenge".into(),
+            ..Default::default()
+        };
+        assert!(Session::from_login(&app).is_none());
+        app.token = "session".into();
+        app.identity = json!({"id":1,"username":"guest","other":"unused"});
+        let data = serde_json::to_string(&Session::from_login(&app).unwrap()).unwrap();
+        assert!(
+            !data.contains("example-password")
+                && !data.contains("example-challenge")
+                && !data.contains("unused")
+        );
+        app.access.remember = false;
+        app.signed_in();
+        assert!(Slot::read(&app.host).is_none());
+    }
+    #[test]
+    fn temporary_failure_keeps_a_session_and_rejection_clears_it() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            for code in ["503 Unavailable", "401 Unauthorized"] {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut request = [0u8; 2048];
+                let n = conn.read(&mut request).unwrap();
+                assert!(request[..n].starts_with(b"GET /api/auth/validate "));
+                write!(
+                    conn,
+                    "HTTP/1.1 {code}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            }
+        });
+        let slot = Slot::create(&host).unwrap();
+        slot.store(&fixture(&host)).unwrap();
+        assert!(validate(&host, &slot).is_err());
+        assert!(slot.current());
+        assert_eq!(validate(&host, &slot).unwrap_err(), EXPIRED);
+        assert!(!slot.current());
+        handle.join().unwrap();
+    }
+    #[test]
+    #[ignore = "uses a disposable account and an isolated in-memory credential store"]
+    fn native_resume_signin() {
+        let port = std::env::var("HAVEN_TEST_PORT")
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        let host = format!("http://127.0.0.1:{port}");
+        let auth = crate::loopback::account(&host, "HAVEN_TEST_LOGIN");
+        let mut first = App {
+            host: host.clone(),
+            host_fixed: true,
+            token: s(&auth, "token").into(),
+            identity: auth["user"].clone(),
+            ..Default::default()
+        };
+        first.signed_in();
+        first
+            .access
+            .writing
+            .take()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        drop(first);
+        let mut reopened = App {
+            host: host.clone(),
+            host_fixed: true,
+            ..Default::default()
+        };
+        reopened.resume();
+        let deadline = std::time::Instant::now() + Duration::from_secs(12);
+        while !reopened.connected {
+            let event = reopened
+                .rx
+                .as_ref()
+                .expect("lost session")
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .unwrap();
+            reopened.receive(event);
+        }
+        assert!(reopened.password.is_empty());
+        assert_eq!(reopened.identity["id"], auth["user"]["id"]);
+        assert!(reopened.access.saved);
+        forget(&host).unwrap();
+        reopened.disconnect();
+        reopened.resume();
+        assert!(reopened.rx.is_none());
+    }
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "runs on a disposable Windows runner"]
+    fn windows_credential_round_trip() {
+        let mut bytes = [0u8; 32];
+        SystemRandom::new().fill(&mut bytes).unwrap();
+        let key = digest(&bytes);
+        let entry = keyring::Entry::new("org.havenclient.HavenNative.test", &key).unwrap();
+        entry.set_secret(&bytes).unwrap();
+        let actual = keyring::Entry::new("org.havenclient.HavenNative.test", &key)
+            .unwrap()
+            .get_secret()
+            .unwrap();
+        entry.delete_credential().unwrap();
+        assert_eq!(actual, bytes);
+        assert!(matches!(entry.get_secret(), Err(keyring::Error::NoEntry)));
+    }
+}

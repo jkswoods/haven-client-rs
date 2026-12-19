@@ -168,7 +168,7 @@ impl App {
         };
         r.clicked()
     }
-    fn room_voice(&self, ui: &mut eg::Ui, p: Palette, ch: &Value) -> Option<i64> {
+    fn room_voice(&self, ui: &mut eg::Ui, p: Palette, ch: &Value) -> Option<(i64, eg::Rect)> {
         let list = ch["voiceUsers"].as_array().filter(|a| !a.is_empty())?;
         let snap = self
             .call
@@ -227,7 +227,7 @@ impl App {
                 );
             }
             if w::hand(r).clicked() {
-                chosen = id
+                chosen = id.map(|uid| (uid, rect))
             }
         }
         chosen
@@ -406,8 +406,8 @@ impl App {
         if let Some(c) = pick {
             self.select(c)
         }
-        if let Some(id) = profile {
-            self.open_profile(id)
+        if let Some((id, rect)) = profile {
+            self.profile_at(id, rect)
         }
     }
 
@@ -490,7 +490,7 @@ impl App {
             ui.add_space(2.);
         }
         self.addons.controls(ui);
-        let mut open = false;
+        let mut open = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.;
             let (rect, r) = ui.allocate_exact_size(
@@ -539,7 +539,10 @@ impl App {
                 p.muted,
                 false,
             );
-            open = w::hand(r).on_hover_text("Profile and status").clicked();
+            open = w::hand(r)
+                .on_hover_text("Profile and status")
+                .clicked()
+                .then_some(rect);
             if let Some(c) = self.call.as_ref() {
                 let mute = c.audio.mute.load(Relaxed);
                 let deaf = c.audio.deaf.load(Relaxed);
@@ -618,10 +621,10 @@ impl App {
                 self.nav.narrow = false;
             }
         });
-        if open {
+        if let Some(rect) = open {
             self.nav.narrow = false;
             if let Some(id) = self.identity["id"].as_i64() {
-                self.open_profile(id)
+                self.profile_at(id, rect)
             }
         }
     }
@@ -700,10 +703,7 @@ impl App {
                     .fill(p.nav)
                     .inner_margin(eg::Margin::symmetric(0, 4)),
             )
-            .show_inside(ui, |ui| {
-                ui.separator();
-                self.account(ui, p)
-            });
+            .show_inside(ui, |ui| self.account(ui, p));
         self.room_list(ui, p, layout);
     }
     fn right_panel(&mut self, ui: &mut eg::Ui, p: Palette) {
@@ -746,8 +746,8 @@ impl App {
             self.nav.pins = None;
             self.history(None, Some(id));
         }
-        if let Some(id) = user {
-            self.open_profile(id);
+        if let Some((id, rect)) = user {
+            self.profile_at(id, rect);
         }
     }
 
@@ -856,7 +856,7 @@ impl App {
             if dm {
                 if let Some(id) = self.active["dm_target"]["id"].as_i64() {
                     if w::hand(r).on_hover_text("View profile").clicked() {
-                        self.open_profile(id)
+                        self.profile_at(id, rect)
                     }
                 }
             } else if !topic.is_empty() {

@@ -319,7 +319,7 @@ fn native_attachment_round_trip() {
 
 // One authenticated session per fixture account, shared across tests in this
 // process. Repeated test cases should not consume extra sign-in attempts.
-fn account(host: &str, name: &str) -> Value {
+pub(crate) fn account(host: &str, name: &str) -> Value {
     use std::sync::OnceLock;
     static ONE: OnceLock<Value> = OnceLock::new();
     static TWO: OnceLock<Value> = OnceLock::new();
@@ -564,7 +564,7 @@ fn native_group_round_trip() {
             c.connected && c.dm.fixture_key() && c.fixture_signer()
         });
     }
-    let name = "Native group fixture";
+    let name = "Weekend crew";
     a.emit(
         "start-group-dm",
         json!({"userIds":[b.identity["id"],c.identity["id"]],"name":name}),

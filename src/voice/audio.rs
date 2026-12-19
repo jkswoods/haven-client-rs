@@ -30,6 +30,7 @@ pub struct Controls {
     pub input: Mutex<super::process::Input>,
     pub switch: Mutex<Option<super::Devices>>,
     pub db: AtomicI32,
+    pub reduction: AtomicI32,
     pub threshold: AtomicI32,
     pub gate_open: AtomicBool,
     pub push_at: Mutex<Option<std::time::Instant>>,

@@ -1,5 +1,5 @@
 //! Each server has its own App, including socket, encryption state, media,
-//! extension processes and drafts. Only server bookmarks survive a restart.
+//! extension processes and drafts. The OS credential store handles saved sign-ins.
 use crate::{
     chat::preview,
     configuration, eg, icons as i, protocol,
@@ -176,17 +176,19 @@ pub struct Desktop {
     settings: bool,
     forget: Option<String>,
     updates: Updater,
+    overlay: crate::sounds::Overlay,
 }
 impl Desktop {
     pub fn new(art: eg::TextureHandle, badge: eg::TextureHandle) -> Self {
         let saved = Bookmarks::load();
         let current = saved.current.clone();
-        let active = App {
+        let mut active = App {
             host: current.clone(),
             host_fixed: !current.is_empty(),
             art: Some(art.clone()),
             ..Default::default()
         };
+        active.resume();
         Self {
             active,
             current,
@@ -201,6 +203,7 @@ impl Desktop {
             settings: false,
             forget: None,
             updates: Default::default(),
+            overlay: Default::default(),
         }
     }
     fn save(&mut self) {
@@ -229,6 +232,7 @@ impl Desktop {
         previous.applied = None;
         previous.password.clear();
         previous.devices.close();
+        previous.board.open = false;
         if let Some(c) = &previous.call {
             c.audio.hold(false)
         }
@@ -238,6 +242,7 @@ impl Desktop {
         self.current = host;
         self.active.applied = None;
         self.active.nav.narrow = false;
+        self.active.resume();
         if self.active.call.is_none() {
             self.active.devices = Default::default()
         }
@@ -1001,7 +1006,7 @@ impl Desktop {
                 ui.set_width(350.);
                 ui.label(bold(if removing{"Remove server?"}else{"Sign out?"},20.));
                 ui.colored_label(p.secondary,&host);
-                ui.label(if removing{"This signs you out and removes this shortcut on this device. Your account and messages remain on the server."}else{"This ends your session on this server. Your other sessions will stay open."});
+                ui.label(if removing{"This signs you out and removes this shortcut on this device. Your account and messages remain on the server."}else{"This clears the saved sign-in for this server on this device. Your other sessions will stay open."});
                 if self.session(&host).is_some_and(busy){ui.colored_label(p.danger,"Any open voice call, pending transfers and unsent drafts here will be lost.");}
                 ui.horizontal(|ui|{
                     if ui.button("Cancel").clicked(){close=true}
@@ -1013,6 +1018,10 @@ impl Desktop {
                 self.forget = None
             }
             if finish {
+                if let Err(reason) = crate::access::forget(&host) {
+                    self.active.status = reason.into();
+                    return;
+                }
                 if removing {
                     self.remove(&host)
                 } else {
@@ -1068,6 +1077,9 @@ fn resize(ctx: &eg::Context) {
     }
 }
 impl eframe::App for Desktop {
+    fn clear_color(&self, _: &eg::Visuals) -> [f32; 4] {
+        [0.; 4]
+    }
     fn update(&mut self, ctx: &eg::Context, _: &mut eframe::Frame) {
         self.poll(ctx);
         let p = if self.active.connected {
@@ -1092,6 +1104,15 @@ impl eframe::App for Desktop {
             ctx.send_viewport_cmd(eg::ViewportCommand::CancelClose)
         }
         resize(ctx);
+        let owner = if self.active.board.practice() || self.active.call.is_some() {
+            &mut self.active
+        } else {
+            self.parked
+                .values_mut()
+                .find(|a| a.call.is_some())
+                .unwrap_or(&mut self.active)
+        };
+        self.overlay.update(ctx, owner);
     }
 }
 #[cfg(test)]

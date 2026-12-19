@@ -16,6 +16,8 @@ pub struct Profiles {
     mode: String,
     dm: HashMap<String, Value>,
     pub card: Option<Value>,
+    anchor: Option<eg::Rect>,
+    content_height: Option<f32>,
     requested: Option<Instant>,
     pub new_dm: bool,
     pub find: String,
@@ -357,7 +359,13 @@ impl App {
                 p.text
             })
     }
+    pub fn profile_at(&mut self, id: i64, anchor: eg::Rect) {
+        self.open_profile(id);
+        self.profiles.anchor = Some(anchor);
+    }
     pub fn open_profile(&mut self, id: i64) {
+        self.profiles.anchor = None;
+        self.profiles.content_height = None;
         if id <= 0 {
             return;
         }
@@ -466,7 +474,7 @@ impl App {
             None
         }
     }
-    pub fn member_list(&self, ui: &mut eg::Ui, p: Palette) -> Option<i64> {
+    pub fn member_list(&self, ui: &mut eg::Ui, p: Palette) -> Option<(i64, eg::Rect)> {
         if self.people.is_empty() {
             ui.colored_label(
                 p.muted,
@@ -577,7 +585,7 @@ impl App {
                 .on_hover_text(format!("{name} · {}", st.label()))
                 .clicked()
             {
-                chosen = u["id"].as_i64()
+                chosen = u["id"].as_i64().map(|id| (id, rect))
             }
         }
         chosen
@@ -623,164 +631,212 @@ impl App {
         let mut close = false;
         let mut message = false;
         let mut zoom = None;
-        let modal = eg::Modal::new("person".into())
-            .frame(w::panel(p))
+        let screen = ctx.screen_rect().shrink(10.);
+        let frame = w::panel(p)
+            .inner_margin(14)
+            .corner_radius(14)
+            .shadow(eg::epaint::Shadow {
+                offset: [0, 6],
+                blur: 22,
+                spread: 2,
+                color: C::from_black_alpha(85),
+            });
+        let margin = frame.total_margin().sum();
+        let available = (screen.height() - margin.y).max(1.);
+        let previous = self
+            .profiles
+            .content_height
+            .unwrap_or(if own { 460. } else { 340. });
+        let anchor = self.profiles.anchor;
+        let rect = card_rect(
+            screen,
+            anchor,
+            eg::vec2(346. + margin.x, previous + margin.y),
+        );
+        let width = (rect.width() - margin.x).max(1.);
+        let area_id = eg::Id::new(("profile", self.session_id, id));
+        let area = eg::Area::new(area_id)
+            .kind(eg::UiKind::Popup)
+            .order(eg::Order::Foreground)
+            .sense(eg::Sense::hover())
+            .movable(false)
+            .fixed_pos(rect.min)
+            .default_size(rect.size())
+            .constrain_to(screen);
+        let modal = eg::Modal::new(area_id)
+            .backdrop_color(C::TRANSPARENT)
+            .area(area)
+            .frame(frame)
             .show(ctx, |ui| {
-                let width = (ctx.screen_rect().width() - 80.).clamp(294., 370.);
                 ui.set_width(width);
-                eg::ScrollArea::vertical()
-                    .id_salt(("profile", id))
-                    .max_height(ctx.screen_rect().height() - 100.)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        let (rect, _) = ui.allocate_exact_size(
-                            eg::vec2(ui.available_width(), 92.),
-                            eg::Sense::hover(),
-                        );
-                        if let Some(tex) = self.profile_picture(ctx, s(&u, "banner"), 820) {
-                            w::picture(ui.painter(), rect, &tex, 11);
-                        } else {
-                            let color = theme::color(s(&u, "bannerColor"))
-                                .or_else(|| role_color(role(&u), p))
-                                .unwrap_or_else(|| tint(display(&u), p));
-                            ui.painter()
-                                .rect_filled(rect, 11, color.gamma_multiply(0.45));
-                        }
-                        let at = rect.right_top() + eg::vec2(-19., 19.);
-                        let r = ui.interact(
-                            eg::Rect::from_center_size(at, eg::Vec2::splat(30.)),
-                            ui.id().with("close"),
-                            eg::Sense::click(),
-                        );
-                        ui.painter().circle_filled(
-                            at,
-                            14.,
-                            C::from_black_alpha(if r.hovered() { 195 } else { 130 }),
-                        );
-                        w::icon(ui.painter(), at, i::X, 17., C::WHITE);
-                        close = w::hand(r).on_hover_text("Close").clicked();
-                        let face = eg::Rect::from_center_size(
-                            rect.left_bottom() + eg::vec2(51., 0.),
-                            eg::Vec2::splat(77.),
-                        );
-                        ui.painter().circle_filled(face.center(), 43., p.bg);
-                        self.avatar_at(ui, p, &u, face, p.bg, true);
-                        if let Some(tex) = self.profile_picture(ctx, s(&u, "avatar"), 384) {
-                            if ui
-                                .interact(face, ui.id().with("photo"), eg::Sense::click())
-                                .on_hover_cursor(eg::CursorIcon::ZoomIn)
-                                .clicked()
-                            {
-                                zoom = Some(tex)
-                            }
-                        }
-                        ui.add_space(33.);
-                        ui.label(bold(display(&u), 21.).color(p.text));
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                R::new(format!("@{}", s(&u, "username")))
-                                    .size(13.)
-                                    .color(p.secondary),
-                            );
-                            ui.label(R::new(self.status_of(&u).label()).size(13.).color(p.muted));
-                        });
-                        if self
-                            .profiles
-                            .requested
-                            .is_some_and(|t| t.elapsed().as_secs() > 6)
-                            && ui.button("Retry profile").clicked()
+                let mut content = |ui: &mut eg::Ui| {
+                    ui.set_width(width);
+                    let (rect, _) = ui.allocate_exact_size(
+                        eg::vec2(ui.available_width(), 92.),
+                        eg::Sense::hover(),
+                    );
+                    if let Some(tex) = self.profile_picture(ctx, s(&u, "banner"), 820) {
+                        w::picture(ui.painter(), rect, &tex, 11);
+                    } else {
+                        let color = theme::color(s(&u, "bannerColor"))
+                            .or_else(|| role_color(role(&u), p))
+                            .unwrap_or_else(|| tint(display(&u), p));
+                        ui.painter()
+                            .rect_filled(rect, 11, color.gamma_multiply(0.45));
+                    }
+                    let at = rect.right_top() + eg::vec2(-19., 19.);
+                    let r = ui.interact(
+                        eg::Rect::from_center_size(at, eg::Vec2::splat(30.)),
+                        ui.id().with("close"),
+                        eg::Sense::click(),
+                    );
+                    ui.painter().circle_filled(
+                        at,
+                        14.,
+                        C::from_black_alpha(if r.hovered() { 195 } else { 130 }),
+                    );
+                    w::icon(ui.painter(), at, i::X, 17., C::WHITE);
+                    close = w::hand(r).on_hover_text("Close").clicked();
+                    let face = eg::Rect::from_center_size(
+                        rect.left_bottom() + eg::vec2(51., 0.),
+                        eg::Vec2::splat(77.),
+                    );
+                    ui.painter().circle_filled(face.center(), 43., p.bg);
+                    self.avatar_at(ui, p, &u, face, p.bg, true);
+                    if let Some(tex) = self.profile_picture(ctx, s(&u, "avatar"), 384) {
+                        if ui
+                            .interact(face, ui.id().with("photo"), eg::Sense::click())
+                            .on_hover_cursor(eg::CursorIcon::ZoomIn)
+                            .clicked()
                         {
-                            self.open_profile(id)
+                            zoom = Some(tex)
                         }
-                        if own && self.profiles.editing {
-                            self.edit_profile(ui, p);
-                        } else {
-                            if !s(&u, "statusText").is_empty() {
-                                rich::show(ui, &self.media, s(&u, "statusText"), p, 14.);
-                            }
-                            if !s(&u, "bio").is_empty() {
-                                ui.add_space(4.);
-                                w::caption(ui, p, "About");
-                                rich::show(ui, &self.media, s(&u, "bio"), p, 14.);
-                            }
-                            if let Some(roles) = u["roles"].as_array().filter(|a| !a.is_empty()) {
-                                ui.add_space(5.);
-                                w::caption(ui, p, "Roles");
-                                ui.horizontal_wrapped(|ui| {
-                                    for r in roles {
-                                        role_tag(ui, p, r)
-                                    }
-                                });
-                            }
-                            if let Some(badges) = u["badges"].as_array().filter(|a| !a.is_empty()) {
-                                ui.horizontal_wrapped(|ui| {
-                                    for badge in badges {
-                                        if let Some(label) =
-                                            badge["name"].as_str().or(badge["label"].as_str())
-                                        {
-                                            ui.label(w::glyph(i::BADGE_CHECK, 16., p.link));
-                                            ui.label(bold(label, 12.));
-                                        }
-                                    }
-                                });
-                            }
-                            if let Some(date) = s(&u, "createdAt").get(..10) {
-                                ui.colored_label(p.muted, format!("Member since {date}"));
-                            }
-                            ui.add_space(8.);
-                            if own {
-                                if w::labeled(
-                                    ui,
-                                    p,
-                                    i::USER_ROUND_PEN,
-                                    "Edit profile and status",
-                                    true,
-                                    ui.available_width(),
-                                    39.,
-                                )
-                                .clicked()
-                                {
-                                    self.profiles.editing = true;
-                                    self.profiles.text = s(&self.identity, "statusText").to_owned();
-                                    self.profiles.status = s(&self.identity, "status").to_owned();
-                                    self.profiles.bio = s(&self.identity, "bio").to_owned();
-                                    self.profiles.shape =
-                                        s(&self.identity, "avatarShape").to_owned();
+                    }
+                    ui.add_space(33.);
+                    ui.label(bold(display(&u), 21.).color(p.text));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            R::new(format!("@{}", s(&u, "username")))
+                                .size(13.)
+                                .color(p.secondary),
+                        );
+                        ui.label(R::new(self.status_of(&u).label()).size(13.).color(p.muted));
+                    });
+                    if self
+                        .profiles
+                        .requested
+                        .is_some_and(|t| t.elapsed().as_secs() > 6)
+                        && ui.button("Retry profile").clicked()
+                    {
+                        self.open_profile(id);
+                        self.profiles.anchor = anchor;
+                    }
+                    if own && self.profiles.editing {
+                        self.edit_profile(ui, p);
+                    } else {
+                        if !s(&u, "statusText").is_empty() {
+                            rich::show(ui, &self.media, s(&u, "statusText"), p, 14.);
+                        }
+                        if !s(&u, "bio").is_empty() {
+                            ui.add_space(4.);
+                            w::caption(ui, p, "About");
+                            rich::show(ui, &self.media, s(&u, "bio"), p, 14.);
+                        }
+                        if let Some(roles) = u["roles"].as_array().filter(|a| !a.is_empty()) {
+                            ui.add_space(5.);
+                            w::caption(ui, p, "Roles");
+                            ui.horizontal_wrapped(|ui| {
+                                for r in roles {
+                                    role_tag(ui, p, r)
                                 }
-                                if w::labeled(
-                                    ui,
-                                    p,
-                                    i::LOCK_KEYHOLE,
-                                    "Direct message keys",
-                                    false,
-                                    ui.available_width(),
-                                    36.,
-                                )
-                                .clicked()
-                                {
-                                    close = true;
-                                    self.dm.show(&self.active);
+                            });
+                        }
+                        if let Some(badges) = u["badges"].as_array().filter(|a| !a.is_empty()) {
+                            ui.horizontal_wrapped(|ui| {
+                                for badge in badges {
+                                    if let Some(label) =
+                                        badge["name"].as_str().or(badge["label"].as_str())
+                                    {
+                                        ui.label(w::glyph(i::BADGE_CHECK, 16., p.link));
+                                        ui.label(bold(label, 12.));
+                                    }
                                 }
-                            }
+                            });
+                        }
+                        if let Some(date) = s(&u, "createdAt").get(..10) {
+                            ui.colored_label(p.muted, format!("Member since {date}"));
+                        }
+                        ui.add_space(8.);
+                        if own {
                             if w::labeled(
                                 ui,
                                 p,
-                                i::MESSAGE_CIRCLE,
-                                if own { "Message yourself" } else { "Message" },
-                                !own,
+                                i::USER_ROUND_PEN,
+                                "Edit profile and status",
+                                true,
                                 ui.available_width(),
                                 39.,
                             )
                             .clicked()
                             {
-                                message = true
+                                self.profiles.editing = true;
+                                self.profiles.text = s(&self.identity, "statusText").to_owned();
+                                self.profiles.status = s(&self.identity, "status").to_owned();
+                                self.profiles.bio = s(&self.identity, "bio").to_owned();
+                                self.profiles.shape = s(&self.identity, "avatarShape").to_owned();
+                            }
+                            if w::labeled(
+                                ui,
+                                p,
+                                i::LOCK_KEYHOLE,
+                                "Direct message keys",
+                                false,
+                                ui.available_width(),
+                                36.,
+                            )
+                            .clicked()
+                            {
+                                close = true;
+                                self.dm.show(&self.active);
                             }
                         }
-                        if !self.profiles.note.is_empty() {
-                            ui.colored_label(p.secondary, &self.profiles.note);
+                        if w::labeled(
+                            ui,
+                            p,
+                            i::MESSAGE_CIRCLE,
+                            if own { "Message yourself" } else { "Message" },
+                            !own,
+                            ui.available_width(),
+                            39.,
+                        )
+                        .clicked()
+                        {
+                            message = true
                         }
-                    });
+                    }
+                    if !self.profiles.note.is_empty() {
+                        ui.colored_label(p.secondary, &self.profiles.note);
+                    }
+                };
+                // Let short profiles expand in full. Use a scroll container only
+                // when the measured content cannot fit anywhere on this screen.
+                if previous > available {
+                    eg::ScrollArea::vertical()
+                        .id_salt(("overflow", id))
+                        .max_height(available)
+                        .auto_shrink([false, true])
+                        .show(ui, content)
+                        .content_size
+                        .y
+                } else {
+                    ui.vertical(|ui| content(ui)).response.rect.height()
+                }
             });
+        let height = modal.inner;
+        self.profiles.content_height = Some(height);
+        if (height - previous).abs() > 0.5 {
+            ctx.request_discard("Place the complete profile beside its source");
+        }
         if modal.should_close() || close {
             self.profiles.card = None;
         }
@@ -1012,4 +1068,56 @@ mod tests {
         assert!(a.people.is_empty());
         assert_eq!(status(&json!({"status":"online"}), false), Status::Unknown);
     }
+}
+
+/// Choose the closest clear side of a member row or message avatar. Near
+/// bottom edges, move the card up before considering a smaller viewport.
+fn card_rect(screen: eg::Rect, anchor: Option<eg::Rect>, desired: eg::Vec2) -> eg::Rect {
+    let mut size = desired.min(screen.size());
+    let Some(source) = anchor else {
+        return eg::Rect::from_center_size(screen.center(), size);
+    };
+    let gap = 9.;
+    let left = source.left() - screen.left() - gap;
+    let right = screen.right() - source.right() - gap;
+    let side = left.max(right);
+    let mut pos = source.left_top();
+    if side >= size.x.min(300.) {
+        size.x = size.x.min(side);
+        pos.x = if right >= left {
+            source.right() + gap
+        } else {
+            source.left() - gap - size.x
+        };
+        pos.y = source.center().y - 42.;
+    } else {
+        pos.x = source.center().x - size.x / 2.;
+        pos.y = if screen.bottom() - source.bottom() >= source.top() - screen.top() {
+            source.bottom() + gap
+        } else {
+            source.top() - gap - size.y
+        };
+    }
+    eg::Rect::from_min_size(pos.clamp(screen.min, screen.max - size), size)
+}
+
+#[test]
+fn cards_follow_the_clicked_row_and_use_the_full_height() {
+    let screen = eg::Rect::from_min_size(eg::pos2(10., 10.), eg::vec2(1220., 790.));
+    let size = eg::vec2(376., 740.);
+    for (x, y) in [(1020., 150.), (90., 740.), (385., 280.), (1000., 761.)] {
+        let row = eg::Rect::from_min_size(eg::pos2(x, y), eg::vec2(190., 33.));
+        let card = card_rect(screen, Some(row), size);
+        assert!(screen.contains_rect(card));
+        assert!(!card.intersects(row));
+        assert_eq!(card.height(), 740.);
+        assert_eq!(card.right() < row.left(), x > 800.);
+    }
+    let row = eg::Rect::from_center_size(screen.center(), eg::vec2(122., 31.));
+    let tall = card_rect(screen, Some(row), eg::vec2(376., 2048.));
+    assert_eq!(tall.height(), screen.height());
+    let small = eg::Rect::from_min_size(eg::Pos2::ZERO, eg::vec2(500., 460.));
+    let top = eg::Rect::from_min_size(eg::pos2(80., 10.), eg::vec2(300., 30.));
+    let card = card_rect(small, Some(top), eg::vec2(376., 380.));
+    assert!(small.contains_rect(card) && card.top() > top.bottom());
 }

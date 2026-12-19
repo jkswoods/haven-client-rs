@@ -1,7 +1,7 @@
 use crate::{
     configuration, eg, flag, icons as i, s,
     theme::{bold, Palette},
-    voice::{audio, test_audio, Devices, Voice},
+    voice::{audio, process::Suppression, test_audio, Devices, Voice},
     widgets as w, App, R,
 };
 use serde::{Deserialize, Serialize};
@@ -330,7 +330,40 @@ impl CallSettings {
         ui.add_space(5.);
         w::dim(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            title(ui, p, i::SLIDERS_HORIZONTAL, "Voice processing");
+            title(ui, p, i::SLIDERS_HORIZONTAL, "Noise suppression");
+            ui.horizontal_wrapped(|ui| {
+                for (mode, label) in [
+                    (Suppression::Off, "Off"),
+                    (Suppression::Balanced, "Balanced"),
+                    (Suppression::Strong, "Strong"),
+                ] {
+                    w::hand(ui.selectable_value(&mut self.devices.input.suppression, mode, label));
+                }
+                let source = call.map(|c| &c.audio).or_else(|| {
+                    self.test
+                        .as_ref()
+                        .filter(|t| t.microphone)
+                        .map(|t| &t.controls)
+                });
+                if let Some(c) =
+                    source.filter(|_| self.devices.input.suppression != Suppression::Off)
+                {
+                    let reduction = c.reduction.load(Relaxed);
+                    ui.label(R::new(format!("−{reduction} dB")).size(13.).color(p.accent))
+                        .on_hover_text("Estimated level reduction across the noise filter");
+                }
+            });
+            let hint = match self.devices.input.suppression {
+                Suppression::Off => "Keep the full microphone signal for music or a quiet room.",
+                Suppression::Balanced => {
+                    "Reduce room noise while keeping quiet speech. Runs on your device."
+                }
+                Suppression::Strong => {
+                    "Focus on speech in a noisy room. Music and soft voices may fade."
+                }
+            };
+            ui.label(R::new(hint).size(13.).color(p.muted));
+            ui.add_space(4.);
             w::hand(ui.checkbox(
                 &mut self.devices.input.high_pass,
                 "Reduce low-frequency rumble",

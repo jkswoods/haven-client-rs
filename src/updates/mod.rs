@@ -196,7 +196,7 @@ impl Updater {
                     }
                     State::Ready(package)=>{
                         ui.label(bold(format!("{} verified and ready",package.update.version),15.).color(p.success));
-                        ui.label("You’ll need to sign in again after the restart.");
+                        ui.label("Haven will reopen your saved session after the restart.");
                         if has_work{ui.colored_label(p.danger,"Restarting will end voice calls and discard unsent drafts and pending transfers.");}
                         if self.confirm&&has_work{
                             if w::labeled(ui,p,i::ROTATE_CW,"Discard and restart",true,ui.available_width(),38.).clicked(){install=Some(package.clone())}
