@@ -1,7 +1,7 @@
 use crate::{
     configuration, eg, flag, icons as i, s,
     theme::{bold, Palette},
-    voice::{audio, process::Suppression, test_audio, Devices, Voice},
+    voice::{audio, effects::Preset, process::Suppression, test_audio, Devices, Voice},
     widgets as w, App, R,
 };
 use serde::{Deserialize, Serialize};
@@ -291,6 +291,159 @@ impl CallSettings {
                 .size(12.)
                 .color(p.muted),
         );
+    }
+    fn effects_tab(
+        &mut self,
+        ui: &mut eg::Ui,
+        p: Palette,
+        call: Option<&Voice>,
+        another_call: bool,
+    ) {
+        let in_call = call.is_some_and(Voice::joined);
+        let sending = call.is_some_and(|c| c.joined() && !c.audio.silent());
+        let before = self.devices.input.effect;
+        let options = &mut self.devices.input.effect;
+        w::dim(p).inner_margin(11).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(w::glyph(i::WAND_SPARKLES, 18., p.accent));
+                ui.label(bold("Voice changer", 16.));
+                ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                    ui.label(
+                        R::new(if sending {
+                            "Live in call"
+                        } else if in_call && call.is_some_and(|c| c.audio.mute.load(Relaxed)) {
+                            "Mic muted"
+                        } else {
+                            "On this device"
+                        })
+                        .color(if sending { p.success } else { p.muted })
+                        .size(12.),
+                    );
+                });
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                for preset in Preset::ALL {
+                    w::hand(ui.selectable_value(&mut options.preset, preset, preset.label()))
+                        .on_hover_text(preset.description());
+                }
+            });
+            ui.label(
+                R::new(options.preset.description())
+                    .size(13.)
+                    .color(p.secondary),
+            );
+            match options.preset {
+                Preset::Off => {}
+                Preset::Deep | Preset::Bright => {
+                    ui.horizontal(|ui| {
+                        ui.label("Pitch");
+                        ui.spacing_mut().slider_width =
+                            (ui.available_width() - 124.).clamp(72., 228.);
+                        ui.add(eg::Slider::new(&mut options.semitones, 1..=8).show_value(false));
+                        let sign = if options.preset == Preset::Deep {
+                            "−"
+                        } else {
+                            "+"
+                        };
+                        let unit = if options.semitones == 1 {
+                            "semitone"
+                        } else {
+                            "semitones"
+                        };
+                        ui.label(
+                            R::new(format!("{sign}{} {unit}", options.semitones)).color(p.accent),
+                        );
+                    });
+                }
+                Preset::Radio | Preset::Robot => {
+                    ui.horizontal(|ui| {
+                        ui.label("Strength");
+                        ui.spacing_mut().slider_width =
+                            (ui.available_width() - 98.).clamp(82., 228.);
+                        ui.add(eg::Slider::new(&mut options.mix, 5..=100).suffix("%"));
+                    });
+                }
+            }
+        });
+        if *options != before {
+            self.test = None;
+            self.note.clear();
+        }
+        ui.add_space(3.);
+        if another_call {
+            ui.colored_label(
+                p.secondary,
+                "Return to your active server to test your microphone.",
+            );
+            return;
+        }
+        if call.is_some_and(|c| c.audio.deaf.load(Relaxed)) {
+            ui.colored_label(p.secondary, "Undeafen to hear your private test.");
+            return;
+        }
+        if let Some(test) = &self.test {
+            let duration = test.started.elapsed().as_secs_f32();
+            let recording = duration < 4.;
+            ui.horizontal(|ui| {
+                let text = if recording {
+                    format!("Recording privately   {:.1} s", 4. - duration)
+                } else {
+                    "Playing privately".into()
+                };
+                ui.label(bold(text, 14.).color(p.accent));
+                ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                    if w::labeled(ui, p, i::SQUARE_STOP, "Stop", false, 90., 30.).clicked() {
+                        self.test = None;
+                    }
+                });
+            });
+            if recording {
+                self.meter(ui, p, None);
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        } else {
+            let label = if sending {
+                "Mute and test my voice"
+            } else {
+                "Test my voice"
+            };
+            let can_test = call.is_none() || in_call;
+            if ui
+                .add_enabled_ui(can_test, |ui| {
+                    w::labeled(
+                        ui,
+                        p,
+                        i::HEADPHONES,
+                        label,
+                        false,
+                        ui.available_width(),
+                        34.,
+                    )
+                })
+                .inner
+                .clicked()
+            {
+                // A private test uses a separate capture and never unmutes a
+                // live call, including on cancellation, device loss or error.
+                if let Some(c) = call {
+                    c.mute(true);
+                }
+                self.note.clear();
+                self.test = Some(test_audio::Test::start(
+                    true,
+                    self.devices.clone(),
+                    self.volume,
+                ));
+            }
+        }
+        let text = if in_call {
+            "Listen back to four seconds privately. Your call mic stays muted until you unmute."
+        } else {
+            "Listen back to four seconds privately. Effects start off when you reopen Haven."
+        };
+        ui.label(R::new(text).size(12.).color(p.secondary));
     }
     fn mode_tab(&mut self, ui: &mut eg::Ui, p: Palette, call: Option<&Voice>) {
         w::dim(p).show(ui,|ui|{
@@ -590,13 +743,13 @@ impl App {
                     });
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if prefs.tab == 2 && call.is_none() {
+                    if prefs.tab == 3 && call.is_none() {
                         prefs.tab = 0;
                     }
-                    for (idx, label) in ["Devices", "Input mode", "In call"]
+                    for (idx, label) in ["Devices", "Input mode", "Effects", "In call"]
                         .iter()
                         .enumerate()
-                        .take(if call.is_some() { 3 } else { 2 })
+                        .take(if call.is_some() { 4 } else { 3 })
                     {
                         if w::hand(ui.selectable_value(&mut prefs.tab, idx as u8, *label)).clicked()
                         {
@@ -624,12 +777,21 @@ impl App {
                 }
                 eg::ScrollArea::vertical()
                     .id_salt(("voice-settings", prefs.tab))
-                    .max_height((ctx.screen_rect().height() - 252.).max(170.))
+                    .max_height(
+                        (ctx.screen_rect().height()
+                            - if prefs.tab == 2 && prefs.note.is_empty() {
+                                201.
+                            } else {
+                                252.
+                            })
+                        .max(170.),
+                    )
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         match prefs.tab {
                             0 => prefs.devices_tab(ui, p, call, self.nav.other_voice),
                             1 => prefs.mode_tab(ui, p, call),
+                            2 => prefs.effects_tab(ui, p, call, self.nav.other_voice),
                             _ => {
                                 if let Some(c) = call {
                                     participants(ui, p, c, &self.identity)
@@ -679,6 +841,10 @@ impl App {
         if close || response.should_close() {
             prefs.close()
         }
+    }
+    pub fn open_voice_effects(&mut self) {
+        self.open_voice();
+        self.devices.tab = 2;
     }
     pub fn open_voice(&mut self) {
         self.devices.open = true;

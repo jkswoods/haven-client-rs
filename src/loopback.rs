@@ -223,6 +223,40 @@ fn native_voice_round_trip() {
     );
     let quiet = a.pump_for(&mut b, 400, false);
     assert_eq!(quiet, a.pump_for(&mut b, 320, false));
+    // Check the frequencies actually received after mic processing, Opus
+    // encode, WebRTC delivery, jitter buffering and decode on the other end.
+    use crate::voice::effects::Preset;
+    prefs.input.suppression = crate::voice::process::Suppression::Off;
+    for (preset, expected) in [
+        (Preset::Deep, 374.58_f32),
+        (Preset::Bright, 667.42),
+        (Preset::Off, 500.),
+    ] {
+        prefs.input.effect.preset = preset;
+        a.voice.apply(&prefs, 65, false);
+        a.pump_for(&mut b, 620, true);
+        let packets = b.voice.audio.mixer.lock().unwrap().loopback_samples();
+        assert!(packets.len() >= 1920);
+        let power = |hz: f32| {
+            let angle = std::f32::consts::TAU * hz / 48000.;
+            let (mut re, mut im) = (0., 0.);
+            for (n, x) in packets.iter().enumerate() {
+                let (s, c) = (n as f32 * angle).sin_cos();
+                re += c * *x;
+                im -= s * *x;
+            }
+            re.hypot(im) / packets.len() as f32
+        };
+        let level = power(expected);
+        assert!(level > 0.015, "Missing {preset:?} at {expected} Hz");
+        if preset != Preset::Off {
+            assert!(level > power(500.) * 3.);
+        }
+        println!("Remote {preset:?} {expected} Hz measured {level:.3}");
+    }
+    prefs.input.effect.preset = Preset::Robot;
+    a.voice.apply(&prefs, 65, false);
+    let quiet = a.pump_for(&mut b, 380, false);
     // Private playback cannot reach the peer. A deliberate share bypasses
     // the mic gate and denoiser, but never mute or deafen.
     crate::sounds::Board::fixture_playback(&a.voice, true).unwrap();

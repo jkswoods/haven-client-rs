@@ -453,20 +453,27 @@ impl App {
                 .clicked();
             });
         });
+        let effect = self.devices.devices.input.effect.preset;
+        let mut show_effects = false;
         ui.horizontal(|ui| {
-            ui.add(
-                eg::Label::new(
-                    R::new(format!(
-                        "{}  ·  {}:{:02}",
-                        preview(&c.name, 16),
-                        elapsed / 60,
-                        elapsed % 60
-                    ))
-                    .size(12.)
-                    .color(p.secondary),
-                )
-                .truncate(),
+            if effect != crate::voice::effects::Preset::Off {
+                let action = ui.add(
+                    eg::Button::new(bold(effect.label(), 12.).color(p.accent))
+                        .fill(p.active)
+                        .corner_radius(6),
+                );
+                show_effects = w::hand(action)
+                    .on_hover_text("Change or turn off voice effect")
+                    .clicked();
+            }
+            let label = format!(
+                "{}  ·  {}:{:02}",
+                preview(&c.name, 16),
+                elapsed / 60,
+                elapsed % 60
             );
+            ui.add(eg::Label::new(R::new(&label).size(12.).color(p.secondary)).truncate())
+                .on_hover_text(label);
         });
         if !c.audio.silent() {
             let color = if c.audio.gate_open.load(Relaxed) {
@@ -479,6 +486,9 @@ impl App {
                     .fill(color)
                     .desired_height(3.),
             );
+        }
+        if show_effects {
+            self.open_voice_effects()
         }
         if joined {
             self.call_actions(ui, p);

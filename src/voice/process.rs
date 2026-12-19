@@ -1,6 +1,7 @@
 //! Microphone processing runs once per 20 ms frame, away from the native
 //! device callbacks. Local tests and real calls use the same input chain.
 use super::audio::{Block, Controls, FRAME};
+use super::effects::{Effects, Settings};
 use nnnoiseless::DenoiseState;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering::Relaxed;
@@ -76,6 +77,9 @@ impl Denoiser {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Input {
+    // Effects are session-only, so relaunching always starts with a natural voice.
+    #[serde(skip)]
+    pub effect: Settings,
     pub gain: u32,
     pub high_pass: bool,
     pub suppression: Suppression,
@@ -88,6 +92,7 @@ pub struct Input {
 impl Default for Input {
     fn default() -> Self {
         Self {
+            effect: Settings::default(),
             gain: 100,
             high_pass: true,
             suppression: Suppression::default(),
@@ -107,6 +112,7 @@ impl Input {
     }
 }
 pub struct Processor {
+    effects: Effects,
     denoiser: Option<Box<Denoiser>>,
     previous: f32,
     filtered: f32,
@@ -117,6 +123,7 @@ pub struct Processor {
 impl Default for Processor {
     fn default() -> Self {
         Self {
+            effects: Effects::default(),
             denoiser: None,
             previous: 0.,
             filtered: 0.,
@@ -195,6 +202,7 @@ impl Processor {
         }
         controls.gate_open.store(open, Relaxed);
         if !open {
+            self.effects.clear();
             block.fill(0.);
             return;
         }
@@ -205,8 +213,18 @@ impl Processor {
         } else if !prefs.auto_level {
             self.level_gain = 1.;
         }
+        self.effects.apply(block, prefs.effect);
+        let modified = prefs.effect.preset != super::effects::Preset::Off;
         for x in block {
-            *x = (*x * self.level_gain).clamp(-1., 1.)
+            let sample = *x * self.level_gain;
+            // Limit rare modulation peaks smoothly while leaving ordinary
+            // speech and the disabled path untouched.
+            *x = if modified && sample.abs() > 0.72 {
+                let extra = sample.abs() - 0.72;
+                sample.signum() * (0.72 + extra / (1. + 4. * extra))
+            } else {
+                sample.clamp(-1., 1.)
+            };
         }
     }
 }

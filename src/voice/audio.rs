@@ -104,6 +104,13 @@ impl Mixer {
             p.ready = true
         }
     }
+    #[cfg(test)]
+    pub(crate) fn loopback_samples(&self) -> Vec<f32> {
+        self.peers
+            .values()
+            .flat_map(|p| p.buf.iter().copied())
+            .collect()
+    }
     fn tick(&mut self) -> f32 {
         let mut total = self.preview.pop_front().unwrap_or(0.);
         for p in self.peers.values_mut() {

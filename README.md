@@ -40,6 +40,14 @@ The **native** branch adds screen sharing to direct WebRTC calls on servers that
 
 The sender targets up to 720p at 15 frames per second. Select **High detail** for up to 1080p. Capture uses the Windows system picker, the macOS 14+ sharing picker or the Linux desktop portal with PipeWire. [See the viewer in a native call](docs/screen.png).
 
+## Voice changer in development builds
+
+Open **Voice settings → Effects**. **Deep** and **Bright** shift pitch by one to eight semitones. **Robot** and **Radio** have a strength control. Choose **Off** for your normal voice. A highlighted effect name in the call takes you straight back here.
+
+Use **Test my voice** to listen to a four-second sample privately. During a call, **Mute and test my voice** mutes you first and leaves you muted until you choose to unmute. Effects run on the microphone locally after noise suppression. They leave soundboard clips alone and reset to Off on restart.
+
+<img src="docs/effects.png" width="440" alt="Voice changer with the Bright preset and the private microphone test" />
+
 ## Soundboard in calls and games
 
 In development builds, **Play** is on each sound. Check the destination above the list. While you’re unmuted in a call that allows sounds, Play sends to the call and the headphones button previews privately. Outside a call or while muted, Play is private. WebM and Ogg recordings with Opus audio are supported. Only the first 30 seconds of longer recordings play.

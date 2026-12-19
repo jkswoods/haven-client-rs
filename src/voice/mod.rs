@@ -1,6 +1,7 @@
 //! A call owns its audio devices, encoder and WebRTC peers. All signalling
 //! travels on the authenticated Haven connection, outside the plugin runtime.
 pub mod audio;
+pub mod effects;
 mod peer;
 pub mod process;
 pub mod screen;
