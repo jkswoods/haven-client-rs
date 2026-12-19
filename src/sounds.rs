@@ -1,6 +1,10 @@
 //! The soundboard fetches the same authenticated library as Haven. A private
 //! preview never enters the capture queue. Sharing is a separate user action.
 mod deck;
+mod decoder;
+#[cfg(test)]
+pub use decoder::audio_file;
+use decoder::{decode, decode_limit, Problem};
 mod editor;
 mod overlay;
 mod panel;
@@ -18,17 +22,12 @@ use crate::{
 };
 use std::{
     collections::HashMap,
-    io::Cursor,
     sync::{
         atomic::Ordering::Relaxed,
         mpsc::{self, Receiver},
         Arc,
     },
     time::{Duration, Instant},
-};
-use symphonia::{
-    core::{audio::SampleBuffer, errors::Error, io::MediaSourceStream, probe::Hint},
-    default,
 };
 #[derive(Clone)]
 pub struct Clip {
@@ -63,99 +62,6 @@ fn valid(path: &str) -> bool {
         && !path.contains(['\\', '?', '#', '%'])
         && path.matches('/').count() == 2
 }
-pub fn audio_file(host: &str, token: &str, path: &str) -> Result<Vec<f32>, String> {
-    if !valid(path) {
-        return Err("Unsafe sound path.".into());
-    }
-    let mut res = protocol::http()
-        .get(format!("{host}{path}"))
-        .header("Authorization", format!("Bearer {token}"))
-        .call()
-        .map_err(|_| "Could not reach the sound library.")?;
-    if !res.status().is_success() {
-        return Err("Sound unavailable on this server.".into());
-    }
-    let raw = res
-        .body_mut()
-        .with_config()
-        .limit(10 * 1024 * 1024)
-        .read_to_vec()
-        .map_err(|_| "Sound exceeds 10 MiB or is unavailable.")?;
-    decode(raw, path)
-        .map_err(|_| "Unable to decode this sound. Try an MP3 or WAV clip.".to_string())
-}
-fn decode(raw: Vec<u8>, path: &str) -> Result<Vec<f32>, ()> {
-    decode_limit(raw, path, 30)
-}
-fn decode_limit(raw: Vec<u8>, path: &str, seconds: usize) -> Result<Vec<f32>, ()> {
-    let stream = MediaSourceStream::new(Box::new(Cursor::new(raw)), Default::default());
-    let mut hint = Hint::new();
-    if let Some((_, ext)) = path.rsplit_once('.') {
-        hint.with_extension(ext);
-    }
-    let mut reader = default::get_probe()
-        .format(&hint, stream, &Default::default(), &Default::default())
-        .map_err(|_| ())?
-        .format;
-    let track = reader.default_track().ok_or(())?;
-    let id = track.id;
-    let mut codec = default::get_codecs()
-        .make(&track.codec_params, &Default::default())
-        .map_err(|_| ())?;
-    let mut pcm = vec![];
-    let mut rate = 0;
-    let mut seen = 0usize;
-    let mut previous = 0.;
-    let limit = seconds * RATE as usize;
-    for _ in 0..60000 {
-        let Ok(packet) = reader.next_packet() else {
-            break;
-        };
-        if packet.track_id() != id {
-            continue;
-        }
-        let decoded = match codec.decode(&packet) {
-            Ok(x) => x,
-            Err(Error::DecodeError(_)) => continue,
-            Err(_) => break,
-        };
-        let spec = *decoded.spec();
-        let count = spec.channels.count();
-        if count == 0
-            || count > 8
-            || !(8_000..=192_000).contains(&spec.rate)
-            || decoded.capacity() > 384_000
-        {
-            return Err(());
-        }
-        if rate != 0 && rate != spec.rate {
-            return Err(());
-        }
-        rate = spec.rate;
-        let mut buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-        buf.copy_interleaved_ref(decoded);
-        for frame in buf.samples().chunks_exact(count) {
-            let x = frame.iter().sum::<f32>() / count as f32;
-            let sample = if x.is_finite() { x.clamp(-1., 1.) } else { 0. };
-            // Resample while decoding so long, high-rate sources don't need
-            // a second, full-length allocation at the original sample rate.
-            while pcm.len() as u64 * rate as u64 <= seen as u64 * RATE as u64 {
-                if pcm.len() >= limit {
-                    return Err(());
-                }
-                let gap = seen as u64 * RATE as u64 - pcm.len() as u64 * rate as u64;
-                pcm.push(sample + (previous - sample) * (gap as f32 / RATE as f32));
-            }
-            previous = sample;
-            seen += 1;
-        }
-    }
-    if pcm.is_empty() {
-        return Err(());
-    }
-    Ok(pcm)
-}
-
 pub use deck::Board;
 use deck::*;
 pub use overlay::Overlay;
@@ -196,6 +102,26 @@ mod tests {
             "/sounds/ding?token=x",
         ] {
             assert!(!valid(path))
+        }
+    }
+    #[test]
+    fn browser_recordings_work_in_the_library_and_editor() {
+        // Mono 523 Hz Ogg and stereo 659 Hz WebM tones encoded with Opus.
+        for (name, raw) in [
+            (
+                "note.ogg",
+                include_bytes!("../tests/sound/note.ogg").as_slice(),
+            ),
+            (
+                "note.webm",
+                include_bytes!("../tests/sound/note.webm").as_slice(),
+            ),
+        ] {
+            let pcm = decode(raw.to_vec(), name).expect(name);
+            assert!((7200..10200).contains(&pcm.len()), "{name} {}", pcm.len());
+            assert!(pcm.iter().all(|s| s.is_finite() && s.abs() <= 1.));
+            assert!(pcm.iter().any(|s| s.abs() > 0.07));
+            assert_eq!(pcm, decode_limit(raw.to_vec(), "audio.bin", 300).unwrap());
         }
     }
     #[test]

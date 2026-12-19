@@ -926,7 +926,7 @@ impl App {
                     )
                     .clicked()
                 {
-                    self.board.open = true
+                    self.board.open_list()
                 }
                 if voice {
                     if w::tool_at(

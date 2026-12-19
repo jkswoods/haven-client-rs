@@ -26,7 +26,7 @@ On Windows, run **Setup** to add Haven Native to the Start menu and create an op
 1. Enter the HTTPS address of your Haven server and sign in with an existing account. Enter your authenticator code if prompted. The **+** in the left rail adds another server. Click a server icon to switch. Leave **Keep me signed in on this device** checked to restore your session after restarting.
 2. Open a channel and use **Enter** to send or **Shift+Enter** for a new line. Use the **+** beside the composer to attach a file, or drop a file into the chat. Click a photo to enlarge it. Hover a message to reply or react. Photos and link cards reserve space as they load. Click an avatar to open a profile beside it.
 3. In **Voice settings**, choose devices, test your mic and speakers, adjust gain and sensitivity, or set up push-to-talk. **Input mode** includes on-device noise suppression. Try **Balanced** first, **Strong** for more noise reduction or **Off** for the original signal. Choose **Join voice** and allow microphone access when prompted. Push-to-talk uses a key while Haven has focus. Headphones help reduce echo. Direct calls can reveal your IP address to participants. Haven Native honours the server’s relay policy.
-4. During a call, open **Soundboard** to browse sounds. Choose **Private preview** to listen or **Play to voice** to share in a channel that allows it.
+4. During a call, open **Sounds** to browse sounds. On alpha.3 choose **Private preview** to listen or **Play to voice** to share in a channel that allows it.
 
 Use **Ctrl** on Windows and Linux or **⌘** on macOS with **K** to jump, **F** to search, **E** for emoji and **Shift+I** to attach an image from the clipboard. Type `:` for emoji suggestions or `@` for mentions.
 
@@ -42,11 +42,17 @@ The sender targets up to 720p at 15 frames per second. Select **High detail** fo
 
 ## Soundboard in calls and games
 
+In development builds, **Play** is on each sound. Check the destination above the list. While you’re unmuted in a call that allows sounds, Play sends to the call and the headphones button previews privately. Outside a call or while muted, Play is private. WebM and Ogg recordings with Opus audio are supported. Only the first 30 seconds of longer recordings play.
+
+Choose **Edit** (the pencil in a narrow window) to trim a sound and adjust its volume on **This device**. Reset and save to restore playback. With Manage Soundboard permission, **Server** changes the name or volume for everyone. To replace uploaded audio, trim it or choose another file, then confirm **Replace**. **New copy** preserves the original. Built-in recordings can be copied or adjusted in volume.
+
+[See one-click playback](docs/play.png) · [See the editor in a small window](docs/edit-sound.png)
+
 **Alt+Shift+S** opens the soundboard outside a text field. In **Sounds**, select a clip and choose **Place on wheel**. Your eight slots and playback volume are saved for this server and account. You can rearrange them under **My wheel**. **Stop** ends playback.
 
 ![Haven Native showing a waveform with a selected region, start and end times, volume and a private preview](docs/editor.png)
 
-With **Manage Soundboard** permission, open **Add sound** and choose an audio file up to 5 minutes and 32 MiB. Drag the handles or type start and end times, set the clip volume and preview the selection. The editor fits the selection to the server’s file size limit and the client’s 30-second playback limit. **Upload sound** shares the selected audio with the server. To change an existing sound’s volume for everyone, select it in **Sounds**, open its slider icon and save the new level.
+With **Manage Soundboard** permission, open **Add sound** and choose an audio file up to 5 minutes and 32 MiB. Drag the handles or type start and end times, set the clip volume and preview the selection. The editor fits the selection to the server’s file size limit and the client’s 30-second playback limit. **Upload sound** shares the selected audio with the server. On alpha.3, select a sound and open its slider icon to change its volume for everyone.
 
 <img src="docs/soundboard.png" width="420" alt="Haven Native practising the in-game wheel with eight numbered sounds" />
 

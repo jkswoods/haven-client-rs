@@ -6,10 +6,50 @@ use std::{fs, path::PathBuf};
 
 pub(super) const COUNT: usize = 8;
 type Slots = [String; COUNT];
+
+/// Local edits are selection boundaries and gain, never the sound bytes.
+/// The server level is always applied as well, including when it is zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Adjustment {
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub level: u32,
+}
+impl Adjustment {
+    fn apply(self, input: &[f32], gain: f32) -> Option<Vec<f32>> {
+        let start = (self.start_ms as usize).checked_mul(48)?;
+        let end = (self.end_ms as usize).checked_mul(48)?.min(input.len());
+        let samples = input.get(start..end).filter(|s| !s.is_empty())?;
+        let gain = gain * self.level.min(100) as f32 * 0.01;
+        let fade = (samples.len() / 2).min(144);
+        Some(
+            samples
+                .iter()
+                .enumerate()
+                .map(|(n, v)| {
+                    let d = n.min(samples.len() - 1 - n);
+                    let factor = if d < fade { d as f32 / fade as f32 } else { 1. };
+                    *v * gain * factor
+                })
+                .collect(),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PlayRequest {
+    id: usize,
+    revision: u64,
+    /// A private listen can never be promoted to a broadcast.
+    to_call: Option<Instant>,
+    at: Instant,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Settings {
     slots: Option<Slots>,
+    pub edits: HashMap<String, Adjustment>,
     pub enabled: bool,
     pub shortcut: platform::Binding,
     pub size: u32,
@@ -20,6 +60,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             slots: None,
+            edits: HashMap::new(),
             enabled: false,
             shortcut: Default::default(),
             size: 100,
@@ -37,6 +78,9 @@ impl Settings {
         prefs.size = prefs.size.clamp(65, 130);
         prefs.level = prefs.level.min(100);
         prefs.shortcut.validate();
+        prefs.edits.retain(|path, e| {
+            valid(path) && e.end_ms > e.start_ms && e.end_ms <= 30_000 && e.level <= 100
+        });
         if let Some(slots) = &mut prefs.slots {
             for slot in slots.iter_mut() {
                 if !valid(slot) {
@@ -49,10 +93,13 @@ impl Settings {
 }
 pub(super) struct Audio {
     pub samples: Vec<f32>,
+    pub clipped: bool,
     pub peaks: [f32; 13],
 }
 impl Audio {
-    fn decode(samples: Vec<f32>) -> Self {
+    fn decode(mut samples: Vec<f32>) -> Self {
+        let clipped = samples.len() > decoder::PLAY_LIMIT;
+        samples.truncate(decoder::PLAY_LIMIT);
         let mut peaks = [0f32; 13];
         let chunk = samples.len().div_ceil(peaks.len()).max(1);
         let mut top = 0.0001f32;
@@ -63,21 +110,25 @@ impl Audio {
         for v in &mut peaks {
             *v = (*v / top).sqrt().max(0.07)
         }
-        Self { samples, peaks }
+        Self {
+            samples,
+            peaks,
+            clipped,
+        }
     }
     pub fn duration(&self) -> f32 {
         self.samples.len() as f32 / RATE as f32
     }
 }
 pub(super) enum Sample {
-    Loading(Receiver<Result<Audio, String>>),
+    Loading(Receiver<Result<Audio, Problem>>),
     Ready(Audio),
-    Failed(String),
+    Failed(Problem),
 }
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 pub(super) enum Tab {
-    #[default]
     Wheel,
+    #[default]
     Library,
     Game,
     Add,
@@ -90,7 +141,7 @@ pub struct Board {
     pub(super) list: Vec<Clip>,
     pub(super) query: String,
     pub(super) selected: Option<usize>,
-    pub(super) tuning: bool,
+    pending_play: Option<PlayRequest>,
     pub(super) editor: editor::Editor,
     visible: Vec<usize>,
     pub(super) assigning: bool,
@@ -113,9 +164,12 @@ impl Board {
         self.playback.is_some()
     }
     pub fn open_list(&mut self) {
+        if !self.busy() {
+            self.editor.close_edit();
+        }
         self.open = true;
         self.tab = Tab::Library;
-        self.tuning = false;
+        self.pending_play = None;
         self.assigning = false;
     }
     pub fn busy(&self) -> bool {
@@ -149,7 +203,7 @@ impl Board {
         self.fetched = true;
         self.prepared = false;
         self.selected = None;
-        self.tuning = false;
+        self.pending_play = None;
         self.assigning = false;
         self.revision = self.revision.wrapping_add(1);
         self.playback = None;
@@ -180,7 +234,7 @@ impl Board {
         self.prepared = false;
         self.cache.clear();
         self.selected = None;
-        self.tuning = false;
+        self.pending_play = None;
         self.loading = None;
         self.assigning = false;
         self.revision = self.revision.wrapping_add(1);
@@ -237,7 +291,7 @@ impl Board {
     }
     pub(super) fn deselect(&mut self) {
         self.selected = None;
-        self.tuning = false;
+        self.pending_play = None;
         self.prepared = false;
         self.hint.clear();
     }
@@ -245,13 +299,11 @@ impl Board {
         let Some(clip) = self.list.get(id) else {
             return;
         };
-        if let Some(Sample::Failed(_)) = self.cache.get(&clip.path) {
+        if matches!(self.cache.get(&clip.path),Some(Sample::Failed(e)) if e.retryable()) {
             self.cache.remove(&clip.path);
         }
         self.prepared = false;
-        if self.selected != Some(id) {
-            self.tuning = false;
-        }
+        self.pending_play = None;
         self.selected = Some(id);
         self.assigning = false;
         self.hint.clear();
@@ -268,6 +320,9 @@ impl Board {
     pub(super) fn pcm(&self, id: usize) -> Option<Vec<f32>> {
         let audio = self.audio(id)?;
         let gain = self.prefs.level as f32 * 0.01 * self.list.get(id)?.level;
+        if let Some(edit) = self.prefs.edits.get(&self.list[id].path) {
+            return edit.apply(&audio.samples, gain);
+        }
         Some(audio.samples.iter().map(|x| x * gain).collect())
     }
     fn prepare(&mut self, host: &str, token: &str, ctx: &eg::Context) {
@@ -288,7 +343,7 @@ impl Board {
                     Ok(Ok(audio)) => Sample::Ready(audio),
                     Ok(Err(e)) => Sample::Failed(e),
                     Err(mpsc::TryRecvError::Disconnected) => {
-                        Sample::Failed("Could not load this sound.".into())
+                        Sample::Failed(Problem::Transient("Could not load this sound."))
                     }
                     Err(mpsc::TryRecvError::Empty) => {
                         active += 1;
@@ -310,7 +365,7 @@ impl Board {
             active += 1;
             let (host, token, ctx) = (host.to_owned(), token.to_owned(), ctx.clone());
             std::thread::spawn(move || {
-                let _ = tx.send(audio_file(&host, &token, &path).map(Audio::decode));
+                let _ = tx.send(decoder::download(&host, &token, &path, false).map(Audio::decode));
                 ctx.request_repaint();
             });
         }
@@ -330,6 +385,7 @@ impl Board {
         }
     }
     pub(crate) fn stop(&mut self, call: Option<&Voice>) {
+        self.pending_play = None;
         self.preview = None;
         self.editor.audition = None;
         self.playback = None;
@@ -363,6 +419,80 @@ impl Board {
         }
         Ok(())
     }
+    pub(super) fn queued(&self, id: usize) -> bool {
+        self.pending_play.is_some_and(|q| q.id == id)
+    }
+
+    pub(super) fn request(&mut self, id: usize, scope: &editor::Scope<'_>, private: bool) {
+        if self.queued(id)
+            || self
+                .playback
+                .is_some_and(|(current, _, _, mode)| current == id && mode == private)
+        {
+            self.stop(scope.call);
+            return;
+        }
+        self.select(id);
+        if let Some(Sample::Failed(e)) = self.sample(id) {
+            self.hint = e.message().into();
+            return;
+        }
+        if self.audio(id).is_some() {
+            if let Err(e) = self.play(id, scope.call, scope.output, private) {
+                self.hint = e
+            }
+            return;
+        }
+        // Waiting for a download must not silently play much later in a
+        // different channel, on a new connection or after closing the panel.
+        self.stop(scope.call);
+        let to_call = if private {
+            None
+        } else {
+            let Some(call) = scope
+                .call
+                .filter(|c| scope.allowed && c.joined() && !c.audio.silent())
+            else {
+                return;
+            };
+            Some(call.start)
+        };
+        self.pending_play = Some(PlayRequest {
+            id,
+            to_call,
+            revision: self.revision,
+            at: Instant::now(),
+        });
+        self.hint = "Loading sound…".into();
+        self.prepared = false;
+    }
+
+    fn play_ready(&mut self, call: Option<&Voice>, output: &str, allowed: bool) {
+        let Some(q) = self.pending_play.take() else {
+            return;
+        };
+        if !self.open
+            || self.tab != Tab::Library
+            || q.revision != self.revision
+            || self.selected != Some(q.id)
+            || q.at.elapsed() >= Duration::from_secs(4)
+            || q.to_call.is_some_and(|at| {
+                !allowed || !call.is_some_and(|c| c.start == at && c.joined() && !c.audio.silent())
+            })
+        {
+            self.hint = "Playback cancelled.".into();
+            return;
+        }
+        match self.sample(q.id) {
+            Some(Sample::Failed(e)) => self.hint = e.message().into(),
+            Some(Sample::Ready(_)) => {
+                if let Err(e) = self.play(q.id, call, output, q.to_call.is_none()) {
+                    self.hint = e
+                }
+            }
+            _ => self.pending_play = Some(q),
+        }
+    }
     pub(super) fn play(
         &mut self,
         id: usize,
@@ -370,6 +500,7 @@ impl Board {
         output: &str,
         private: bool,
     ) -> Result<(), String> {
+        self.pending_play = None;
         let data = self.pcm(id).ok_or("Sound is not ready yet.")?;
         if data.is_empty() || self.prefs.level == 0 || self.list[id].level <= 0. {
             return Err("Sound is silent.".into());
@@ -405,7 +536,8 @@ impl App {
             .board
             .playback
             .is_some_and(|(_, _, _, private)| !private);
-        let voice = (self.board.prefs.enabled || sharing) && self.board_ready();
+        let allowed = self.board_ready();
+        let voice = (self.board.prefs.enabled || sharing) && allowed;
         let b = &mut self.board;
         if b.file.is_none() {
             let name =
@@ -437,6 +569,15 @@ impl App {
             match result {
                 Ok(receipt) => {
                     b.stop(self.call.as_ref());
+                    if let Some(old) = &receipt.replaces {
+                        if let Some(slots) = &mut b.prefs.slots {
+                            for path in slots.iter_mut().filter(|p| *p == old) {
+                                path.clone_from(&receipt.path);
+                            }
+                        }
+                        b.prefs.edits.remove(old);
+                        b.dirty = true;
+                    }
                     b.invalidate();
                     b.query.clear();
                     b.tab = Tab::Library;
@@ -448,7 +589,10 @@ impl App {
                 }
             }
         }
-        if !b.open || b.tab != Tab::Library {
+        if !b.open || b.tab != Tab::Library || !permitted {
+            if b.pending_play.take().is_some() {
+                b.hint.clear();
+            }
             b.visible_sounds(Vec::new());
         }
         if b.editor.audition.is_some() && (!b.open || b.tab != Tab::Add) {
@@ -500,6 +644,7 @@ impl App {
             }
         }
         b.prepare(&self.host, &self.token, ctx);
+        b.play_ready(self.call.as_ref(), &self.devices.devices.output, allowed);
     }
 }
 
@@ -529,9 +674,137 @@ mod tests {
                 clip,
                 Sample::Ready(Audio::decode(crate::voice::test_audio::chime())),
             );
-            b.play(0, Some(call), "", private)
+            let scope = editor::Scope {
+                host: "",
+                token: "",
+                allowed: true,
+                manage: false,
+                call: Some(call),
+                output: "",
+            };
+            b.request(0, &scope, private);
+            if b.playback
+                .is_some_and(|(id, _, _, p)| id == 0 && p == private)
+            {
+                Ok(())
+            } else {
+                Err(b.hint)
+            }
         }
     }
+    #[test]
+    fn a_single_click_in_the_smallest_window_starts_or_cancels_loading() {
+        let ctx = eg::Context::default();
+        crate::theme::fonts(&ctx);
+        let p = Palette::default();
+        p.apply(&ctx);
+        let mut app = App {
+            board: board(),
+            ..Default::default()
+        };
+        app.board.open_list();
+        let key = app.board.list[0].path.clone();
+        let (_tx, rx) = mpsc::channel();
+        app.board.cache.insert(key, Sample::Loading(rx));
+        let mut frame = |events| {
+            let input = eg::RawInput {
+                screen_rect: Some(eg::Rect::from_min_size(
+                    eg::Pos2::ZERO,
+                    eg::vec2(520., 480.),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| app.show_board(ctx, p))
+        };
+        for _ in 0..7 {
+            frame(vec![]);
+        }
+        let buttons = frame(vec![])
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                eg::Shape::Text(t) if t.galley.text() == "Play" => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(buttons.len() >= 3, "Play has to be visible on the list");
+        let pos = buttons[0];
+        assert!(pos.x < 510. && pos.y < 460.);
+        for pressed in [true, false] {
+            frame(vec![
+                eg::Event::PointerMoved(pos),
+                eg::Event::PointerButton {
+                    pos,
+                    button: eg::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        assert!(app.board.queued(0));
+        assert!(app.board.pending_play.unwrap().to_call.is_none());
+        app.board.open = false;
+        app.board.play_ready(None, "", true);
+        assert!(!app.board.queued(0));
+    }
+    #[test]
+    fn delayed_playback_cannot_cross_calls_or_run_after_timeout() {
+        let mut b = board();
+        b.open_list();
+        let scope = editor::Scope {
+            host: "",
+            token: "",
+            allowed: false,
+            manage: false,
+            call: None,
+            output: "",
+        };
+        b.request(1, &scope, true);
+        b.pending_play.as_mut().unwrap().at -= Duration::from_secs(5);
+        b.play_ready(None, "", true);
+        assert!(!b.queued(1));
+        b.request(1, &scope, true);
+        b.pending_play.as_mut().unwrap().to_call = Some(Instant::now());
+        b.play_ready(None, "", true);
+        assert!(!b.queued(1));
+        assert!(!b.playing());
+    }
+
+    #[test]
+    fn personal_edits_preserve_the_shared_recording_and_limit_its_level() {
+        let mut b = board();
+        let path = b.list[0].path.clone();
+        b.prefs.level = 50;
+        b.list[0].level = 0.8;
+        b.cache.insert(
+            path.clone(),
+            Sample::Ready(Audio::decode(vec![0.5; 48_000])),
+        );
+        b.prefs.edits.insert(
+            path.clone(),
+            Adjustment {
+                start_ms: 200,
+                end_ms: 600,
+                level: 50,
+            },
+        );
+        let saved: Settings =
+            serde_json::from_str(&serde_json::to_string(&b.prefs).unwrap()).unwrap();
+        assert_eq!(saved.edits, b.prefs.edits);
+        let pcm = b.pcm(0).unwrap();
+        assert_eq!(pcm.len(), 19200);
+        assert_eq!(pcm[0], 0.);
+        assert!((pcm[480] - 0.1).abs() < 0.0001);
+        assert_eq!(b.audio(0).unwrap().samples.len(), 48_000);
+        b.list[0].level = 0.;
+        assert!(b.pcm(0).unwrap().iter().all(|&x| x == 0.));
+        b.prefs.edits.remove(&path);
+        assert_eq!(b.pcm(0).unwrap().len(), 48_000);
+    }
+
     #[test]
     fn saved_slots_survive_reordering_and_leave_missing_sounds_empty() {
         let mut first = board();

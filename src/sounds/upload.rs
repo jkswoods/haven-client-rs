@@ -90,6 +90,7 @@ pub(super) fn wave(samples: &[f32], divisor: u32) -> Result<Vec<u8>, String> {
 
 pub(super) struct Receipt {
     pub path: String,
+    pub replaces: Option<String>,
     pub note: String,
 }
 pub(super) enum Change {
@@ -99,10 +100,13 @@ pub(super) enum Change {
         level: u32,
         limit: u32,
     },
-    Level {
+    Edit {
+        original: Clip,
         name: String,
-        path: String,
         level: u32,
+        /// Omitted for rename and level-only changes. Preserve the original codec.
+        wav: Option<Vec<u8>>,
+        limit: u32,
     },
 }
 fn response(
@@ -121,6 +125,7 @@ fn response(
         200..=299 => Ok(value),
         401 => Err("Your session expired. Sign in and try again.".into()),
         403 => Err(DENIED.into()),
+        409 => Err("That name is already taken.".into()),
         413 => Err("This file exceeds the server limit. Choose a shorter clip.".into()),
         _ if value["code"] == "LIMIT_FILE_SIZE" => {
             Err("This file exceeds the server limit. Choose a shorter clip.".into())
@@ -155,6 +160,7 @@ fn send_wave(
     name: &str,
     wav: &[u8],
     limit: u32,
+    replacing: Option<&Clip>,
 ) -> Result<String, String> {
     if name.is_empty() || clean_name(name) != name {
         return Err("Choose a valid sound name.".into());
@@ -169,10 +175,19 @@ fn send_wave(
         .as_array()
         .ok_or("Couldn’t check the sound library.")?;
     let normalized = name.to_lowercase();
-    if existing
+    let mut matches = existing
         .iter()
-        .any(|c| clean_name(s(c, "name")).to_lowercase() == normalized)
-    {
+        .filter(|c| clean_name(s(c, "name")).to_lowercase() == normalized);
+    let first = matches.next();
+    if let Some(original) = replacing {
+        if !original.path.starts_with("/uploads/")
+            || original.name != name
+            || matches.next().is_some()
+            || !first.is_some_and(|c| s(c, "name") == name && s(c, "url") == original.path)
+        {
+            return Err(CHANGED.into());
+        }
+    } else if first.is_some() {
         return Err("That name is already in use. Choose another to keep the original.".into());
     }
     let hash = Sha256::digest(wav)
@@ -200,6 +215,26 @@ fn send_wave(
     }
     Ok(path.into())
 }
+const CHANGED: &str = "This sound changed. Refresh and try again.";
+fn rename(host: &str, token: &str, old: &str, new: &str) -> Result<(), String> {
+    if old.is_empty() || matches!(old, "." | "..") || new.is_empty() || clean_name(new) != new {
+        return Err("Choose a valid sound name.".into());
+    }
+    let mut url = url::Url::parse(host).map_err(|_| "Invalid server.")?;
+    url.path_segments_mut()
+        .map_err(|_| "Invalid server.")?
+        .extend(["api", "sounds", old]);
+    let v = response(
+        protocol::http()
+            .patch(url.as_str())
+            .header("Authorization", format!("Bearer {token}"))
+            .send_json(json!({"newName":new})),
+    )?;
+    if v["ok"] != true || v["name"] != new {
+        return Err("Haven didn’t confirm the new name. Refresh the list.".into());
+    }
+    Ok(())
+}
 impl Change {
     pub fn send(self, host: &str, token: &str) -> Result<Receipt, String> {
         match self {
@@ -209,23 +244,81 @@ impl Change {
                 level,
                 limit,
             } => {
-                let path = send_wave(host, token, &name, &wav, limit)?;
+                let path = send_wave(host, token, &name, &wav, limit, None)?;
                 let note = if level != 100 && set_level(host, token, &name, level).is_err() {
                     "Uploaded, but volume didn’t save. Check the level before playing.".to_owned()
                 } else {
                     format!("Added {name} to server sounds.")
                 };
-                Ok(Receipt { path, note })
-            }
-            Self::Level { name, path, level } => {
-                let current = library(host, token)?;
-                if !current.iter().any(|c| c.path == path && c.name == name) {
-                    return Err("This sound changed. Refresh and try again.".into());
-                }
-                set_level(host, token, &name, level)?;
                 Ok(Receipt {
                     path,
-                    note: format!("Saved {name} at {level}% for everyone."),
+                    note,
+                    replaces: None,
+                })
+            }
+            Self::Edit {
+                mut original,
+                name,
+                level,
+                wav,
+                limit,
+            } => {
+                let renaming = name != original.name;
+                if level > 100 || name.is_empty() || !valid(&original.path) {
+                    return Err(CHANGED.into());
+                }
+                if (renaming || wav.is_some()) && !original.path.starts_with("/uploads/") {
+                    return Err("Save a copy to change built-in audio.".into());
+                }
+                let current = library(host, token)?;
+                let mut same = current.iter().filter(|c| c.name == original.name);
+                if !same.next().is_some_and(|c| {
+                    c.path == original.path && (c.level - original.level).abs() < 0.001
+                }) || same.next().is_some()
+                {
+                    return Err(CHANGED.into());
+                }
+                if renaming {
+                    if current.iter().any(|c| {
+                        c.path != original.path && c.name.to_lowercase() == name.to_lowercase()
+                    }) {
+                        return Err("That name is already taken.".into());
+                    }
+                    rename(host, token, &original.name, &name)?;
+                    original.name = name.clone();
+                }
+                let mut path = original.path.clone();
+                let mut replaces = None;
+                if let Some(bytes) = wav {
+                    path = send_wave(host, token, &name, &bytes, limit, Some(&original)).map_err(
+                        |e| {
+                            if renaming {
+                                format!(
+                                    "Renamed to {name}. Check the audio before trying again. {e}"
+                                )
+                            } else {
+                                e
+                            }
+                        },
+                    )?;
+                    replaces = Some(original.path);
+                }
+                if level != (original.level * 100.).round() as u32 {
+                    if let Err(e) = set_level(host, token, &name, level) {
+                        if !renaming && replaces.is_none() {
+                            return Err(e);
+                        }
+                        return Ok(Receipt {
+                            path,
+                            replaces,
+                            note: format!("Saved {name}. Volume did not save. {e}"),
+                        });
+                    }
+                }
+                Ok(Receipt {
+                    path,
+                    replaces,
+                    note: format!("Saved {name} for everyone at {level}%."),
                 })
             }
         }
@@ -319,20 +412,42 @@ fn native_sound_upload_round_trip() {
     let decoded = audio_file(&host, token, path).unwrap();
     assert_eq!(decoded.len(), 14400);
     assert!(add().send(&host, token).is_err());
-    let level = || Change::Level {
+    let initial = clip();
+    let level = || Change::Edit {
+        original: initial.clone(),
         name: name.clone(),
-        path: path.clone(),
         level: 72,
+        wav: None,
+        limit: DEFAULT_KIB,
     };
     assert!(matches!(level().send(&host,s(&other,"token")),Err(e) if e==DENIED));
     assert!((clip().level - 0.61).abs() < 0.001);
     level().send(&host, token).unwrap();
     assert!((clip().level - 0.72).abs() < 0.001);
     assert!(path.starts_with("/uploads/"));
+    assert_eq!(level().send(&host, token).err().as_deref(), Some(CHANGED));
+    let renamed = format!("Tone {}", name.split_whitespace().last().unwrap());
+    let edited = Change::Edit {
+        original: clip(),
+        name: renamed.clone(),
+        level: 43,
+        wav: Some(wave(&samples[7200..14400], 1).unwrap()),
+        limit: DEFAULT_KIB,
+    }
+    .send(&host, token)
+    .unwrap();
+    assert_eq!(edited.replaces.as_ref(), Some(path));
+    assert_ne!(edited.path, *path);
+    let latest = library(&host, token).unwrap();
+    assert!(latest
+        .iter()
+        .any(|c| c.name == renamed && c.path == edited.path && (c.level - 0.43).abs() < 0.001));
+    assert!(!latest.iter().any(|c| c.name == name));
+    assert_eq!(audio_file(&host, token, &edited.path).unwrap().len(), 7200);
     let mut url = url::Url::parse(&host).unwrap();
     url.path_segments_mut()
         .unwrap()
-        .extend(["api", "sounds", &name]);
+        .extend(["api", "sounds", &renamed]);
     let result = response(
         protocol::http()
             .delete(url.as_str())
@@ -344,5 +459,5 @@ fn native_sound_upload_round_trip() {
     assert!(!library(&host, token)
         .unwrap()
         .iter()
-        .any(|c| c.path == *path));
+        .any(|c| c.path == edited.path));
 }

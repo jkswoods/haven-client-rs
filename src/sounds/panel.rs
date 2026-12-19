@@ -34,7 +34,7 @@ impl Board {
         if full && search.changed() && self.selected.is_some_and(|id| !ids.contains(&id)) {
             self.deselect();
         }
-        let tuning = full && self.selected.is_some() && scope.manage && self.tuning;
+        let to_voice = scope.allowed && scope.call.is_some_and(|c| c.joined() && !c.audio.silent());
         if search.lost_focus() && ui.input(|i| i.key_pressed(eg::Key::Enter)) {
             if let Some(id) = ids.first() {
                 self.select(*id)
@@ -45,18 +45,17 @@ impl Board {
             w::caption(ui, p, &format!("Server sounds   ·   {}", ids.len()));
             if full {
                 ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                    let active = scope.allowed && scope.call.is_some_and(|c| !c.audio.silent());
-                    let (label, color) = if active {
-                        ("Sharing available", p.accent)
+                    let (target, glyph, color) = if let Some(c) = scope.call.filter(|_| to_voice) {
+                        (
+                            format!("Play to {}", preview(&c.name, 15)),
+                            i::RADIO,
+                            p.accent,
+                        )
                     } else {
-                        ("Preview only", p.muted)
+                        ("Play privately".to_owned(), i::HEADPHONES, p.secondary)
                     };
-                    ui.label(R::new(label).size(12.).color(color));
-                    ui.label(w::glyph(
-                        if active { i::RADIO } else { i::HEADPHONES },
-                        14.,
-                        color,
-                    ));
+                    ui.label(R::new(target).size(13.).color(color));
+                    ui.label(w::glyph(glyph, 15., color));
                 });
             }
         });
@@ -70,7 +69,7 @@ impl Board {
         // still clip at the list boundary so controls below remain clear.
         let row_height = if full { 42. } else { 38. };
         let gap = ui.spacing().item_spacing.y;
-        let space = height - 74. - if tuning { 42. } else { 0. };
+        let space = height - 74.;
         let rows = ((space + gap) / (row_height + gap)).floor().max(1.);
         eg::ScrollArea::vertical()
             .id_salt(("sounds", full))
@@ -88,9 +87,26 @@ impl Board {
                         eg::vec2(ui.available_width() - 6., if full { 42. } else { 38. }),
                         eg::Sense::hover(),
                     );
-                    let row = rect;
-                    let response =
-                        ui.interact(row, ui.id().with(("select", id)), eg::Sense::click());
+                    let queued = self.queued(id);
+                    let playing = self.playback.filter(|(k, _, _, _)| *k == id);
+                    let failure = match self.sample(id) {
+                        Some(Sample::Failed(e)) => Some(*e),
+                        _ => None,
+                    };
+                    let wide = rect.width() > 526.;
+                    let edit_width = if wide { 72. } else { 30. };
+                    let actions = if full {
+                        86. + edit_width + if to_voice { 36. } else { 0. }
+                    } else {
+                        0.
+                    };
+                    let mut row = rect;
+                    row.max.x -= actions;
+                    let response = ui.interact(
+                        row,
+                        ui.id().with(("select", &clip.path)),
+                        eg::Sense::click(),
+                    );
                     let selected = self.selected == Some(id);
                     let tint = number.map_or(p.muted, radial::colour);
                     let draw = ui.painter();
@@ -116,7 +132,7 @@ impl Board {
                     }
                     let right = row.right_center() - eg::vec2(10., 0.);
                     let mut extra = 0.;
-                    if full && row.width() > 360. {
+                    if full && row.width() > 349. {
                         extra = 100.;
                         if let Some(clip) = self.audio(id) {
                             radial::waveform(
@@ -129,11 +145,25 @@ impl Board {
                             );
                         }
                     }
+                    let edit = self.prefs.edits.get(&clip.path);
                     let (caption, ink) = match self.sample(id) {
-                        Some(Sample::Ready(a)) => (format!("{:.1}s", a.duration()), p.muted),
+                        Some(Sample::Ready(_)) if edit.is_some() => {
+                            let e = edit.unwrap();
+                            (
+                                format!("{:.1}s", (e.end_ms - e.start_ms) as f32 * 0.001),
+                                p.accent,
+                            )
+                        }
+                        Some(Sample::Ready(a)) => (
+                            if a.clipped {
+                                "30s+".into()
+                            } else {
+                                format!("{:.1}s", a.duration())
+                            },
+                            p.muted,
+                        ),
                         Some(Sample::Loading(_)) => ("…".into(), p.muted),
-                        Some(Sample::Failed(_)) => ("Retry".into(), p.danger),
-                        None => (String::new(), p.muted),
+                        _ => (String::new(), p.muted),
                     };
                     draw.text(
                         right,
@@ -155,17 +185,96 @@ impl Board {
                     text.wrap.overflow_character = Some('…');
                     let line = draw.layout_job(text);
                     draw.galley(pos - eg::vec2(0., line.size().y / 2.), line, p.text);
-                    if w::hand(response).on_hover_text(&clip.name).clicked() {
+                    let tip = if let Some(e) = failure {
+                        e.message()
+                    } else {
+                        &clip.name
+                    };
+                    let select = w::hand(response).on_hover_text(tip).clicked();
+                    let mut request = None;
+                    let mut edit_requested = false;
+                    if full {
+                        let mut buttons = ui.new_child(
+                            eg::UiBuilder::new()
+                                .id_salt(("quick-play", &clip.path))
+                                .max_rect(eg::Rect::from_min_max(
+                                    row.right_top(),
+                                    rect.right_bottom(),
+                                ))
+                                .layout(eg::Layout::right_to_left(eg::Align::Center)),
+                        );
+                        buttons.spacing_mut().item_spacing.x = 4.;
+                        let stopping =
+                            queued || playing.is_some_and(|(_, _, _, private)| private != to_voice);
+                        let (glyph, label, tip) = if stopping {
+                            (i::SQUARE_STOP, "Stop", "Stop playback")
+                        } else if let Some(err) = failure {
+                            if err.retryable() {
+                                (i::REFRESH_CW, "Retry", err.message())
+                            } else {
+                                (i::CIRCLE_ALERT, "Info", err.message())
+                            }
+                        } else if to_voice {
+                            (i::PLAY, "Play", "Play to everyone in this call")
+                        } else {
+                            (i::PLAY, "Play", "Only you will hear this")
+                        };
+                        let play = w::labeled(
+                            &mut buttons,
+                            p,
+                            glyph,
+                            label,
+                            stopping || selected && failure.is_none(),
+                            78.,
+                            31.,
+                        )
+                        .on_hover_text(tip);
+                        if play.clicked() {
+                            request = Some(!to_voice)
+                        }
+                        if to_voice {
+                            let previewing = playing.is_some_and(|(_, _, _, private)| private);
+                            if w::tool(
+                                &mut buttons,
+                                p,
+                                if previewing {
+                                    i::SQUARE_STOP
+                                } else {
+                                    i::HEADPHONES
+                                },
+                                if previewing {
+                                    "Stop preview"
+                                } else {
+                                    "Preview privately"
+                                },
+                                previewing,
+                            )
+                            .clicked()
+                            {
+                                request = Some(true);
+                            }
+                        }
+                        edit_requested = if wide {
+                            w::labeled(&mut buttons, p, i::PENCIL, "Edit", false, edit_width, 31.)
+                                .on_hover_text("Edit sound")
+                                .clicked()
+                        } else {
+                            w::tool(&mut buttons, p, i::PENCIL, "Edit sound", false).clicked()
+                        };
+                    }
+                    if select {
                         self.select(id);
+                    }
+                    if let Some(private) = request {
+                        self.request(id, scope, private);
+                    }
+                    if edit_requested {
+                        self.edit_sound(id, scope, ui.ctx());
                     }
                 }
             });
         if full {
             self.visible_sounds(visible);
-            if tuning && self.tuning {
-                ui.add_space(3.);
-                self.volume_bar(ui, p, scope);
-            }
         }
     }
     fn wheel_panel(&mut self, ui: &mut eg::Ui, p: Palette, height: f32) {
@@ -270,7 +379,85 @@ impl Board {
             ui.colored_label(p.muted,format!("{ready} of {COUNT} slots ready   ·   Saved for this server"));
         });
     }
+    fn library_footer(&mut self, ui: &mut eg::Ui, p: Palette, scope: &Scope<'_>) {
+        let width = ui.available_width();
+        let compact = width < 570.;
+        let shares = scope.allowed && scope.call.is_some_and(|c| !c.audio.silent());
+        ui.horizontal(|ui| {
+            let left = (width - if compact { 194. } else { 273. }).max(108.);
+            ui.allocate_ui_with_layout(
+                eg::vec2(left, 34.),
+                eg::Layout::left_to_right(eg::Align::Center),
+                |ui| {
+                    if let Some((id, at, duration, private)) = self.playback {
+                        let name = self.list.get(id).map_or("Sound", |clip| &clip.name);
+                        let label = format!(
+                            "{}   {:.1}s   ·   {name}",
+                            if private { "Preview" } else { "Playing" },
+                            (duration - at.elapsed().as_secs_f32()).max(0.)
+                        );
+                        if w::tool(ui, p, i::SQUARE_STOP, "Stop playback", true).clicked() {
+                            self.stop(scope.call);
+                        }
+                        ui.add(eg::Label::new(bold(&label, 14.).color(p.accent)).truncate())
+                            .on_hover_text(label);
+                        ui.ctx().request_repaint_after(Duration::from_millis(80));
+                    } else if !self.hint.is_empty() {
+                        ui.add(eg::Label::new(bold(&self.hint, 14.).color(p.secondary)).truncate())
+                            .on_hover_text(&self.hint);
+                    } else if let Some(id) = self.selected {
+                        let slot = self.position(id);
+                        let label = if slot.is_some() {
+                            "Move on wheel"
+                        } else if compact {
+                            "Add to wheel"
+                        } else {
+                            "Place on wheel"
+                        };
+                        if w::labeled(ui, p, i::PIN, label, false, 144., 32.).clicked() {
+                            self.tab = Tab::Wheel;
+                            self.assigning = true;
+                        }
+                        if let Some(n) = slot {
+                            if w::tool(ui, p, i::PIN_OFF, "Remove from wheel", false).clicked() {
+                                self.place(n, None);
+                            }
+                        }
+                    } else if shares {
+                        ui.label(w::glyph(i::HEADPHONES, 17., p.secondary));
+                        ui.label(R::new("Private preview").color(p.secondary).size(14.));
+                    } else {
+                        ui.add(
+                            eg::Label::new(
+                                R::new(if scope.allowed {
+                                    "Unmute to play to the call"
+                                } else {
+                                    "Join voice to share sounds"
+                                })
+                                .size(13.)
+                                .color(p.secondary),
+                            )
+                            .truncate(),
+                        );
+                    }
+                },
+            );
+            ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                ui.spacing_mut().slider_width = if compact { 80. } else { 96. };
+                ui.add(eg::Slider::new(&mut self.prefs.level, 0..=100).suffix("%"))
+                    .on_hover_text("Your playback volume for previews and sounds sent to voice");
+                if !compact {
+                    ui.label(R::new("Playback").size(13.).color(p.secondary));
+                }
+                ui.label(w::glyph(i::VOLUME_2, 17., p.muted));
+            });
+        });
+    }
     fn footer(&mut self, ui: &mut eg::Ui, p: Palette, scope: &Scope<'_>) {
+        if self.tab == Tab::Library {
+            self.library_footer(ui, p, scope);
+            return;
+        }
         let call = scope.call;
         let allowed = scope.allowed;
         let output = scope.output;
@@ -296,17 +483,13 @@ impl Board {
                 (len - t.elapsed().as_secs_f32()).max(0.)
             )
         } else if let Some(Sample::Failed(msg)) = self.selected.and_then(|id| self.sample(id)) {
-            msg.clone()
+            msg.message().into()
         } else if let Some(clip) = selected {
             clip.name.clone()
         } else if !allowed {
             "Join a voice channel to share sounds.".into()
         } else {
-            if self.tab == Tab::Library {
-                "Choose a sound.".into()
-            } else {
-                "Choose a sound or press 1–8.".into()
-            }
+            "Choose a sound or press 1–8.".into()
         };
         ui.horizontal(|ui| {
             let limit = ((width - if width > 600. { 290. } else { 205. }) / 8.).max(13.) as usize;
@@ -365,18 +548,10 @@ impl Board {
                             self.place(n, None);
                         }
                     }
-                    if self.tab == Tab::Library
-                        && scope.manage
-                        && w::tool(
-                            ui,
-                            p,
-                            i::SLIDERS_HORIZONTAL,
-                            "Edit this clip’s server volume",
-                            self.tuning,
-                        )
-                        .clicked()
+                    if self.tab == Tab::Wheel
+                        && w::tool(ui, p, i::PENCIL, "Edit sound", false).clicked()
                     {
-                        self.tuning = !self.tuning;
+                        self.edit_sound(id, scope, ui.ctx());
                     }
                 } else {
                     ui.colored_label(
@@ -395,14 +570,14 @@ impl Board {
             ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
                 let can_share =
                     allowed && ready.is_some() && call.is_some_and(|c| !c.audio.silent());
-                if !private {
+                if !private && self.tab == Tab::Wheel {
                     let play = ui
                         .add_enabled_ui(can_share, |ui| {
                             w::labeled(
                                 ui,
                                 p,
                                 i::RADIO,
-                                if compact { "To voice" } else { "Play to voice" },
+                                if compact { "Play" } else { "Play to voice" },
                                 can_share,
                                 if compact { 102. } else { 141. },
                                 36.,
@@ -486,18 +661,19 @@ impl App {
                     && i.key_pressed(eg::Key::S)
             })
         {
-            b.open = !b.open;
+            if b.open {
+                b.open = false
+            } else {
+                b.open_list()
+            }
         }
         if !b.open {
             return;
         }
-        if !scope.manage {
-            b.tuning = false;
-            if b.tab == Tab::Add {
-                b.stop(scope.call);
-                b.open_list();
-                b.hint = "You need Manage Soundboard permission to upload.".into();
-            }
+        if !scope.manage && b.tab == Tab::Add && !b.editor.personal() {
+            b.stop(scope.call);
+            b.open_list();
+            b.hint = "You need Manage Soundboard permission to upload.".into();
         }
         let before = b.prefs.clone();
         let response = eg::Modal::new("wheel".into())
@@ -506,43 +682,58 @@ impl App {
                 let width = (ctx.screen_rect().width() - 86.).clamp(330., 746.);
                 let height = (ctx.screen_rect().height() - 252.).clamp(214., 425.);
                 let compact = width < 668.;
+                let editing = b.editor.editing() && b.tab == Tab::Add;
                 ui.set_width(width);
                 ui.horizontal(|ui| {
                     ui.label(w::glyph(i::AUDIO_LINES, 22., p.accent));
-                    ui.label(bold("Soundboard", 21.));
+                    ui.label(bold(if editing { "Edit sound" } else { "Soundboard" }, 21.));
                     ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
                         if w::tool(ui, p, i::X, "Close", false).clicked() {
                             b.open = false;
                         }
-                        if w::tool(ui, p, i::REFRESH_CW, "Refresh server sounds", false).clicked() {
+                        if !editing
+                            && w::tool(ui, p, i::REFRESH_CW, "Refresh server sounds", false)
+                                .clicked()
+                        {
                             b.refresh(&self.host, &self.token)
                         }
                     });
                 });
-                ui.horizontal(|ui| {
-                    for (tab, label) in [
-                        (Tab::Library, "Sounds"),
-                        (Tab::Wheel, "My wheel"),
-                        (Tab::Game, "In game"),
-                        (Tab::Add, "Add sound"),
-                    ] {
-                        if tab == Tab::Add && !scope.manage {
-                            continue;
+                if !editing {
+                    ui.horizontal(|ui| {
+                        for (tab, label) in [
+                            (Tab::Library, "Sounds"),
+                            (Tab::Wheel, "My wheel"),
+                            (Tab::Game, "In game"),
+                            (Tab::Add, "Add sound"),
+                        ] {
+                            if tab == Tab::Add && !scope.manage {
+                                continue;
+                            }
+                            if w::hand(ui.selectable_value(&mut b.tab, tab, label)).changed() {
+                                b.assigning = false;
+                            }
                         }
-                        if w::hand(ui.selectable_value(&mut b.tab, tab, label)).changed() {
-                            b.tuning = false;
-                            b.assigning = false;
-                        }
-                    }
-                    ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                        if b.prefs.enabled && matches!(b.tab, Tab::Library | Tab::Wheel) && !compact
-                        {
-                            w::keycap(ui, p, &b.prefs.shortcut.label());
-                            ui.colored_label(p.muted, "In game");
-                        }
+                        ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                            if b.prefs.enabled
+                                && matches!(b.tab, Tab::Library | Tab::Wheel)
+                                && !compact
+                            {
+                                w::keycap(ui, p, &b.prefs.shortcut.label());
+                                ui.colored_label(p.muted, "In game");
+                            }
+                        });
                     });
-                });
+                }
                 ui.add_space(6.);
+                let height = height
+                    + if b.tab == Tab::Library {
+                        44.
+                    } else if editing {
+                        38.
+                    } else {
+                        0.
+                    };
                 ui.allocate_ui(eg::vec2(width, height), |ui| {
                     if b.tab == Tab::Game {
                         b.game_panel(ui, p, height);
@@ -578,8 +769,11 @@ impl App {
         if response.should_close() {
             if b.assigning {
                 b.assigning = false
+            } else if b.editor.editing() && !b.busy() {
+                b.stop(scope.call);
+                b.open_list();
             } else {
-                b.open = false
+                b.open = false;
             }
         }
         if b.prefs != before {
