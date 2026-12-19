@@ -83,7 +83,10 @@ impl Controls {
             return;
         }
         if let Ok(mut mixer) = self.mixer.lock() {
-            mixer.push(id, data)
+            // Deafen may have cleared playback while we waited for the callback.
+            if !self.deaf.load(Relaxed) && !self.stop.load(Relaxed) {
+                mixer.push(id, data);
+            }
         }
     }
 }
@@ -128,21 +131,28 @@ pub struct Mixer {
     pub local: Option<LocalFile>,
     pub preview: VecDeque<f32>,
     peers: HashMap<i64, Playout>,
-    phase: f64,
+    phase: u64,
+    output_rate: u32,
     prev: f32,
     next: f32,
 }
 impl Mixer {
     pub fn clear(&mut self) {
-        self.peers.clear();
+        // Discard queued sound on deafen without losing personal levels.
+        self.peers.retain(|_, p| {
+            p.buf.clear();
+            p.ready = false;
+            p.gain.is_some()
+        });
         self.local = None;
         self.preview.clear();
         self.prev = 0.;
         self.next = 0.;
-        self.phase = 0.;
+        self.phase = 0;
     }
     pub fn set_volume(&mut self, id: i64, percent: u32) {
-        self.peers.entry(id).or_default().gain = Some(percent.min(200) as f32 * 0.01);
+        self.peers.entry(id).or_default().gain =
+            (percent != 100).then(|| percent.min(200) as f32 * 0.01);
     }
     pub fn volume(&self, id: i64) -> u32 {
         (self.peers.get(&id).and_then(|p| p.gain).unwrap_or(1.) * 100.).round() as u32
@@ -174,31 +184,87 @@ impl Mixer {
             .flat_map(|p| p.buf.iter().copied())
             .collect()
     }
-    fn tick(&mut self) -> f32 {
+    /// Mix contiguous spans so the speaker callback only visits the peer
+    /// map once per block. Handles a wrapped VecDeque without making a copy.
+    fn mix_into(&mut self, pcm: &mut [f32]) {
         if let Some(track) = &mut self.local {
-            return track.sample();
+            for x in pcm {
+                *x = track.sample()
+            }
+            return;
         }
-        let mut total = self.preview.pop_front().unwrap_or(0.);
-        for p in self.peers.values_mut() {
-            if !p.ready {
+        let count = self.preview.len().min(pcm.len());
+        for (dest, sample) in pcm.iter_mut().zip(self.preview.drain(..count)) {
+            *dest = sample;
+        }
+        pcm[count..].fill(0.);
+        for peer in self.peers.values_mut().filter(|p| p.ready) {
+            let n = pcm.len().min(peer.buf.len());
+            let gain = peer.gain.unwrap_or(1.);
+            if gain > 0. && n > 0 {
+                let (front, back) = peer.buf.as_slices();
+                let first = front.len().min(n);
+                let mix = |out: &mut [f32], input: &[f32]| {
+                    for (dest, sample) in out.iter_mut().zip(input) {
+                        *dest += gain * sample;
+                    }
+                };
+                mix(&mut pcm[..first], &front[..first]);
+                if first < n {
+                    mix(&mut pcm[first..n], &back[..n - first]);
+                }
+            }
+            peer.buf.drain(..n);
+            peer.ready = n == pcm.len();
+        }
+    }
+    fn render<T: SizedSample + FromSample<f32>>(
+        &mut self,
+        data: &mut [T],
+        channels: usize,
+        rate: u32,
+        gain: f32,
+    ) {
+        if self.output_rate != rate {
+            self.phase = 0;
+            self.output_rate = rate;
+            self.prev = 0.;
+            self.next = 0.;
+        }
+        let mut block = [0_f32; FRAME];
+        let frames = (FRAME as u64 * rate as u64 / RATE as u64) as usize;
+        if frames == 0 || channels == 0 {
+            return;
+        }
+        let convert = |x: f32| T::from_sample((x * gain).clamp(-1., 1.));
+        for chunk in data.chunks_mut(frames * channels) {
+            let count = chunk.len() / channels;
+            if rate == RATE {
+                self.mix_into(&mut block[..count]);
+                for (frame, &x) in chunk.chunks_exact_mut(channels).zip(&block) {
+                    frame.fill(convert(self.next));
+                    self.next = x;
+                }
                 continue;
             }
-            if let Some(x) = p.buf.pop_front() {
-                total += x * p.gain.unwrap_or(1.)
-            } else {
-                p.ready = false
+            // Use the exact ratio to avoid fractional drift across callbacks.
+            // Pull only the input samples needed for this output buffer.
+            let n = (self.phase + count as u64 * RATE as u64) / rate as u64;
+            self.mix_into(&mut block[..n as usize]);
+            let mut i = 0;
+            let scale = (rate as f32).recip();
+            for frame in chunk.chunks_exact_mut(channels) {
+                self.phase += RATE as u64;
+                while self.phase >= rate as u64 {
+                    self.prev = self.next;
+                    self.next = block[i];
+                    i += 1;
+                    self.phase -= rate as u64;
+                }
+                let fraction = self.phase as f32 * scale;
+                frame.fill(convert(self.prev + (self.next - self.prev) * fraction));
             }
         }
-        total
-    }
-    fn sample(&mut self, rate: u32) -> f32 {
-        self.phase += RATE as f64 / rate as f64;
-        while self.phase >= 1. {
-            self.prev = self.next;
-            self.next = self.tick();
-            self.phase -= 1.;
-        }
-        self.prev + (self.next - self.prev) * self.phase as f32
     }
 }
 
@@ -290,10 +356,7 @@ fn play<T: SizedSample + FromSample<f32>>(
                 return;
             };
             let gain = controls.volume.load(Relaxed) as f32 * 0.01;
-            for frame in data.chunks_exact_mut(n) {
-                let x = (mixer.sample(rate) * gain).clamp(-1., 1.);
-                frame.fill(T::from_sample(x));
-            }
+            mixer.render(data, n, rate, gain);
         },
         move |_| errors.output_fault.store(true, Relaxed),
         None,
@@ -383,14 +446,79 @@ mod tests {
                 mix.push(2, &frame);
             }
             assert!(mix.peers[&1].buf.len() <= 10 * FRAME);
-            for _ in 0..12 {
-                mix.sample(rate);
-            }
-            assert!((mix.sample(rate) - 0.2).abs() < 0.001);
+            let mut data = [0_f32; 26];
+            mix.render(&mut data, 2, rate, 1.);
+            assert!((data[24] - 0.2).abs() < 0.001);
+            assert_eq!(data[24], data[25]);
             mix.clear();
-            assert_eq!(mix.sample(rate), 0.);
+            mix.render(&mut data, 2, rate, 1.);
+            assert_eq!(data, [0.; 26]);
         }
     }
+    #[test]
+    fn exact_playback_duration_and_interpolation_across_irregular_callbacks() {
+        let source: Vec<f32> = (0..6 * FRAME)
+            .map(|i| (i as f32 * 0.08).sin() * 0.95)
+            .collect();
+        for rate in [8000, 16_000, 22050, 44_100, 48_000, 88_200, 96_000, 192_000] {
+            let mut mix = Mixer::default();
+            mix.push(1, &source);
+            mix.set_volume(1, 150);
+            let frames = source.len() * rate as usize / RATE as usize;
+            let mut buf = vec![0_f32; 2 * frames];
+            let mut offset = 0;
+            for n in [1, 7, 103, 513, 2049, 511, 1, 200, frames] {
+                let end = (offset + n * 2).min(buf.len());
+                mix.render(&mut buf[offset..end], 2, rate, 0.9);
+                offset = end;
+            }
+            for (i, pair) in buf.as_chunks::<2>().0.iter().enumerate() {
+                assert_eq!(pair[0], pair[1]);
+                let clock = (i + 1) * RATE as usize;
+                let index = clock / rate as usize;
+                let fraction = (clock % rate as usize) as f32 / rate as f32;
+                let value = |n| index.checked_sub(n).map_or(0., |j| source[j]);
+                let expected =
+                    ((value(2) * (1. - fraction) + value(1) * fraction) * 1.35).clamp(-1., 1.);
+                assert!((pair[0] - expected).abs() < 1e-6, "rate {rate}, frame {i}");
+            }
+            assert!(mix.peers[&1].buf.is_empty());
+            assert_eq!(mix.phase, 0);
+        }
+    }
+
+    #[test]
+    fn queue_wrap_volume_zero_and_output_changes_do_not_replay_old_sound() {
+        let mut mix = Mixer::default();
+        let input: Vec<f32> = (0..FRAME * 4).map(|i| i as f32 / 10000.).collect();
+        mix.push(1, &input[..2 * FRAME]);
+        mix.mix_into(&mut [0.; 1500]);
+        assert!(!mix.can_wait(1));
+        mix.push(1, &input[2 * FRAME..3 * FRAME]);
+        assert!(mix.can_wait(1));
+        mix.push(2, &[0.8; FRAME * 2]);
+        mix.set_volume(2, 0);
+        let mut out = [0.; 1000];
+        mix.mix_into(&mut out);
+        assert_eq!(&out[..], &input[1500..2500]);
+        assert_eq!(mix.peers[&2].buf.len(), 2 * FRAME - out.len());
+        mix.preview.extend([0.5; 3]);
+        mix.set_volume(1, 55);
+        mix.render(&mut out[..2], 1, 44_100, 1.);
+        mix.clear();
+        assert_eq!(mix.volume(1), 55);
+        assert_eq!(mix.volume(2), 0);
+        mix.render(&mut out, 1, 48_000, 1.);
+        assert!(out.iter().all(|&x| x == 0.));
+        mix.push(1, &[1.; FRAME * 2]);
+        mix.render(&mut out, 1, 48_000, 1.);
+        assert_eq!(out[0], 0.);
+        assert!((out[5] - 0.55).abs() < 1e-6);
+        mix.render(&mut out, 1, 96_000, 1.);
+        assert_eq!(out[0], 0.);
+        assert!((out[5] - 0.55).abs() < 1e-6);
+    }
+
     #[test]
     fn deafen_stops_mic_and_playback() {
         let c = Controls::default();
@@ -416,6 +544,11 @@ fn private_capture_mutes_the_call_and_never_implicitly_unmutes_it() {
 
 #[test]
 fn local_audio_pauses_seeks_replays_and_clears_without_a_call() {
+    fn tick(mix: &mut Mixer) -> f32 {
+        let mut sample = [0_f32; 1];
+        mix.mix_into(&mut sample);
+        sample[0]
+    }
     let mut mix = Mixer {
         local: Some(LocalFile {
             samples: vec![0.1, 0.2, 0.3, 0.4],
@@ -424,18 +557,18 @@ fn local_audio_pauses_seeks_replays_and_clears_without_a_call() {
         }),
         ..Default::default()
     };
-    assert_eq!(mix.tick(), 0.1);
+    assert_eq!(tick(&mut mix), 0.1);
     mix.local.as_mut().unwrap().play_pause();
-    assert_eq!(mix.tick(), 0.);
+    assert_eq!(tick(&mut mix), 0.);
     assert_eq!(mix.local.as_ref().unwrap().position, 1);
     mix.local.as_mut().unwrap().seek(0.5);
     mix.local.as_mut().unwrap().play_pause();
-    assert_eq!(mix.tick(), 0.3);
-    assert_eq!(mix.tick(), 0.4);
+    assert_eq!(tick(&mut mix), 0.3);
+    assert_eq!(tick(&mut mix), 0.4);
     assert!(!mix.local.as_ref().unwrap().playing);
     mix.local.as_mut().unwrap().play_pause();
-    assert_eq!(mix.tick(), 0.1);
+    assert_eq!(tick(&mut mix), 0.1);
     mix.clear();
     assert!(mix.local.is_none() && mix.peers.is_empty());
-    assert_eq!(mix.tick(), 0.);
+    assert_eq!(tick(&mut mix), 0.);
 }
