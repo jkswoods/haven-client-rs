@@ -1,6 +1,13 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod call_ui;
+mod chat;
+mod extensions;
+mod files;
+mod messages;
 mod protocol;
+mod sounds;
+mod terms;
+mod time_ui;
 use eframe::egui::{self as eg, Color32 as C, RichText as R};
 use protocol::{Command, Event};
 use serde_json::{json, Value};
@@ -29,6 +36,12 @@ fn title(c: &Value) -> String {
 }
 #[derive(Default)]
 struct App {
+    agreement: terms::Agreement,
+    files: files::Files,
+    nav: chat::State,
+    board: sounds::Board,
+    addons: extensions::Manager,
+    applied: Option<theme::Palette>,
     token: String,
     call: Option<voice::Voice>,
     devices: call_ui::CallSettings,
@@ -93,17 +106,6 @@ impl App {
             let _ = tx.send((event, body));
         }
     }
-    fn select(&mut self, c: Value) {
-        self.active = c;
-        self.messages.clear();
-        self.people.clear();
-        self.draft.clear();
-        self.filter.clear();
-        let code = &self.active["code"];
-        self.emit("enter-channel", json!({"code":code}));
-        self.emit("get-messages", json!({"code":code,"limit":80}));
-        self.emit("request-online-users", json!({"code":code}));
-    }
     fn receive(&mut self, e: Event) {
         match e {
             Event::Failure(reason) => {
@@ -124,60 +126,7 @@ impl App {
                     self.status = "Loading channels…".into()
                 }
             }
-            Event::Packet(v) => {
-                let data = &v[1];
-                self.process_voice(v[0].as_str().unwrap_or_default(), data);
-                match v[0].as_str().unwrap_or_default() {
-                    "channels-list" => {
-                        self.connected = true;
-                        self.status.clear();
-                        self.channels = data.as_array().cloned().unwrap_or_default();
-                        if let Some(ch) = self
-                            .channels
-                            .iter()
-                            .find(|c| c["code"] == self.active["code"])
-                            .or_else(|| self.channels.iter().find(|c| !flag(c, "is_dm")))
-                            .or(self.channels.first())
-                            .cloned()
-                        {
-                            if self.active["code"] != ch["code"] {
-                                self.select(ch)
-                            } else {
-                                self.active = ch
-                            }
-                        }
-                    }
-                    "error-msg" => {
-                        self.status = data.as_str().unwrap_or("Server request failed.").into()
-                    }
-                    "message-history" if data["channelCode"] == self.active["code"] => {
-                        self.messages = data["messages"].as_array().cloned().unwrap_or_default()
-                    }
-                    "new-message" if data["channelCode"] == self.active["code"] => {
-                        if !self
-                            .messages
-                            .iter()
-                            .any(|m| m["id"] == data["message"]["id"])
-                        {
-                            self.messages.push(data["message"].clone());
-                        }
-                    }
-                    "message-deleted" => self.messages.retain(|m| m["id"] != data["messageId"]),
-                    "message-edited" => {
-                        if let Some(m) = self
-                            .messages
-                            .iter_mut()
-                            .find(|m| m["id"] == data["messageId"])
-                        {
-                            m["content"] = data["content"].clone();
-                        }
-                    }
-                    "online-users" if data["channelCode"] == self.active["code"] => {
-                        self.people = data["users"].as_array().cloned().unwrap_or_default()
-                    }
-                    _ => {}
-                }
-            }
+            Event::Packet(v) => self.packet(v[0].as_str().unwrap_or_default(), &v[1]),
         }
     }
     fn disconnect(&mut self) {
@@ -192,8 +141,8 @@ impl App {
         eg::CentralPanel::default()
             .frame(eg::Frame::new().fill(NAV))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let size = ui.available_size();
+                let size = ui.available_size();
+                ui.with_layout(eg::Layout::left_to_right(eg::Align::Min), |ui| {
                     let w = (size.x - 460.).max(0.);
                     if w > 50. {
                         let (rect, _) =
@@ -204,13 +153,19 @@ impl App {
                         ui.painter().image(
                             tex.id(),
                             rect,
-                            eg::Rect::from_center_size(eg::pos2(0.5, 0.5), uv),
+                            eg::Rect::from_center_size(
+                                eg::pos2(
+                                    (0.84 - uv.x * 0.16).min(1. - uv.x / 2.).max(uv.x / 2.),
+                                    0.5,
+                                ),
+                                uv,
+                            ),
                             C::WHITE,
                         );
                     }
                     ui.vertical(|ui| {
                         ui.set_width(420.);
-                        ui.add_space(((size.y - 475.) / 2.).max(16.));
+                        ui.add_space(((size.y - 500.) / 2.).max(16.));
                         ui.horizontal(|ui| {
                             ui.add_space(38.);
                             ui.vertical(|ui| {
@@ -222,10 +177,21 @@ impl App {
                                         .size(14.),
                                 );
                                 ui.add_space(27.);
-                                ui.label(R::new("Welcome back").strong().color(C::WHITE).size(32.));
+                                ui.label(
+                                    theme::bold(
+                                        if self.challenge.is_empty() {
+                                            "Welcome back"
+                                        } else {
+                                            "Verify your login"
+                                        },
+                                        32.,
+                                    )
+                                    .color(C::WHITE),
+                                );
                                 ui.label("Sign in to your Haven server.");
                                 ui.add_space(22.);
                                 let busy = self.rx.is_some();
+                                let previous_host = self.host.clone();
                                 let challenge = !self.challenge.is_empty();
                                 ui.add_enabled_ui(!busy, |ui| {
                                     if !challenge {
@@ -260,29 +226,37 @@ impl App {
                                     if !challenge {
                                         ui.checkbox(
                                             &mut self.accepted,
-                                            "I’m 18 or older and accept Haven’s terms.",
+                                            "I’m 18 or older and accept the terms.",
                                         );
+                                        self.terms_button(ui);
                                     }
                                     ui.add_space(14.);
+                                    if self.host != previous_host {
+                                        self.accepted = false;
+                                    }
                                     let ready = self.accepted
                                         && !self.password.is_empty()
-                                        && !self.user.trim().is_empty();
+                                        && !self.user.trim().is_empty()
+                                        && !self.host.trim().is_empty();
                                     let click = ui
-                                        .add_enabled(
-                                            ready,
-                                            eg::Button::new(
-                                                R::new(if challenge {
-                                                    "Verify"
-                                                } else {
-                                                    "Sign in"
-                                                })
-                                                .color(NAV)
-                                                .strong(),
+                                        .vertical_centered(|ui| {
+                                            ui.add_enabled(
+                                                ready,
+                                                eg::Button::new(
+                                                    R::new(if challenge {
+                                                        "Verify"
+                                                    } else {
+                                                        "Sign in"
+                                                    })
+                                                    .color(NAV)
+                                                    .strong(),
+                                                )
+                                                .min_size(eg::vec2(350., 42.))
+                                                .fill(MINT),
                                             )
-                                            .min_size(eg::vec2(350., 42.))
-                                            .fill(MINT),
-                                        )
-                                        .clicked();
+                                            .clicked()
+                                        })
+                                        .inner;
                                     if ready
                                         && (click
                                             || (field.lost_focus()
@@ -302,209 +276,48 @@ impl App {
                 });
             });
     }
-    fn chat(&mut self, ctx: &eg::Context) {
-        eg::SidePanel::left("channels")
-            .default_width(240.)
-            .frame(eg::Frame::new().fill(NAV).inner_margin(16))
-            .show(ctx, |ui| {
-                ui.label(R::new("Haven").size(25.).strong().color(MINT));
-                ui.label(self.host.trim_start_matches("https://"));
-                ui.add_space(18.);
-                ui.add(
-                    eg::TextEdit::singleline(&mut self.search)
-                        .hint_text("Find a channel")
-                        .margin(8),
-                );
-                ui.add_space(15.);
-                ui.horizontal(|ui| {
-                    ui.label(R::new("CHANNELS").small().strong());
-                    if ui.small_button("Refresh").clicked() {
-                        self.emit("get-channels", json!({}));
-                    }
-                });
-                let mut pick = None;
-                eg::ScrollArea::vertical()
-                    .max_height((ui.available_height() - 70.).max(50.))
-                    .show(ui, |ui| {
-                        for c in &self.channels {
-                            let name = title(c);
-                            if name.to_lowercase().contains(&self.search.to_lowercase())
-                                && ui
-                                    .selectable_label(
-                                        c["code"] == self.active["code"],
-                                        R::new(name).size(16.),
-                                    )
-                                    .clicked()
-                            {
-                                pick = Some(c.clone())
-                            }
-                        }
-                    });
-                if let Some(c) = pick {
-                    self.select(c)
-                }
-                ui.with_layout(eg::Layout::bottom_up(eg::Align::LEFT), |ui| {
-                    if ui.button("Sign out").clicked() {
-                        self.disconnect()
-                    }
-                    ui.strong(&self.user);
-                    ui.separator();
-                });
-            });
-        if !self.connected {
-            return;
-        }
-        eg::TopBottomPanel::top("head")
-            .frame(eg::Frame::new().fill(MAIN).inner_margin(16))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        R::new(title(&self.active))
-                            .size(21.)
-                            .strong()
-                            .color(C::WHITE),
-                    );
-                    ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                        ui.add(
-                            eg::TextEdit::singleline(&mut self.filter)
-                                .hint_text("Search messages")
-                                .margin(6),
-                        );
-                        ui.label(format!("{} online", self.people.len()))
-                            .on_hover_text(
-                                self.people
-                                    .iter()
-                                    .map(|p| s(p, "username"))
-                                    .collect::<Vec<_>>()
-                                    .join("\n"),
-                            );
-                    });
-                });
-                if !s(&self.active, "topic").is_empty() {
-                    ui.label(s(&self.active, "topic"));
-                }
-            });
-        eg::TopBottomPanel::bottom("composer")
-            .frame(eg::Frame::new().fill(MAIN).inner_margin(18))
-            .show(ctx, |ui| {
-                if !self.status.is_empty() {
-                    ui.colored_label(MINT, &self.status);
-                }
-                if flag(&self.active, "is_dm")
-                    || flag(&self.active, "encrypted")
-                    || flag(&self.active, "e2e_enabled")
-                    || flag(&self.active, "read_only")
-                    || self.active.is_null()
-                {
-                    ui.label("Read only in this preview");
-                    return;
-                }
-                ui.horizontal(|ui| {
-                    let edit = ui.add(
-                        eg::TextEdit::singleline(&mut self.draft)
-                            .desired_width((ui.available_width() - 110.).max(50.))
-                            .hint_text(format!("Message {}", title(&self.active)))
-                            .margin(12),
-                    );
-                    if ui
-                        .add(
-                            eg::Button::new(R::new("Send").color(NAV).strong())
-                                .fill(MINT)
-                                .min_size(eg::vec2(75., 40.)),
-                        )
-                        .clicked()
-                        || (edit.lost_focus() && ui.input(|i| i.key_pressed(eg::Key::Enter)))
-                    {
-                        if !self.draft.trim().is_empty() {
-                            self.emit(
-                                "send-message",
-                                json!({"code":self.active["code"],"content":self.draft.trim()}),
-                            );
-                            self.draft.clear();
-                            self.status.clear();
-                        }
-                        edit.request_focus();
-                    }
-                });
-            });
-        eg::CentralPanel::default()
-            .frame(eg::Frame::new().fill(MAIN).inner_margin(20))
-            .show(ctx, |ui| {
-                eg::ScrollArea::vertical()
-                    .id_salt(s(&self.active, "code"))
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        if self.messages.is_empty() {
-                            ui.label("No messages to show.");
-                        }
-                        for m in &self.messages {
-                            let body = s(m, "content");
-                            if !body.to_lowercase().contains(&self.filter.to_lowercase()) {
-                                continue;
-                            }
-                            ui.horizontal(|ui| {
-                                let name = s(m, "username");
-                                let (rect, _) =
-                                    ui.allocate_exact_size(eg::vec2(38., 38.), eg::Sense::hover());
-                                ui.painter().circle_filled(
-                                    rect.center(),
-                                    18.,
-                                    C::from_rgb(36, 71, 77),
-                                );
-                                ui.painter().text(
-                                    rect.center(),
-                                    eg::Align2::CENTER_CENTER,
-                                    name.chars()
-                                        .next()
-                                        .unwrap_or('?')
-                                        .to_uppercase()
-                                        .to_string(),
-                                    eg::FontId::proportional(18.),
-                                    MINT,
-                                );
-                                ui.vertical(|ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.label(R::new(name).strong().color(MINT));
-                                        ui.small(s(m, "created_at"));
-                                    });
-                                    ui.add(
-                                        eg::Label::new(
-                                            R::new(if body.is_empty() {
-                                                "[Attachment]"
-                                            } else {
-                                                body
-                                            })
-                                            .color(C::from_rgb(222, 230, 241))
-                                            .size(16.),
-                                        )
-                                        .wrap()
-                                        .selectable(true),
-                                    );
-                                });
-                            });
-                            ui.add_space(15.);
-                        }
-                    });
-            });
-    }
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &eg::Context, _: &mut eframe::Frame) {
-        while let Some(e) = self.rx.as_ref().and_then(|r| r.try_recv().ok()) {
+        for _ in 0..150 {
+            let Some(e) = self.rx.as_ref().and_then(|r| r.try_recv().ok()) else {
+                break;
+            };
             self.receive(e)
         }
         if self.rx.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(90))
         }
         if self.connected {
-            self.call_bar(ctx, theme::Palette::default());
-            self.chat(ctx)
+            self.sync_extensions();
+            let p = self.addons.palette;
+            if self.applied != Some(p) {
+                p.apply(ctx);
+                self.applied = Some(p)
+            }
+            self.poll_files(ctx);
+            self.call_bar(ctx, p);
+            self.chat(ctx);
+            if !self.connected {
+                return;
+            }
+            self.addons.show(ctx);
+            self.show_board(ctx, p);
         } else {
-            self.signin(ctx)
+            if self.applied.is_none() {
+                theme::Palette::default().apply(ctx);
+                self.applied = Some(theme::Palette::default())
+            }
+            self.signin(ctx);
+            self.terms_dialog(ctx);
         }
     }
 }
 fn main() -> eframe::Result {
+    if std::env::args().nth(1).as_deref() == Some("--plugin-worker") {
+        extensions::runtime::worker();
+        return Ok(());
+    }
     eframe::run_native(
         "Haven Native",
         eframe::NativeOptions {

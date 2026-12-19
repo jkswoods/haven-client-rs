@@ -1,0 +1,409 @@
+pub mod catalog;
+pub mod runtime;
+mod ui;
+use crate::{configuration, flag, s, theme::Palette, App};
+use catalog::{Item, Kind, Layout, Origin};
+use runtime::Process;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+fn digest(b: &str) -> String {
+    Sha256::digest(b.as_bytes())
+        .iter()
+        .map(|n| format!("{n:02x}"))
+        .collect()
+}
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Preferences {
+    theme: String,
+    layout: String,
+    hidden_wheel: bool,
+    safe: bool,
+    enabled: BTreeMap<String, String>,
+    data: BTreeMap<String, Value>,
+}
+enum Loaded {
+    List(Result<Vec<Item>, String>),
+    Source(String, Result<String, String>, bool),
+}
+#[derive(Default)]
+pub struct Manager {
+    pub palette: Palette,
+    pub layout: Layout,
+    pub open: bool,
+    pub plugins: bool,
+    pub search: String,
+    prefs: Preferences,
+    host: String,
+    path: PathBuf,
+    items: Vec<Item>,
+    tx: Option<mpsc::Sender<Loaded>>,
+    rx: Option<mpsc::Receiver<Loaded>>,
+    loading: BTreeSet<String>,
+    scripts: BTreeMap<String, Process>,
+    pub notice: String,
+    pub draft: String,
+    ask: Option<String>,
+    snapshot: Value,
+    last_tick: Option<Instant>,
+    pub dirty: bool,
+    review: bool,
+}
+impl Manager {
+    pub fn start(&mut self, host: &str, user: &str) {
+        self.host = host.into();
+        self.path = configuration()
+            .join("profiles")
+            .join(format!("{}.json", digest(&format!("{host}\0{user}"))));
+        self.prefs = fs::read(&self.path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        if std::env::args().any(|a| a == "--safe-mode") {
+            self.prefs.safe = true;
+        }
+        self.refresh();
+    }
+    fn refresh(&mut self) {
+        self.scripts.clear();
+        self.ask = None;
+        self.layout = Layout::Standard;
+        self.palette = Palette::default();
+        self.loading.clear();
+        self.notice.clear();
+        self.dirty = true;
+        self.items = catalog::local_items();
+        let local = self.items.iter().map(|i| i.key.clone()).collect::<Vec<_>>();
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        self.tx = Some(tx.clone());
+        for key in local {
+            self.restore(&key);
+        }
+        for themes in [true, false] {
+            let host = self.host.clone();
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(Loaded::List(catalog::server_items(&host, themes)));
+            });
+        }
+    }
+    fn restore(&mut self, key: &str) {
+        if self.prefs.safe {
+            return;
+        }
+        if self.prefs.theme == key
+            || self.prefs.layout == key
+            || self.prefs.enabled.contains_key(key)
+        {
+            self.choose(key, true);
+        }
+    }
+    fn save(&mut self) {
+        if let Some(dir) = self.path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let Ok(data) = serde_json::to_vec(&self.prefs) else {
+            return;
+        };
+        if data.len() > 1_048_576 || fs::write(&self.path, data).is_err() {
+            self.notice = "Could not save these preferences locally.".into();
+        }
+    }
+    pub fn wheel(&self) -> bool {
+        !self.prefs.hidden_wheel && !self.prefs.safe
+    }
+    fn choose(&mut self, key: &str, restoring: bool) {
+        let Some(item) = self.items.iter().find(|i| i.key == key) else {
+            return;
+        };
+        if item.blocked || self.prefs.safe {
+            return;
+        }
+        if item.kind == Kind::Wheel {
+            self.prefs.hidden_wheel = !self.prefs.hidden_wheel;
+            self.save();
+            return;
+        }
+        if let Kind::Layout(kind) = item.kind {
+            self.layout = kind;
+            self.prefs.layout = key.into();
+            self.save();
+            return;
+        }
+        if let Some(code) = item.source.as_ref() {
+            if item.kind == Kind::Theme {
+                match if code.is_empty() && item.origin == Origin::BuiltIn {
+                    Ok(Palette::default())
+                } else {
+                    Palette::from_css(code)
+                } {
+                    Ok(p) => {
+                        self.palette = p;
+                        self.prefs.theme = key.into();
+                        self.save();
+                    }
+                    Err(e) => self.notice = e,
+                }
+            } else if restoring {
+                if self.prefs.enabled.get(key) == Some(&digest(code)) {
+                    self.activate(key)
+                } else {
+                    self.prefs.enabled.remove(key);
+                    self.notice =
+                        format!("{} changed. Review it before enabling it again.", item.name);
+                    self.save();
+                }
+            } else {
+                self.ask = Some(key.into());
+                self.review = false;
+            }
+        } else if let Some(tx) = self.tx.clone() {
+            if !self.loading.insert(key.into()) {
+                return;
+            }
+            let file = item.file.clone();
+            let host = self.host.clone();
+            let key = key.to_owned();
+            std::thread::spawn(move || {
+                let _ = tx.send(Loaded::Source(
+                    key,
+                    catalog::download(&host, &file),
+                    restoring,
+                ));
+            });
+        }
+    }
+    fn activate(&mut self, key: &str) {
+        if self.prefs.safe {
+            return;
+        }
+        if self.scripts.len() >= 8 {
+            self.notice = "Disable another plugin first. Up to eight scripts can be active.".into();
+            return;
+        }
+        let Some(item) = self.items.iter().find(|it| it.key == key) else {
+            return;
+        };
+        let Some(source) = item.source.as_ref() else {
+            return;
+        };
+        let hash = digest(source);
+        let first = json!({"name":item.file.trim_end_matches(".plugin.js"),"source":source,
+        "snapshot":self.snapshot,"data":self.prefs.data.get(key)});
+        match Process::start(first) {
+            Ok(proc) => {
+                self.scripts.insert(key.into(), proc);
+                self.prefs.enabled.insert(key.into(), hash);
+                self.dirty = true;
+                self.notice.clear();
+                self.save();
+            }
+            Err(err) => self.notice = err,
+        }
+    }
+    pub fn badge(&self, id: &Value) -> String {
+        if self.scripts.is_empty() {
+            return String::new();
+        }
+        let key = id.to_string();
+        self.scripts
+            .values()
+            .filter_map(|p| p.badges.get(&key).and_then(Value::as_str))
+            .take(4)
+            .collect::<Vec<_>>()
+            .join("  ·  ")
+    }
+    pub fn update(&mut self) {
+        while let Some(load) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            match load {
+                Loaded::List(Ok(items)) => {
+                    for item in items {
+                        let key = item.key.clone();
+                        if !self.items.iter().any(|v| v.key == key) {
+                            self.items.push(item);
+                            self.restore(&key)
+                        }
+                    }
+                }
+                Loaded::List(Err(msg)) => {
+                    self.notice = format!("Server catalogue unavailable. {msg}")
+                }
+                Loaded::Source(key, source, restore) => {
+                    self.loading.remove(&key);
+                    match source {
+                        Ok(code) => {
+                            if restore
+                                && !self.prefs.enabled.contains_key(&key)
+                                && self.prefs.theme != key
+                            {
+                                continue;
+                            }
+                            if let Some(it) = self.items.iter_mut().find(|it| it.key == key) {
+                                it.source = Some(code)
+                            }
+                            self.choose(&key, restore)
+                        }
+                        Err(e) => self.notice = e,
+                    }
+                }
+            }
+        }
+        let tick = self
+            .last_tick
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(500));
+        if tick {
+            self.last_tick = Some(Instant::now())
+        }
+        let mut broken = vec![];
+        let mut changed = false;
+        for (key, proc) in &mut self.scripts {
+            if tick {
+                proc.send(json!({}))
+            }
+            loop {
+                match proc.rx.try_recv() {
+                    Ok(result) => {
+                        proc.badges = result["badges"].clone();
+                        proc.actions = result["actions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .take(12)
+                            .map(|a| a.chars().take(48).collect())
+                            .collect();
+                        if !s(&result, "notice").is_empty() {
+                            self.notice = format!(
+                                "{} · {}",
+                                key.split(':').next_back().unwrap_or("Plugin"),
+                                s(&result, "notice").chars().take(240).collect::<String>()
+                            );
+                        }
+                        if !s(&result, "draft").is_empty() {
+                            self.draft = s(&result, "draft").chars().take(2000).collect();
+                        }
+                        if result["data"].is_object() && result["data"].to_string().len() <= 65536 {
+                            self.prefs.data.insert(key.clone(), result["data"].clone());
+                            changed = true;
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        broken.push(key.clone());
+                        break;
+                    }
+                }
+            }
+        }
+        for key in broken {
+            self.scripts.remove(&key);
+            self.prefs.enabled.remove(&key);
+            changed = true;
+            self.notice=format!("{} stopped. It uses an unsupported API, exceeded a runtime limit, or failed to load.",key.split(':').next_back().unwrap_or("Plugin"));
+        }
+        if changed {
+            self.save()
+        }
+    }
+    pub fn enabled(&self) -> bool {
+        !self.scripts.is_empty()
+    }
+}
+fn channel(c: &Value) -> Value {
+    json!({"id":c["id"],"name":c["name"],"topic":c["topic"]})
+}
+fn visible(c: &Value) -> bool {
+    c["code"].is_string()
+        && !flag(c, "is_dm")
+        && !flag(c, "is_private")
+        && !flag(c, "is_group")
+        && !flag(c, "encrypted")
+        && !flag(c, "e2e_enabled")
+        && !flag(c, "is_nsfw")
+}
+fn message(m: &Value) -> Value {
+    json!({"id":m["id"],"username":m["username"],"content":s(m,"content").chars().take(4000).collect::<String>(),"created_at":crate::time_ui::iso(s(m,"created_at"))})
+}
+impl App {
+    pub fn extension_event(&mut self, event: &str, data: &Value) {
+        if !self.addons.enabled() {
+            return;
+        }
+        if !matches!(
+            event,
+            "channels-list"
+                | "message-history"
+                | "new-message"
+                | "message-edited"
+                | "message-deleted"
+                | "reactions-updated"
+        ) {
+            return;
+        }
+        self.addons.dirty = true;
+        if !visible(&self.active) || data["channelCode"] != self.active["code"] {
+            return;
+        }
+        let body = match event {
+            "new-message" => json!({"message":message(&data["message"])}),
+            "message-edited" => json!({"messageId":data["messageId"],"content":data["content"]}),
+            "message-deleted" => json!({"messageId":data["messageId"]}),
+            _ => return,
+        };
+        for proc in self.addons.scripts.values() {
+            proc.send(json!({"event":event,"payload":body}));
+        }
+    }
+    pub fn sync_extensions(&mut self) {
+        if self.addons.dirty {
+            self.addons.dirty = false;
+            let public = visible(&self.active);
+            let rows = if public {
+                self.messages
+                    .iter()
+                    .skip(self.messages.len().saturating_sub(100))
+                    .map(message)
+                    .collect::<Vec<_>>()
+            } else {
+                vec![]
+            };
+            let channels = self
+                .channels
+                .iter()
+                .filter(|c| visible(c))
+                .take(150)
+                .map(channel)
+                .collect::<Vec<_>>();
+            let snapshot = json!({"messages":rows,"channel":if public{channel(&self.active)}else{Value::Null},"channels":channels,"user":{"id":self.identity["id"],"username":self.identity["username"]}});
+            for proc in self.addons.scripts.values_mut() {
+                proc.badges = Value::Null;
+                proc.send(json!({"snapshot":snapshot,"event":"message-history","payload":{"messages":snapshot["messages"]}}));
+            }
+            self.addons.snapshot = snapshot;
+        }
+        self.addons.update();
+    }
+}
+
+#[test]
+fn snapshots_hide_private_fields() {
+    let mut ch = json!({"code":"secret","name":"Group","id":3,"is_dm":1});
+    assert!(!visible(&ch));
+    ch["is_dm"] = json!(0);
+    ch["is_private"] = json!(true);
+    assert!(!visible(&ch));
+    ch["is_private"] = json!(false);
+    assert!(visible(&ch));
+    assert!(channel(&ch)["code"].is_null());
+    assert!(message(&json!({"content":"hi","token":"secret"}))["token"].is_null());
+}

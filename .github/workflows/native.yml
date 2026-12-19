@@ -1,7 +1,6 @@
 name: Native desktop builds
 on:
   push:
-    branches: [native]
     tags: ['v*']
   workflow_dispatch:
 

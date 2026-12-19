@@ -51,6 +51,7 @@ struct Playout {
 }
 #[derive(Default)]
 pub struct Mixer {
+    pub preview: VecDeque<f32>,
     peers: HashMap<i64, Playout>,
     phase: f64,
     prev: f32,
@@ -59,6 +60,7 @@ pub struct Mixer {
 impl Mixer {
     pub fn clear(&mut self) {
         self.peers.clear();
+        self.preview.clear();
         self.prev = 0.;
         self.next = 0.;
         self.phase = 0.;
@@ -78,7 +80,7 @@ impl Mixer {
         }
     }
     fn tick(&mut self) -> f32 {
-        let mut total = 0.;
+        let mut total = self.preview.pop_front().unwrap_or(0.);
         for p in self.peers.values_mut() {
             if !p.ready {
                 continue;

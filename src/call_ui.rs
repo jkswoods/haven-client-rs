@@ -182,6 +182,14 @@ impl App {
                             },
                         );
                     }
+                    if self.addons.wheel()
+                        && ui
+                            .button("Soundboard")
+                            .on_hover_text("Alt + Shift + S")
+                            .clicked()
+                    {
+                        self.board.open = true;
+                    }
                     if ui.button("Voice settings").clicked() {
                         self.devices.open = true;
                         self.devices.inputs = audio::names(true);

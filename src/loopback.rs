@@ -33,11 +33,7 @@ fn native_text_round_trip() {
         .parse::<u16>()
         .unwrap();
     let host = format!("http://127.0.0.1:{port}");
-    let body: Value = serde_json::from_slice(
-        &std::fs::read(std::env::var_os("HAVEN_TEST_LOGIN").unwrap()).unwrap(),
-    )
-    .unwrap();
-    let auth = login(&host, false, body).unwrap();
+    let auth = account(&host, "HAVEN_TEST_LOGIN");
     let token = auth["token"].as_str().unwrap().to_owned();
     let (tx, rx) = mpsc::channel();
     let (cmd, commands) = mpsc::channel();
@@ -87,10 +83,7 @@ impl Endpoint {
             .parse::<u16>()
             .unwrap();
         let host = format!("http://127.0.0.1:{port}");
-        let body =
-            serde_json::from_slice(&std::fs::read(std::env::var_os(login_file).unwrap()).unwrap())
-                .unwrap();
-        let auth = login(&host, false, body).unwrap();
+        let auth = account(&host, login_file);
         let token = auth["token"].as_str().unwrap().to_owned();
         assert_eq!(
             get_json(&host, "/api/ice-servers", Some(&token)).unwrap()["iceServers"],
@@ -211,4 +204,106 @@ fn native_voice_round_trip() {
             "peer leak after leaving"
         );
     }
+}
+
+#[test]
+#[ignore = "requires the standard themes and timestamp plugin from a local Haven fixture"]
+fn native_haven_extensions() {
+    use super::extensions::{catalog, runtime::Engine};
+    let port = std::env::var("HAVEN_TEST_PORT")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    let host = format!("http://127.0.0.1:{port}");
+    let all = catalog::server_items(&host, true).unwrap();
+    assert!(!all.is_empty());
+    let mut applied = 0;
+    for t in all.iter().filter(|t| !t.blocked) {
+        let css = catalog::download(&host, &t.file).unwrap();
+        if css.contains("--bg-primary") {
+            super::theme::Palette::from_css(&css).unwrap();
+            applied += 1;
+        }
+    }
+    assert!(applied > 0);
+    let scripts = catalog::server_items(&host, false).unwrap();
+    let plugin = scripts
+        .iter()
+        .find(|p| p.file == "MessageTimestamps.plugin.js")
+        .unwrap();
+    let body = catalog::download(&host, &plugin.file).unwrap();
+    let vm = Engine::new().unwrap();
+    let result=vm.evaluate(&json!({"name":"MessageTimestamps","source":body,"snapshot":{"messages":[{"id":1,"content":"Sample","created_at":"2024-01-01T01:20:16Z"}]}}).to_string()).unwrap();
+    let label = result["badges"]["1"].as_str().unwrap();
+    assert!(label.ends_with(" ago"));
+    println!("Applied {applied} server palettes. Unmodified plugin wrote a relative time label.");
+    assert_eq!(
+        vm.evaluate(r#"{"stop":true}"#).unwrap()["badges"],
+        json!({})
+    );
+}
+
+#[test]
+#[ignore = "requires a local Haven sound library"]
+fn soundboard_offline_playback() {
+    use super::sounds;
+    let port = std::env::var("HAVEN_TEST_PORT")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    let host = format!("http://127.0.0.1:{port}");
+    let auth = account(&host, "HAVEN_TEST_LOGIN");
+    let token = auth["token"].as_str().unwrap();
+    let list = sounds::library(&host, token).unwrap();
+    assert!(!list.is_empty());
+    for clip in &list {
+        let pcm = sounds::audio_file(&host, token, &clip.path).unwrap();
+        assert!(pcm.iter().any(|x| x.abs() > 0.001));
+    }
+    println!(
+        "Decoded {} soundboard clips without opening audio devices",
+        list.len()
+    );
+}
+
+#[test]
+#[ignore = "requires a disposable Haven server with uploads enabled"]
+fn native_attachment_round_trip() {
+    use super::files;
+    let host = format!(
+        "http://127.0.0.1:{}",
+        std::env::var("HAVEN_TEST_PORT")
+            .unwrap()
+            .parse::<u16>()
+            .unwrap()
+    );
+    let auth = account(&host, "HAVEN_TEST_LOGIN");
+    let token = auth["token"].as_str().unwrap();
+    let file = std::path::Path::new("assets/icon.png");
+    let msg = files::upload(&host, token, file).unwrap();
+    let meta = files::parse(&msg).unwrap();
+    let download = files::download(&host, token, &meta.path).unwrap();
+    let result = image::load_from_memory(&download).unwrap();
+    assert_eq!(result.width(), 512);
+    assert_eq!(result.height(), 512);
+}
+
+// One authenticated session per fixture account, shared across tests in this
+// process. Repeated test cases should not consume extra sign-in attempts.
+fn account(host: &str, name: &str) -> Value {
+    use std::sync::OnceLock;
+    static ONE: OnceLock<Value> = OnceLock::new();
+    static TWO: OnceLock<Value> = OnceLock::new();
+    let slot = if name == "HAVEN_TEST_LOGIN" {
+        &ONE
+    } else {
+        &TWO
+    };
+    slot.get_or_init(|| {
+        let body: Value =
+            serde_json::from_slice(&std::fs::read(std::env::var_os(name).unwrap()).unwrap())
+                .unwrap();
+        login(host, false, body).unwrap()
+    })
+    .clone()
 }

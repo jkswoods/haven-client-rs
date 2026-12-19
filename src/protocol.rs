@@ -116,7 +116,12 @@ pub fn session(
     }
     .map_err(|_| "Socket configuration failed.")?;
     let fail = |_| "Connection lost. Please reconnect.".to_string();
+    let mut active = std::time::Instant::now();
+    let mut liveness = Duration::from_secs(22);
     loop {
+        if active.elapsed() > liveness {
+            return Err("The server stopped responding. Please sign in again.".into());
+        }
         loop {
             match rx.try_recv() {
                 Ok((event, data)) => sock
@@ -143,6 +148,7 @@ pub fn session(
             }
             Err(e) => return Err(fail(e)),
         };
+        active = std::time::Instant::now();
         if s.starts_with('0') {
             sock.send(Message::Text(
                 format!("40{}", json!({"token":token})).into(),
@@ -151,6 +157,7 @@ pub fn session(
         } else if s == "2" {
             sock.send(Message::Text("3".into())).map_err(fail)?
         } else if s.starts_with("40") {
+            liveness = Duration::from_secs(90);
             sock.send(Message::Text("42[\"get-channels\"]".into()))
                 .map_err(fail)?
         } else if s.starts_with("44") || s.starts_with("41") {

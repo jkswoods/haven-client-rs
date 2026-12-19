@@ -73,8 +73,9 @@ pub struct Voice {
 }
 impl Drop for Voice {
     fn drop(&mut self) {
-        self.audio.stop.store(true, Relaxed);
-        self.wire.send("voice-leave", json!({}));
+        if !self.audio.stop.swap(true, Relaxed) {
+            self.wire.send("voice-leave", json!({}));
+        }
     }
 }
 impl Voice {
@@ -138,8 +139,9 @@ impl Voice {
                 result
             };
             if let Err(e) = work() {
-                audio.stop.store(true, Relaxed);
-                wire.send("voice-leave", json!({}));
+                if !audio.stop.swap(true, Relaxed) {
+                    wire.send("voice-leave", json!({}));
+                }
                 if let Ok(mut st) = state.lock() {
                     st.error = e;
                     st.joined = false;
@@ -171,12 +173,14 @@ impl Voice {
             .send("voice-mute-state", json!({"muted":self.audio.silent()}));
     }
     pub fn stop_sound(&self) {
-        self.clip.lock().unwrap().clear()
+        self.clip.lock().unwrap().clear();
+        self.audio.mixer.lock().unwrap().preview.clear()
     }
     pub fn play(&self, pcm: Vec<f32>) -> bool {
         if self.audio.silent() || !self.snapshot().joined {
             return false;
         }
+        self.audio.mixer.lock().unwrap().preview = pcm.clone().into();
         *self.clip.lock().unwrap() = pcm.into();
         true
     }
@@ -199,7 +203,9 @@ impl Voice {
             if let Err(mpsc::error::TrySendError::Full(_)) =
                 self.incoming.try_send((event.into(), data.clone()))
             {
-                self.audio.stop.store(true, Relaxed);
+                if !self.audio.stop.swap(true, Relaxed) {
+                    self.wire.send("voice-leave", json!({}));
+                }
                 self.state.lock().unwrap().error =
                     "Voice signalling overloaded. Please rejoin.".into();
             }
@@ -321,7 +327,6 @@ impl Worker {
         drop(mic);
         drop(speaker);
         room.close().await;
-        self.wire.send("voice-leave", json!({}));
         Ok(())
     }
 }
