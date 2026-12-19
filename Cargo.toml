@@ -54,13 +54,14 @@ objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["st
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent", "NSScreen", "NSWindow", "NSApplication", "NSWorkspace", "NSRunningApplication", "libc"] }
 core-foundation = "0.9"
 core-graphics = "0.23"
+coreaudio-rs = "0.13"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSGeometry"] }
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winresource = { version = "0.1", default-features = false }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Win32_Media_Speech", "Win32_System_Com"] }
+windows = { version = "0.62", features = ["Win32_Media_Speech", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant"] }
 raw-window-handle = "0.6.2"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse"] }
 

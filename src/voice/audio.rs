@@ -29,6 +29,8 @@ pub struct Controls {
     pub(super) words: super::words::Tap,
     pub(super) recovery: Recovery,
     pub(super) speech: Speech,
+    pub(super) attenuation: super::attenuation::Signal,
+    pub attenuation_unavailable: AtomicBool,
     pub mute: AtomicBool,
     private_inputs: AtomicUsize,
     pub deaf: AtomicBool,
@@ -66,6 +68,10 @@ impl Controls {
             .deafen
             .store(prefs.deafen_on_disconnect, Relaxed);
         self.speech.configure(prefs.duck_soundboard);
+        if self.attenuation.configure(prefs) {
+            self.attenuation_unavailable.store(false, Relaxed);
+            self.recovery.wake();
+        }
         let mut mixer = self.mixer.lock().unwrap();
         if mixer.auto_balance != prefs.auto_balance {
             mixer.auto_balance = prefs.auto_balance;
@@ -125,6 +131,10 @@ impl Controls {
                 && mixer.push_level(id, data, level)
             {
                 self.speech.heard(level, data.len());
+                #[cfg(any(target_os = "windows", target_os = "linux", test))]
+                if self.volume.load(Relaxed) > 0 && !data.is_empty() {
+                    self.attenuation.heard(level);
+                }
             }
         }
     }
@@ -442,6 +452,27 @@ where
     )
     .map_err(|_| "Microphone unavailable. Check device permissions.".into())
 }
+pub(super) fn render_output<T: SizedSample + FromSample<f32>>(
+    controls: &Controls,
+    pulse: Option<&Pulse>,
+    data: &mut [T],
+    channels: usize,
+    rate: u32,
+) {
+    data.fill(T::EQUILIBRIUM);
+    if pulse.is_some_and(|p| !p.beat())
+        || controls.output_fault.load(Relaxed)
+        || controls.deaf.load(Relaxed)
+        || controls.stop.load(Relaxed)
+    {
+        return;
+    }
+    let Ok(mut mixer) = controls.mixer.try_lock() else {
+        return;
+    };
+    let gain = controls.volume.load(Relaxed) as f32 * 0.01;
+    mixer.render(data, channels, rate, gain);
+}
 fn play<T: SizedSample + FromSample<f32>>(
     dev: &Device,
     cfg: &StreamConfig,
@@ -454,20 +485,7 @@ fn play<T: SizedSample + FromSample<f32>>(
     let watch = pulse.clone();
     dev.build_output_stream(
         cfg,
-        move |data: &mut [T], _| {
-            data.fill(T::EQUILIBRIUM);
-            if pulse.as_ref().is_some_and(|p| !p.beat()) || controls.output_fault.load(Relaxed) {
-                return;
-            }
-            if controls.deaf.load(Relaxed) || controls.stop.load(Relaxed) {
-                return;
-            }
-            let Ok(mut mixer) = controls.mixer.try_lock() else {
-                return;
-            };
-            let gain = controls.volume.load(Relaxed) as f32 * 0.01;
-            mixer.render(data, n, rate, gain);
-        },
+        move |data: &mut [T], _| render_output(&controls, pulse.as_deref(), data, n, rate),
         move |_| match &watch {
             Some(pulse) => pulse.fail(&errors, Side::Output),
             None => errors.output_fault.store(true, Relaxed),

@@ -2224,6 +2224,7 @@ dependencies = [
  "bytes",
  "core-foundation 0.9.4",
  "core-graphics",
+ "coreaudio-rs",
  "cpal",
  "csscolorparser",
  "directories",

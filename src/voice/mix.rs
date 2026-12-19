@@ -12,6 +12,8 @@ use std::sync::{
 pub struct Playback {
     pub auto_balance: bool,
     pub duck_soundboard: bool,
+    pub lower_apps: bool,
+    pub reduction_percent: u8,
     pub deafen_on_disconnect: bool,
 }
 impl Default for Playback {
@@ -19,6 +21,8 @@ impl Default for Playback {
         Self {
             auto_balance: false,
             duck_soundboard: true,
+            lower_apps: false,
+            reduction_percent: 50,
             deafen_on_disconnect: false,
         }
     }

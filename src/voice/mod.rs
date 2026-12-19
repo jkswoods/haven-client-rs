@@ -1,5 +1,6 @@
 //! A call owns its audio devices, encoder and WebRTC peers. All signalling
 //! travels on the authenticated Haven connection, outside the plugin runtime.
+mod attenuation;
 pub mod audio;
 mod devices;
 pub mod effects;
@@ -95,6 +96,8 @@ pub struct Voice {
     speech: BTreeMap<i64, Instant>,
     pub screen: screen::Screens,
     pub audio: Arc<Controls>,
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    attenuation: attenuation::Controller,
     levels_dirty: AtomicBool,
     wire: Wire,
     state: Status,
@@ -167,12 +170,16 @@ impl Voice {
             incoming,
             clip: clip.clone(),
             audio: audio.clone(),
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            attenuation: attenuation::Controller::default(),
             levels_dirty: AtomicBool::new(false),
             roster: vec![],
             speech: BTreeMap::new(),
             screen,
             start: Instant::now(),
         };
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        v.attenuation.update(&audio, &devices);
         std::thread::spawn(move || {
             let work = || -> Result<(), String> {
                 let ice = get_json(&host, "/api/ice-servers", Some(&token))
@@ -220,6 +227,8 @@ impl Voice {
             self.audio.words.reset();
         }
         self.audio.configure(devices.playback);
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        self.attenuation.update(&self.audio, devices);
         self.audio.volume.store(volume.min(200), Relaxed);
         self.audio.push_mode.store(devices.input.push, Relaxed);
         *self.audio.input.lock().unwrap() = devices.input;

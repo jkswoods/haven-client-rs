@@ -36,6 +36,8 @@ impl Saved {
             .unwrap_or_default();
         value.volume = value.volume.min(200);
         value.devices.input.clamp();
+        let mix = &mut value.devices.playback;
+        mix.reduction_percent = mix.reduction_percent.clamp(10, 90);
         value.global_key = value.global_key.filter(|v| (1..=11).contains(v));
         if eg::Key::from_name(&value.key).is_none() {
             value.key = "F8".into()
@@ -447,7 +449,7 @@ impl CallSettings {
                 .color(p.muted),
         );
     }
-    fn mix_tab(&mut self, ui: &mut eg::Ui, p: Palette) {
+    fn mix_tab(&mut self, ui: &mut eg::Ui, p: Palette, call: Option<&Voice>) {
         let prefs = &mut self.devices.playback;
         let help = |ui: &mut eg::Ui, text: &str| {
             ui.label(R::new(text).color(p.secondary).size(13.));
@@ -475,6 +477,40 @@ impl CallSettings {
                     "Individual volume settings still apply."
                 ),
             );
+        });
+        ui.add_space(3.);
+        w::dim(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            title(ui, p, i::VOLUME_2, "Games and other apps");
+            w::hand(ui.checkbox(&mut prefs.lower_apps, "Lower other apps when people speak"));
+            if prefs.lower_apps {
+                #[cfg(not(target_os = "macos"))]
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Reduce by");
+                    ui.add(eg::Slider::new(&mut prefs.reduction_percent, 10..=90).suffix("%"));
+                });
+                #[cfg(target_os = "macos")]
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Reduction");
+                    for (amount, name) in [(20, "Light"), (50, "Medium"), (80, "Strong")] {
+                        w::hand(ui.selectable_value(&mut prefs.reduction_percent, amount, name));
+                    }
+                });
+                if call.is_some_and(|c| c.audio.attenuation_unavailable.load(Relaxed)) {
+                    let reason = if cfg!(target_os = "linux") {
+                        "Unavailable. Check PulseAudio or PipeWire and install pulseaudio-utils for pactl."
+                    } else if cfg!(target_os = "macos") {
+                        "Voice ducking is unavailable on this output. Try the default output on macOS 14 or later."
+                    } else {
+                        "Some app volumes are unavailable. Check your audio devices and Windows volume mixer."
+                    };
+                    ui.label(R::new(reason).color(p.danger).size(13.));
+                } else if cfg!(target_os = "macos") {
+                    help(ui, "Uses macOS 14 or later to detect speech in call audio and restore the volume in pauses.");
+                } else {
+                    help(ui, "Only while you can hear someone else in the call. Adjusting an app’s volume overrides the reduction.");
+                }
+            }
         });
         ui.add_space(3.);
         w::dim(p).show(ui, |ui| {
@@ -1052,7 +1088,7 @@ impl App {
             0 => prefs.devices_tab(ui, p, call, self.nav.other_voice),
             1 => prefs.mode_tab(ui, p, call),
             2 => prefs.effects_tab(ui, p, call, self.nav.other_voice),
-            3 => prefs.mix_tab(ui, p),
+            3 => prefs.mix_tab(ui, p, call),
             _ => {
                 if let Some(c) = call {
                     participants(ui, p, c, &self.identity)

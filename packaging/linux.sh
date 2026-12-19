@@ -23,6 +23,7 @@ Version: $1
 Architecture: amd64
 Maintainer: Haven Native contributors <noreply@users.noreply.github.com>
 Depends: libasound2t64 | libasound2, libssl3t64 | libssl3, libdbus-1-3, libpipewire-0.3-0t64 | libpipewire-0.3-0, libgl1, libxkbcommon0, libx11-6, libwayland-client0, ca-certificates
+Recommends: pulseaudio-utils
 Description: Native Rust desktop client for Haven
 CONTROL
 ldd "$2"

@@ -133,10 +133,24 @@ trait Backend {
 struct Native {
     ctrl: Arc<Controls>,
     tx: Sender<Block>,
+    #[cfg(target_os = "macos")]
+    reduction: u8,
+}
+#[cfg(target_os = "macos")]
+enum OutputStream {
+    Standard {
+        _stream: cpal::Stream,
+    },
+    Ducking {
+        _unit: coreaudio::audio_unit::AudioUnit,
+    },
 }
 impl Backend for Native {
     type Device = cpal::Device;
+    #[cfg(not(target_os = "macos"))]
     type Stream = cpal::Stream;
+    #[cfg(target_os = "macos")]
+    type Stream = OutputStream;
     fn resolve(&mut self, side: Side, chosen: &str) -> Option<(String, Self::Device)> {
         let dev = audio::device(side == Side::Mic, chosen)?;
         let name = dev.name().ok().filter(|name| !name.is_empty())?;
@@ -147,11 +161,29 @@ impl Backend for Native {
         // disconnect listener. Open the concrete device, even for Default.
         #[cfg(target_os = "macos")]
         let dev = audio::device(side == Side::Mic, &dev.name().ok()?)?;
-        match side {
+        #[cfg(target_os = "macos")]
+        if side == Side::Output && self.reduction > 0 {
+            let unit = super::attenuation::macos::output(
+                self.ctrl.clone(),
+                pulse.clone(),
+                &dev.name().ok()?,
+                self.reduction,
+            );
+            self.ctrl
+                .attenuation_unavailable
+                .store(unit.is_none(), Relaxed);
+            if let Some(_unit) = unit {
+                return Some(OutputStream::Ducking { _unit });
+            }
+        }
+        let stream = match side {
             Side::Mic => audio::open_input(self.ctrl.clone(), self.tx.clone(), dev, Some(pulse)),
             Side::Output => audio::open_output(self.ctrl.clone(), dev, Some(pulse)),
         }
-        .ok()
+        .ok()?;
+        #[cfg(target_os = "macos")]
+        let stream = OutputStream::Standard { _stream: stream };
+        Some(stream)
     }
 }
 
@@ -308,6 +340,8 @@ pub(super) fn start(
             let mut backend = Native {
                 ctrl: ctrl.clone(),
                 tx,
+                #[cfg(target_os = "macos")]
+                reduction: 0,
             };
             while !ctrl.stop.load(Acquire) {
                 let now = Instant::now();
@@ -315,6 +349,14 @@ pub(super) fn start(
                 if let Some(next) = requested {
                     output.choose(&ctrl, next.output, now);
                     mic.choose(&ctrl, next.mic, now);
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let amount = ctrl.attenuation.amount.load(Relaxed);
+                    if backend.reduction != amount {
+                        backend.reduction = amount;
+                        output.retire();
+                    }
                 }
                 output.step(&ctrl, &mut backend, now);
                 mic.step(&ctrl, &mut backend, now);
