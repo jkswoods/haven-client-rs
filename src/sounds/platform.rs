@@ -343,7 +343,7 @@ impl Pointer {
         let p = objc2_app_kit::NSEvent::mouseLocation();
         Some(eg::pos2(p.x as f32, self.desktop_height.get() - p.y as f32))
     }
-    pub fn screen(&self) -> Option<Screen> {
+    pub fn screen(&self, full: bool) -> Option<Screen> {
         use objc2_app_kit::NSScreen;
         use objc2_foundation::MainThreadMarker;
         let screens = NSScreen::screens(MainThreadMarker::new()?);
@@ -363,7 +363,11 @@ impl Pointer {
             if area(screen.frame()).contains(pointer) {
                 return Some(Screen {
                     pointer,
-                    bounds: area(screen.visibleFrame()),
+                    bounds: area(if full {
+                        screen.frame()
+                    } else {
+                        screen.visibleFrame()
+                    }),
                     scale: 1.,
                 });
             }
@@ -379,7 +383,7 @@ impl Pointer {
         // SAFETY: GetCursorPos writes to this live POINT for the duration of the call.
         (unsafe { GetCursorPos(&mut point) } != 0).then(|| eg::pos2(point.x as f32, point.y as f32))
     }
-    pub fn screen(&self) -> Option<Screen> {
+    pub fn screen(&self, full: bool) -> Option<Screen> {
         use windows_sys::Win32::{
             Foundation::POINT,
             Graphics::Gdi::{
@@ -406,7 +410,7 @@ impl Pointer {
             if GetMonitorInfoW(monitor, &mut info) == 0 {
                 return None;
             }
-            let r = info.rcWork;
+            let r = if full { info.rcMonitor } else { info.rcWork };
             let mut x = 96;
             let mut y = 96;
             if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) < 0 {
@@ -441,7 +445,7 @@ impl Pointer {
         let r = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
         Some(eg::pos2(r.root_x as f32, r.root_y as f32))
     }
-    pub fn screen(&self) -> Option<Screen> {
+    pub fn screen(&self, _full: bool) -> Option<Screen> {
         use x11rb::protocol::{randr::ConnectionExt as _, xproto::ConnectionExt as _};
         let pointer = self.location()?;
         let mut bounds = None;
@@ -481,7 +485,7 @@ impl Pointer {
     pub fn location(&self) -> Option<eg::Pos2> {
         None
     }
-    pub fn screen(&self) -> Option<Screen> {
+    pub fn screen(&self, _full: bool) -> Option<Screen> {
         None
     }
 }

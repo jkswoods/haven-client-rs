@@ -1,4 +1,5 @@
 use super::*;
+use crate::widgets::EditMenu as _;
 use crate::{
     admin::library,
     chat::preview,
@@ -215,7 +216,7 @@ impl Gallery {
                 "Search for a GIF"
             };
             let w = (ui.available_width() - if self.sticker { 18. } else { 128. }).max(120.);
-            let input = ui.add(
+            let input = ui.edit(
                 eg::TextEdit::singleline(&mut self.query)
                     .char_limit(if self.mode_link { 2048 } else { 100 })
                     .margin(9)

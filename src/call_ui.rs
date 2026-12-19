@@ -102,7 +102,9 @@ impl CallSettings {
                 self.devices.input.effect = previous.effect;
             }
             2 => {
-                self.test = None;
+                if !self.test.as_ref().is_some_and(|t| t.monitoring) {
+                    self.test = None;
+                }
                 self.devices.input.effect = Default::default();
             }
             3 => self.devices.playback = v.devices.playback,
@@ -526,11 +528,14 @@ impl CallSettings {
             effects::adjust(ui, p, options);
         });
         if *options != before {
-            self.test = None;
+            if !self.test.as_ref().is_some_and(|t| t.monitoring) {
+                self.test = None;
+            }
             self.note.clear();
         }
         ui.add_space(3.);
         if another_call {
+            self.clear_test();
             ui.colored_label(
                 p.secondary,
                 "Return to your active server to test your microphone.",
@@ -538,15 +543,23 @@ impl CallSettings {
             return;
         }
         if call.is_some_and(|c| c.audio.deaf.load(Relaxed)) {
+            self.test = None;
             ui.colored_label(p.secondary, "Undeafen to hear your private test.");
             return;
         }
+        let monitoring = self.test.as_ref().is_some_and(|test| test.monitoring);
         if let Some(test) = &self.test {
             let duration = test.started.elapsed().as_secs_f32();
             let recording = test.recording();
             let preset = test.controls.input.lock().unwrap().effect.preset;
             ui.horizontal(|ui| {
-                let text = if recording {
+                let text = if monitoring {
+                    if duration < 2. {
+                        format!("Speak now  ·  Playback in {:.1} s", 2. - duration)
+                    } else {
+                        "Listening privately  ·  2 s delay".into()
+                    }
+                } else if recording {
                     format!("Recording privately   {:.1} s", (4. - duration).max(0.))
                 } else {
                     let name = if preset == Preset::Off {
@@ -563,7 +576,7 @@ impl CallSettings {
                     }
                 });
             });
-            if recording {
+            if recording || monitoring {
                 self.meter(ui, p, None);
             }
             ui.ctx().request_repaint_after(Duration::from_millis(50));
@@ -599,40 +612,37 @@ impl CallSettings {
                 self.audition(call, original);
             }
         } else {
-            let label = if sending {
-                "Mute and test my voice"
-            } else {
-                "Test my voice"
-            };
-            let can_test = call.is_none() || in_call;
-            if ui
-                .add_enabled_ui(can_test, |ui| {
-                    w::labeled(
-                        ui,
-                        p,
-                        i::HEADPHONES,
-                        label,
-                        false,
-                        ui.available_width(),
-                        34.,
-                    )
-                })
-                .inner
-                .clicked()
-            {
-                self.audition(call, false);
-            }
+            ui.add_enabled_ui(call.is_none() || in_call, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let width = ((ui.available_width() - ui.spacing().item_spacing.x) * 0.5).max(166.);
+                    if w::labeled(ui, p, i::HEADPHONES, "Hear myself · 2 s", true, width, 34.)
+                        .on_hover_text("Hear your mic two seconds later as you change effects. Use headphones.")
+                        .clicked()
+                    {
+                        self.note.clear();
+                        self.test = Some(test_audio::Test::monitor(self.devices.clone(), self.volume, call));
+                    }
+                    if w::labeled(ui, p, i::MIC, "Record 4 s", false, width, 34.)
+                        .on_hover_text("Compare different effects on the same private recording.")
+                        .clicked()
+                    {
+                        self.audition(call, false);
+                    }
+                });
+            });
         }
-        let text = if self.take.is_some() {
+        let text = if monitoring {
+            "Change effects as you talk. Use headphones to avoid feedback."
+        } else if self.take.is_some() {
             if in_call {
                 "Compare effects privately. Your mic stays muted."
             } else {
                 "Compare effects on this take. Leaving this tab clears it."
             }
         } else if in_call {
-            "Record up to 4 seconds privately. Your mic stays muted."
+            "Both tests mute your call mic. It stays muted until you unmute."
         } else {
-            "Record up to 4 seconds privately to compare effects."
+            "Listen as you change effects or record a take to compare. Use headphones."
         };
         ui.label(R::new(text).size(12.).color(p.secondary));
     }

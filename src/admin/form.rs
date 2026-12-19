@@ -2,6 +2,7 @@ use super::{
     fields::{self, Field, Kind, FIELDS},
     *,
 };
+use crate::widgets::EditMenu as _;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -503,7 +504,7 @@ impl Form {
                             } else {
                                 eg::TextEdit::multiline(&mut raw).desired_rows(3)
                             };
-                            ui.add(
+                            ui.edit(
                                 editor
                                     .id_salt(("value", app.session_id))
                                     .desired_width(f32::INFINITY)

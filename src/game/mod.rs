@@ -3,6 +3,9 @@
 mod controls;
 mod display;
 pub use controls::{Pin, Return};
+#[cfg(target_os = "macos")]
+pub(crate) use display::prepare_window;
+pub(crate) use display::wheel_screen;
 mod paint;
 mod settings;
 use crate::{
@@ -347,7 +350,7 @@ impl Overlay {
                 }
                 if previous != Some(bounds) {
                     #[cfg(target_os = "macos")]
-                    display::prepare_window();
+                    display::prepare_window(TITLE);
                     ctx.send_viewport_cmd(eg::ViewportCommand::MousePassthrough(true));
                 }
                 eg::CentralPanel::default()

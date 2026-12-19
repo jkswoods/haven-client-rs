@@ -1,6 +1,7 @@
 //! Scheduled posts use Haven's queue. Never keep a local timer that could
 //! resend after reconnect, or expose a private conversation to this endpoint.
 use super::*;
+use crate::widgets::EditMenu as _;
 use crate::{chat::preview, files, flag, theme::bold, time_ui, Value, R};
 use std::sync::mpsc::{self, Receiver};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime as Stamp};
@@ -243,7 +244,7 @@ impl Schedule {
             return;
         }
         ui.add_space(6.);
-        ui.add(
+        ui.edit(
             eg::TextEdit::multiline(&mut self.text)
                 .hint_text("Message")
                 .margin(9)

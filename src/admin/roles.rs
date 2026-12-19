@@ -1,6 +1,7 @@
 //! Only the explicitly held global grants can be delegated. Leave unedited
 //! attributes out of the update so gradients, icons and channel links survive.
 use super::{tools::Action, *};
+use crate::widgets::EditMenu as _;
 use std::collections::BTreeSet;
 const RESTRICTED: &[&str] = &[
     "transfer_admin",
@@ -245,7 +246,7 @@ impl Editor {
         match &mut self.mode {
             Mode::List => {
                 ui.horizontal_wrapped(|ui| {
-                    ui.add(
+                    ui.edit(
                         eg::TextEdit::singleline(&mut self.query)
                             .hint_text("Find a role")
                             .desired_width(168.)
@@ -318,7 +319,7 @@ impl Editor {
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Name");
-                    ui.add(
+                    ui.edit(
                         eg::TextEdit::singleline(&mut draft.name)
                             .hint_text("Role name")
                             .char_limit(30)
@@ -330,7 +331,7 @@ impl Editor {
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Colour");
-                    ui.add(
+                    ui.edit(
                         eg::TextEdit::singleline(&mut draft.color)
                             .hint_text("#3399FF")
                             .char_limit(7)
@@ -343,7 +344,7 @@ impl Editor {
                 });
                 ui.add_space(8.);
                 ui.label(bold("Permissions", 16.));
-                ui.add(
+                ui.edit(
                     eg::TextEdit::singleline(&mut self.filter)
                         .hint_text("Find a permission")
                         .margin(7)
@@ -426,7 +427,7 @@ impl Editor {
                 }
                 let grant = verbs(role).iter().all(|v| grantable(a, v));
                 ui.heading(preview(s(role, "name"), 32));
-                ui.add(
+                ui.edit(
                     eg::TextEdit::singleline(&mut self.filter)
                         .hint_text("Find a member")
                         .margin(7)

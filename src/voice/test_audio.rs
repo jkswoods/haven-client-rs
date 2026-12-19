@@ -49,6 +49,7 @@ enum Source {
     Speaker,
     Microphone,
     Compare,
+    Monitor,
     Replay(Take),
 }
 
@@ -56,6 +57,7 @@ pub struct Test {
     pub controls: Arc<Controls>,
     pub started: Instant,
     pub microphone: bool,
+    pub monitoring: bool,
     pub take: mpsc::Receiver<Take>,
     recording: Arc<AtomicBool>,
     pub done: mpsc::Receiver<Result<(), String>>,
@@ -107,16 +109,21 @@ impl Test {
     pub fn recording(&self) -> bool {
         self.recording.load(Relaxed)
     }
+    pub fn monitor(devices: Devices, volume: u32, call: Option<&super::Voice>) -> Self {
+        Self::begin(Source::Monitor, devices, volume, call)
+    }
     fn begin(source: Source, devices: Devices, volume: u32, call: Option<&super::Voice>) -> Self {
         let controls = Arc::new(Controls::default());
         let (tx, done) = mpsc::channel();
         let (captured, take) = mpsc::channel();
-        let microphone = matches!(source, Source::Microphone | Source::Compare);
-        let recording = Arc::new(AtomicBool::new(microphone));
+        let monitoring = matches!(source, Source::Monitor);
+        let capture = matches!(source, Source::Microphone | Source::Compare);
+        let recording = Arc::new(AtomicBool::new(capture));
         let test = Self {
             controls: controls.clone(),
             started: Instant::now(),
-            microphone,
+            microphone: capture || monitoring,
+            monitoring,
             done,
             take,
             recording: recording.clone(),
@@ -127,8 +134,13 @@ impl Test {
         let privacy = call
             .filter(|_| !matches!(source, Source::Speaker))
             .map(super::Voice::private_input);
+        let session = call.map(|c| c.audio.clone());
         std::thread::spawn(move || {
-            let result = run(&controls, devices, source, captured, &recording);
+            let result = if monitoring {
+                monitor(&controls, &devices, session.as_deref())
+            } else {
+                run(&controls, devices, source, captured, &recording)
+            };
             recording.store(false, Relaxed);
             drop(privacy);
             let _ = tx.send(result);
@@ -136,6 +148,85 @@ impl Test {
         test
     }
 }
+
+// Delay the dry microphone, then apply the current settings at playout. Switching
+// effects never needs another two-second warm-up. Recording zeroes the ring
+// on drop. Nothing in this path is sent to the call mixer or to the disk.
+const DELAY: usize = RATE as usize * 2 / FRAME;
+struct Monitor {
+    ring: Recording,
+    next: usize,
+    chain: Processor,
+}
+impl Monitor {
+    fn new() -> Self {
+        Self {
+            ring: Recording {
+                frames: Vec::with_capacity(DELAY),
+            },
+            next: 0,
+            chain: Processor::default(),
+        }
+    }
+    fn push(&mut self, mut frame: Block, controls: &Controls) {
+        if self.ring.frames.len() < DELAY {
+            self.ring.frames.push(frame);
+            return;
+        }
+        std::mem::swap(&mut frame, &mut self.ring.frames[self.next]);
+        self.next = (self.next + 1) % DELAY;
+        self.chain.render(&mut frame, controls, true);
+        let mut mixer = controls.mixer.lock().unwrap();
+        // A stalled endpoint must never turn a short delay into a recording.
+        let excess = mixer.preview.len().saturating_sub(FRAME * 3);
+        mixer.preview.drain(..excess);
+        mixer.preview.extend(frame);
+    }
+}
+
+fn monitor(
+    controls: &Arc<Controls>,
+    devices: &Devices,
+    session: Option<&Controls>,
+) -> Result<(), String> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let mut monitor = Monitor::new();
+    controls.mixer.lock().unwrap().preview.reserve(FRAME * 4);
+    let _output = (!devices.simulated())
+        .then(|| audio::output(controls.clone(), &devices.output))
+        .transpose()?;
+    let _input = (!devices.simulated())
+        .then(|| audio::input(controls.clone(), tx, &devices.mic))
+        .transpose()?;
+    let mut last = Instant::now();
+    while !controls.stop.load(Relaxed) {
+        if session.is_some_and(|c| c.stop.load(Relaxed) || c.deaf.load(Relaxed) || c.unavailable())
+        {
+            break;
+        }
+        if controls.mic_fault.load(Relaxed) || controls.output_fault.load(Relaxed) {
+            return Err("An audio device disconnected. Check your devices and try again.".into());
+        }
+        let frame = rx.try_recv().ok();
+        #[cfg(test)]
+        let frame = if devices.simulated() {
+            std::thread::sleep(Duration::from_millis(1));
+            Some(super::recording::tone(monitor.next * FRAME))
+        } else {
+            frame
+        };
+        if let Some(block) = frame {
+            last = Instant::now();
+            monitor.push(block, controls);
+        } else if last.elapsed() > Duration::from_secs(3) {
+            return Err("The microphone stopped responding. Check your input device.".into());
+        } else {
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+    Ok(())
+}
+
 fn run(
     controls: &Arc<Controls>,
     devices: Devices,
@@ -215,6 +306,62 @@ fn run(
     }
     Ok(())
 }
+#[test]
+fn monitor_waits_exactly_two_seconds_and_remains_bounded() {
+    use super::process::Suppression;
+    let controls = Controls::default();
+    {
+        let mut input = controls.input.lock().unwrap();
+        input.suppression = Suppression::Off;
+        input.push = true;
+    }
+    let mut monitor = Monitor::new();
+    let first = super::recording::tone(0);
+    monitor.push(first, &controls);
+    for _ in 1..DELAY {
+        monitor.push([0.; FRAME], &controls);
+    }
+    assert_eq!(monitor.ring.frames.len() * FRAME, RATE as usize * 2);
+    assert!(controls.mixer.lock().unwrap().preview.is_empty());
+    controls.input.lock().unwrap().effect.preset = super::effects::Preset::Robot;
+    monitor.push([0.; FRAME], &controls);
+    let mut expected = first;
+    Processor::default().render(&mut expected, &controls, true);
+    assert!(expected.iter().any(|v| v.abs() > 0.001));
+    assert!(controls
+        .mixer
+        .lock()
+        .unwrap()
+        .preview
+        .iter()
+        .copied()
+        .eq(expected));
+    for _ in 0..DELAY * 2 {
+        monitor.push(first, &controls);
+    }
+    assert_eq!(monitor.ring.frames.len(), DELAY);
+    assert_eq!(controls.mixer.lock().unwrap().preview.len(), 4 * FRAME);
+}
+
+#[test]
+fn monitoring_never_produces_a_saved_take_and_stops_on_close() {
+    let devices = Devices {
+        test_tone: true,
+        ..Default::default()
+    };
+    let test = Test::monitor(devices, 75, None);
+    assert!(test.monitoring && test.microphone && !test.recording());
+    let limit = Instant::now() + Duration::from_secs(4);
+    while test.controls.mixer.lock().unwrap().preview.is_empty() {
+        assert!(Instant::now() < limit);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(test.take.try_recv().is_err());
+    let controls = test.controls.clone();
+    drop(test);
+    assert!(controls.stop.load(Relaxed));
+}
+
 #[test]
 fn tone_is_local_and_bounded() {
     let samples = chime();

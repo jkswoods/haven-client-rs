@@ -1,5 +1,6 @@
 //! Built-in colour emoji share one texture. A server's custom emoji are
 //! resolved against its own authenticated media cache only.
+use crate::widgets::EditMenu as _;
 use crate::{
     eg, icons as i,
     media::{Load, Media},
@@ -321,7 +322,7 @@ impl Picker {
                         );
                     });
                 });
-                let input = ui.add(
+                let input = ui.edit(
                     eg::TextEdit::singleline(&mut self.search)
                         .hint_text("Search emoji by name")
                         .margin(9)

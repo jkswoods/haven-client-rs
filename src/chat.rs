@@ -219,6 +219,10 @@ impl App {
             self.emit("enter-channel", json!({"code":code}));
             self.emit("request-online-users", json!({"code":code}));
             self.emit("get-channel-members", json!({"code":code}));
+            if voice_available(&self.active) {
+                // Only observe the room. Haven may rejoin a user who claims iAmInVoice.
+                self.emit("request-voice-users", json!({"code":code}));
+            }
             if !flag(&self.active, "is_nsfw") || self.nav.nsfw {
                 self.history(None, around)
             }
@@ -263,6 +267,11 @@ impl App {
 
     fn joined(&mut self, data: &Value, restored: bool) {
         self.channels = data.as_array().cloned().unwrap_or_default();
+        // A fresh list replaces the sidebar, including on reconnect and after role changes.
+        // Haven sends one voice-count-update with names per occupied, visible room.
+        if self.channels.iter().any(voice_available) {
+            self.emit("get-voice-counts", json!({}));
+        }
         let current = if self.nav.pending.is_empty() {
             s(&self.active, "code")
         } else {
@@ -329,6 +338,43 @@ impl App {
                     }
                 }
             }
+        }
+    }
+    fn sidebar_voice(&mut self, data: &Value) {
+        let Some(code) = data["channelCode"]
+            .as_str()
+            .or_else(|| data["code"].as_str())
+            .filter(|code| !code.is_empty())
+        else {
+            return;
+        };
+        let Some(ch) = self
+            .channels
+            .iter_mut()
+            .find(|c| c["code"] == code && voice_available(c))
+        else {
+            return;
+        };
+        if data["count"] == 0 {
+            ch["voiceUsers"] = json!([]);
+        } else if let Some(users) = data["users"]
+            .as_array()
+            .filter(|list| !list.is_empty() || data["count"].as_u64().is_none())
+        {
+            let mut seen = std::collections::HashSet::new();
+            ch["voiceUsers"] = Value::Array(
+                users
+                    .iter()
+                    .filter(|user| {
+                        !crate::people::display(user).is_empty()
+                            && user["id"].as_i64().is_some_and(|id| seen.insert(id))
+                    })
+                    .cloned()
+                    .collect(),
+            );
+        } else if data["count"].as_u64().is_some_and(|n| n > 0) {
+            // Some servers only include the count. Ask for that room's current names.
+            self.emit("request-voice-users", json!({"code":code}));
         }
     }
     pub fn packet(&mut self, event: &str, data: &Value) {
@@ -459,15 +505,7 @@ impl App {
                 self.status = preview(data.as_str().unwrap_or("Request refused."), 240);
                 self.nav.loading = false;
             }
-            "voice-users-update" => {
-                if let Some(ch) = self
-                    .channels
-                    .iter_mut()
-                    .find(|c| c["code"] == data["channelCode"])
-                {
-                    ch["voiceUsers"] = data["users"].clone();
-                }
-            }
+            "voice-count-update" | "voice-users-update" | "voice-users" => self.sidebar_voice(data),
             "message-history" if here => {
                 let mut rows = data["messages"].as_array().cloned().unwrap_or_default();
                 for row in &mut rows {
@@ -698,11 +736,68 @@ impl App {
         }
     }
 }
+fn voice_available(channel: &Value) -> bool {
+    !s(channel, "code").is_empty()
+        && channel["voice_enabled"] != 0
+        && channel["voice_enabled"] != false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     fn room(id: u64) -> Value {
         json!({"name":"Room","id":id,"code":format!("{id:08x}"),"text_enabled":1})
+    }
+    #[test]
+    fn voice_rosters_are_visible_before_joining_and_scoped_to_accessible_rooms() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = App {
+            tx: Some(tx),
+            connected: true,
+            ..App::default()
+        };
+        let mut disabled = room(3);
+        disabled["voice_enabled"] = json!(0);
+        let rooms = json!([room(1), room(2), disabled]);
+        app.packet("channels-list", &rooms);
+        let events = rx.try_iter().collect::<Vec<_>>();
+        assert!(events.contains(&("get-voice-counts", json!({}))));
+        assert!(events.contains(&("request-voice-users", json!({"code":"00000001"}))));
+        assert!(events
+            .iter()
+            .all(|(name, _)| *name != "voice-join" && *name != "voice-rejoin"));
+        let user = json!({"id":7, "username":"Robin","isMuted":true});
+        for code in ["00000002", "00000003", "00000004"] {
+            app.packet(
+                "voice-count-update",
+                &json!({"code":code,"count":1,"users":[user]}),
+            );
+        }
+        assert_eq!(app.channels[1]["voiceUsers"], json!([user]));
+        assert!(app.channels[0]["voiceUsers"].is_null() && app.channels[2]["voiceUsers"].is_null());
+        assert_eq!(app.active["code"], "00000001");
+        assert!(app.call.is_none());
+        app.packet(
+            "voice-users-update",
+            &json!({"channelCode":"00000001","users":[user,user,{}]}),
+        );
+        assert_eq!(app.channels[0]["voiceUsers"], json!([user]));
+        app.packet("voice-count-update", &json!({"code":"00000002","count":0}));
+        assert_eq!(app.channels[1]["voiceUsers"], json!([]));
+        app.packet("voice-count-update", &json!({"code":"00000002","count":1}));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            ("request-voice-users", json!({"code":"00000002"}))
+        );
+        app.packet(
+            "voice-users",
+            &json!({"channelCode":"00000002","users":[user]}),
+        );
+        assert_eq!(app.channels[1]["voiceUsers"], json!([user]));
+        app.packet("channels-list", &json!([room(1)]));
+        assert_eq!(app.channels.len(), 1);
+        assert!(app.channels[0]["voiceUsers"].is_null());
+        assert!(rx.try_iter().any(|(event, _)| event == "get-voice-counts"));
     }
     #[test]
     fn drafts_follow_their_channel() {

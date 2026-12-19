@@ -1,4 +1,5 @@
 use super::*;
+use crate::widgets::EditMenu as _;
 use crate::{files, protocol};
 use std::{
     path::{Path, PathBuf},
@@ -310,14 +311,14 @@ impl Library {
                     48,
                 ));
                 ui.horizontal_wrapped(|ui| {
-                    ui.add(
+                    ui.edit(
                         eg::TextEdit::singleline(&mut self.name)
                             .desired_width(158.)
                             .hint_text("Name")
                             .char_limit(if sticker { 40 } else { 32 }),
                     );
                     if sticker {
-                        ui.add(
+                        ui.edit(
                             eg::TextEdit::singleline(&mut self.pack)
                                 .desired_width(140.)
                                 .hint_text("Pack · General")
@@ -357,7 +358,7 @@ impl Library {
         if let Some(data) = &self.data {
             ui.add_space(8.);
             if ui
-                .add(
+                .edit(
                     eg::TextEdit::singleline(&mut self.query)
                         .hint_text("Find by name or pack")
                         .margin(8)

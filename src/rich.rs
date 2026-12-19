@@ -375,6 +375,18 @@ impl Decor {
                                     eg::Stroke::new(1_f32, ui.visuals().hyperlink_color),
                                 );
                             }
+                            if r.secondary_clicked() || r.context_menu_opened() {
+                                r.context_menu(|ui| {
+                                    if w::hand(ui.button("Open link")).clicked() {
+                                        ui.ctx().open_url(eg::OpenUrl::new_tab(url));
+                                        ui.close_menu();
+                                    }
+                                    if w::hand(ui.button("Copy link address")).clicked() {
+                                        ui.ctx().copy_text(url.to_string());
+                                        ui.close_menu();
+                                    }
+                                });
+                            }
                             if w::hand(r).on_hover_text(url).clicked() {
                                 ui.ctx().open_url(eg::OpenUrl::new_tab(url));
                             }

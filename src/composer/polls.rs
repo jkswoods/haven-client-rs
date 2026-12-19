@@ -1,4 +1,5 @@
 use super::*;
+use crate::widgets::EditMenu as _;
 use crate::{flag, theme::bold, Value, R};
 
 #[derive(Default)]
@@ -98,7 +99,7 @@ impl App {
         ui.add_enabled_ui(!pending, |ui| {
             ui.set_width(ui.available_width());
             ui.label(bold("Question", 15.));
-            ui.add(
+            ui.edit(
                 eg::TextEdit::singleline(&mut poll.question)
                     .char_limit(300)
                     .hint_text("What would you like to ask?")
@@ -111,7 +112,7 @@ impl App {
             let count = poll.answers.len();
             for (n, value) in poll.answers.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.add(
+                    ui.edit(
                         eg::TextEdit::singleline(value)
                             .id_salt(("answer", n))
                             .char_limit(100)

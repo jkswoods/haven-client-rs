@@ -1,4 +1,5 @@
 use super::*;
+use crate::widgets::EditMenu as _;
 use crate::{theme::bold, R};
 use time::{
     macros::format_description, Date, Duration as Span, OffsetDateTime as Stamp, PrimitiveDateTime,
@@ -188,14 +189,14 @@ impl Clock {
                 "UTC"
             };
             ui.label(label);
-            ui.add(
+            ui.edit(
                 eg::TextEdit::singleline(&mut self.date)
                     .desired_width(110.)
                     .margin(7)
                     .char_limit(10)
                     .hint_text("YYYY-MM-DD"),
             );
-            ui.add(
+            ui.edit(
                 eg::TextEdit::singleline(&mut self.hour)
                     .desired_width(72.)
                     .margin(7)

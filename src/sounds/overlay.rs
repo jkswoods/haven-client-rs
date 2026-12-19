@@ -6,6 +6,31 @@ use super::{
 };
 use crate::SessionId;
 
+const WHEEL_TITLE: &str = "Haven · Soundboard";
+
+#[cfg(target_os = "windows")]
+fn transparent_background() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GetWindowLongW, GetWindowThreadProcessId, SetLayeredWindowAttributes,
+        GWL_EXSTYLE, LWA_COLORKEY, WS_EX_LAYERED,
+    };
+    // Click-through winit windows are layered. Some Windows GL drivers present
+    // clear pixels as opaque black. Reserve pure black for the empty pixels
+    // outside the wheel and chips. The wheel itself uses opaque navy surfaces.
+    let title: Vec<u16> = WHEEL_TITLE.encode_utf16().chain([0]).collect();
+    let mut pid = 0;
+    // SAFETY: the title is NUL terminated. Only operate on our own layered
+    // viewport while it exists on the UI thread. Win32 owns the window handle.
+    unsafe {
+        let window = FindWindowW(std::ptr::null(), title.as_ptr());
+        !window.is_null()
+            && GetWindowThreadProcessId(window, &mut pid) != 0
+            && pid == std::process::id()
+            && GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0
+            && SetLayeredWindowAttributes(window, 0, 255, LWA_COLORKEY) != 0
+    }
+}
+
 #[derive(PartialEq, Eq, Clone)]
 struct Route {
     session: u64,
@@ -61,7 +86,7 @@ impl Aim {
         Self {
             start,
             centre,
-            active: start.distance(centre) < threshold,
+            active: start.distance(centre) < threshold * 0.74,
             threshold,
             choice: None,
             keyed: false,
@@ -72,8 +97,8 @@ impl Aim {
         if self.keyed {
             return;
         }
-        // Near a screen edge the whole wheel is shifted inwards. Don't
-        // select the nearest wedge until the pointer moves into the wheel.
+        // The pointer is never warped. An off-centre press (even on a
+        // populated wedge) stays neutral until a deliberate move into the wheel.
         if !self.active {
             if point.distance(self.start) < self.threshold * 0.5
                 || point.distance(self.centre) > self.threshold / 0.39
@@ -109,6 +134,8 @@ impl Aim {
     }
 }
 struct Hud {
+    #[cfg(target_os = "windows")]
+    keyed: bool,
     aim: Aim,
     began: Instant,
     drawn: bool,
@@ -127,13 +154,12 @@ impl Hud {
             .min(screen.bounds.height() / (585. * dpi))
             .min(screen.bounds.width() / (540. * dpi));
         let extent = eg::vec2(530., 565.) * factor;
-        let inset = extent * (0.5 * dpi);
-        let centre = screen
-            .pointer
-            .clamp(screen.bounds.min + inset, screen.bounds.max - inset);
+        let centre = screen.bounds.center();
         let top = eg::Pos2::ZERO + centre.to_vec2() / dpi - extent * 0.5;
         let aim = Aim::new(screen.pointer, centre, 214. * 0.39 * factor * dpi);
         Self {
+            #[cfg(target_os = "windows")]
+            keyed: false,
             aim,
             began: Instant::now(),
             drawn: false,
@@ -151,7 +177,7 @@ impl Hud {
     }
     fn draw(&mut self, ctx: &eg::Context, app: &App, private: bool) {
         let builder = eg::ViewportBuilder::default()
-            .with_title("Haven · Soundboard")
+            .with_title(WHEEL_TITLE)
             .with_decorations(false)
             .with_active(false)
             .with_resizable(false)
@@ -167,6 +193,16 @@ impl Hud {
             |ctx, class| {
                 if class != eg::ViewportClass::Immediate {
                     return;
+                }
+                if !self.drawn {
+                    #[cfg(target_os = "macos")]
+                    crate::game::prepare_window(WHEEL_TITLE);
+                    ctx.send_viewport_cmd(eg::ViewportCommand::MousePassthrough(true));
+                    ctx.send_viewport_cmd(eg::ViewportCommand::OuterPosition(self.top));
+                }
+                #[cfg(target_os = "windows")]
+                if !self.keyed {
+                    self.keyed = transparent_background();
                 }
                 let p = Palette::default();
                 eg::CentralPanel::default()
@@ -463,7 +499,7 @@ impl Overlay {
                     if !private && ctx.input(|i| i.focused) && ctx.wants_keyboard_input() {
                         continue;
                     }
-                    let Some(screen) = keys.pointer.screen() else {
+                    let Some(screen) = crate::game::wheel_screen(&keys.pointer) else {
                         app.board.shortcut_note =
                             "Couldn’t find the display under the pointer.".into();
                         continue;
@@ -611,7 +647,7 @@ mod tests {
         assert_eq!(h.aim.choice, None);
     }
     #[test]
-    fn opens_under_the_pointer_when_space_permits() {
+    fn centres_on_the_display_regardless_of_cursor_position_and_zoom() {
         let pointer = eg::pos2(-1510., 540.);
         let bounds = eg::Rect::from_min_size(eg::pos2(-1920., 0.), eg::vec2(1920., 1080.));
         let h = Hud::new(
@@ -625,8 +661,24 @@ mod tests {
             true,
             true,
         );
-        assert!(h.aim.centre.distance(pointer) < 0.01);
-        assert!(((h.top.to_vec2() + h.extent * 0.5) * 1.375 - pointer.to_vec2()).length() < 0.01);
+        assert!(h.aim.centre.distance(bounds.center()) < 0.01);
+        assert!(
+            ((h.top.to_vec2() + h.extent * 0.5) * 1.375 - bounds.center().to_vec2()).length()
+                < 0.01
+        );
+    }
+    #[test]
+    fn holding_over_a_wedge_needs_deliberate_movement() {
+        let centre = eg::pos2(960., 540.);
+        let start = centre + eg::vec2(120., 0.);
+        let mut aim = Aim::new(start, centre, 84.);
+        aim.point(start);
+        aim.point(start + eg::vec2(2., -1.));
+        assert_eq!(aim.choice, None);
+        aim.point(centre + eg::vec2(0., -144.));
+        assert_eq!(aim.choice, Some(0));
+        aim.point(centre);
+        assert_eq!(aim.choice, None);
     }
     #[test]
     fn placement_fits_negative_secondary_screen() {

@@ -2,6 +2,7 @@
 //! keeping navigation, the close button and staged server edits in reach.
 use super::*;
 use crate::admin::Section;
+use crate::widgets::EditMenu as _;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 enum Page {
@@ -236,7 +237,7 @@ impl Dialog {
         let mut changed = false;
         ui.horizontal(|ui| {
             let clear = !self.search.is_empty();
-            let input = ui.add(
+            let input = ui.edit(
                 eg::TextEdit::singleline(&mut self.search)
                     .hint_text("Find a setting")
                     .margin(8)

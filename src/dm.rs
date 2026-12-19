@@ -1,6 +1,7 @@
 //! Native implementation of Haven's direct-message protocol (e2e.js).
 //! Private keys and unwrapped messages stay in the owning account's session.
 //! Neither a failed restore nor a timeout authorises replacing an identity.
+use crate::widgets::EditMenu as _;
 mod group;
 mod signed;
 use crate::{
@@ -760,7 +761,7 @@ impl App {
                     }
                 }else if me.backup.as_ref().is_some_and(|v|v["encryptedKey"].is_string()){
                     ui.label("Use your separate DM passphrase or the original account password. It stays on this device.");
-                    let field=ui.add(eg::TextEdit::singleline(&mut me.input).password(true).hint_text("Passphrase").desired_width(ui.available_width()).margin(10));
+                    let field=ui.secret(eg::TextEdit::singleline(&mut me.input).password(true).hint_text("Passphrase").desired_width(ui.available_width()).margin(10));
                     if ui.add_enabled(!me.input.is_empty(),eg::Button::new("Unlock messages")).clicked()||!me.input.is_empty()&&field.lost_focus()&&ui.input(|i|i.key_pressed(eg::Key::Enter)){
                         me.separate=false;
                         me.notice.clear();

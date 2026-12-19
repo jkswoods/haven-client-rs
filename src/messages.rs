@@ -1,3 +1,4 @@
+use crate::widgets::EditMenu as _;
 #[cfg(test)]
 mod bench;
 mod expiry;
@@ -773,10 +774,26 @@ impl App {
                 17.,
                 p.secondary,
             );
-            if more.clicked() || ui.input(|s| s.pointer.secondary_clicked()) {
+            let point = menu.with("context-position");
+            if more.clicked() {
+                ui.data_mut(|d| d.remove::<eg::Pos2>(point));
                 ui.memory_mut(|m| m.toggle_popup(menu))
+            } else if !ui.ctx().is_context_menu_open()
+                && ui.rect_contains_pointer(r.rect)
+                && ui.input(|s| s.pointer.secondary_clicked())
+            {
+                if let Some(pos) = ui.ctx().pointer_interact_pos() {
+                    ui.data_mut(|d| d.insert_temp(point, pos));
+                    ui.memory_mut(|m| m.open_popup(menu));
+                }
             }
-            let side = if more.rect.bottom() + 226. > ui.clip_rect().bottom() {
+            let mut anchor = more;
+            if ui.memory(|m| m.is_popup_open(menu)) {
+                if let Some(pos) = ui.data(|d| d.get_temp::<eg::Pos2>(point)) {
+                    anchor.rect = eg::Rect::from_min_size(pos, eg::Vec2::ZERO);
+                }
+            }
+            let side = if anchor.rect.bottom() + 226. > ui.clip_rect().bottom() {
                 eg::AboveOrBelow::Above
             } else {
                 eg::AboveOrBelow::Below
@@ -784,7 +801,7 @@ impl App {
             if let Some(Some(a)) = eg::popup::popup_above_or_below_widget(
                 ui,
                 menu,
-                &more,
+                &anchor,
                 side,
                 eg::PopupCloseBehavior::CloseOnClick,
                 |ui| self.message_menu(ui, p, m, search),
@@ -1001,7 +1018,7 @@ impl App {
                     },
                     20.,
                 ));
-                let e = ui.add(
+                let e = ui.edit(
                     eg::TextEdit::singleline(&mut self.nav.extra)
                         .desired_width(310.)
                         .margin(10)
@@ -1043,7 +1060,7 @@ impl App {
             let mut payload = None;
             let response=eg::Modal::new("edit".into()).show(ctx,|ui|{
                 ui.set_width(395.);ui.label(bold("Edit message",20.));
-                ui.add(eg::TextEdit::multiline(text).desired_rows(4).desired_width(366.).margin(9));
+                ui.edit(eg::TextEdit::multiline(text).desired_rows(4).desired_width(366.).margin(9));
                 ui.horizontal(|ui|{
                     if ui.add_enabled(!text.trim().is_empty(),eg::Button::new("Save changes")).clicked(){
                         payload=Some(json!({"channelCode":self.active["code"],"messageId":msg["id"],"content":text.trim()}));finish=true;

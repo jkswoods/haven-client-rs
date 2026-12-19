@@ -1,3 +1,4 @@
+use crate::widgets::EditMenu as _;
 use crate::{
     chat::preview,
     dm, eg,
@@ -232,21 +233,44 @@ impl App {
         text.max.x = right.x;
         room_label(ui, text, room_name(ch), 14., tint, selected || count > 0);
         let r = w::hand(r);
+        let mut open = false;
+        if r.secondary_clicked() || r.context_menu_opened() {
+            r.context_menu(|ui| {
+                if w::hand(ui.button(if dm {
+                    "Open conversation"
+                } else {
+                    "Open channel"
+                }))
+                .clicked()
+                {
+                    open = true;
+                    ui.close_menu();
+                }
+                if w::hand(ui.button(if dm { "Copy name" } else { "Copy channel name" })).clicked()
+                {
+                    ui.ctx().copy_text(room_name(ch).to_owned());
+                    ui.close_menu();
+                }
+            });
+        }
         let tip = s(ch, "topic");
         let r = if tip.is_empty() {
             r
         } else {
             r.on_hover_text(preview(tip, 180))
         };
-        r.clicked()
+        r.clicked() || open
     }
     fn room_voice(&self, ui: &mut eg::Ui, p: Palette, ch: &Value) -> Option<(i64, eg::Rect)> {
         let list = ch["voiceUsers"].as_array().filter(|a| !a.is_empty())?;
         let call = self.call.as_ref().filter(|v| ch["code"] == v.code);
         let mut chosen = None;
-        for user in list.iter().take(24) {
+        for user in list {
             let (rect, r) =
                 ui.allocate_exact_size(eg::vec2(ui.available_width(), 27.), eg::Sense::click());
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
             let id = user["id"].as_i64();
             let peer = call.zip(id.filter(|uid| self.identity["id"] != *uid));
             let muted =
@@ -298,8 +322,21 @@ impl App {
                     p.muted,
                 );
             }
-            if let Some((call, id)) = peer {
+            if r.secondary_clicked() || r.context_menu_opened() {
                 r.context_menu(|ui| {
+                    if id.is_some_and(|uid| uid > 0)
+                        && !self.prefs.streamer
+                        && w::hand(ui.button("View profile")).clicked()
+                    {
+                        chosen = id.map(|uid| (uid, rect));
+                        ui.close_menu();
+                    }
+                    if w::hand(ui.button("Copy name")).clicked() {
+                        ui.ctx().copy_text(display(user).to_owned());
+                        ui.close_menu();
+                    }
+                    let Some((call, id)) = peer else { return };
+                    ui.separator();
                     ui.set_width(276.);
                     ui.label(bold(preview(display(user), 30), 14.));
                     ui.label(
@@ -340,7 +377,7 @@ impl App {
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
-            ui.add(
+            ui.edit(
                 eg::TextEdit::singleline(&mut self.search)
                     .desired_width(ui.available_width() - 52.)
                     .hint_text("Find a channel")
@@ -1148,7 +1185,7 @@ impl App {
         }
     }
     fn find_messages(&mut self, ui: &mut eg::Ui, width: f32, focus: bool) {
-        let find = ui.add(
+        let find = ui.edit(
             eg::TextEdit::singleline(&mut self.filter)
                 .id_salt(("find", self.session_id))
                 .desired_width(width - 14.)

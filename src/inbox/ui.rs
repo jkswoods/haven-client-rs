@@ -1,4 +1,5 @@
 use super::*;
+use crate::widgets::EditMenu as _;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub(super) enum Tab {
@@ -157,7 +158,7 @@ impl Dialog {
             existing = e.existing;
             primary = if existing { "Save changes" } else { "Save" };
             w::caption(ui, p, "Collection");
-            let name = ui.add(
+            let name = ui.edit(
                 eg::TextEdit::singleline(&mut e.label)
                     .hint_text("Unsorted or type a new collection")
                     .char_limit(42)
@@ -176,7 +177,7 @@ impl Dialog {
                     });
             }
             ui.add_space(3.);
-            let note = ui.add(
+            let note = ui.edit(
                 eg::TextEdit::singleline(&mut e.note)
                     .hint_text("Optional note for yourself")
                     .char_limit(90)
@@ -434,7 +435,7 @@ impl Dialog {
                             w::hand(ui.selectable_value(&mut self.filter, name.into(), name));
                         }
                     });
-                ui.add(
+                ui.edit(
                     eg::TextEdit::singleline(&mut self.query)
                         .hint_text("Find saved")
                         .desired_width(ui.available_width())

@@ -1,7 +1,10 @@
 //! Geometry only. No game hooks, capture, accessibility permission, title
 //! matching or process history. The window must cover its monitor, including
 //! the taskbar, for full-screen mode. A maximised editor doesn't qualify.
-use crate::{eg, sounds::platform::Pointer};
+use crate::{
+    eg,
+    sounds::platform::{Pointer, Screen},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Display {
@@ -19,7 +22,7 @@ pub(super) fn detect(pointer: &Pointer, focused: bool) -> Option<(Display, bool)
             return Some(bounds);
         }
     }
-    let screen = pointer.screen()?;
+    let screen = pointer.screen(false)?;
     Some((
         Display {
             bounds: screen.bounds,
@@ -27,6 +30,17 @@ pub(super) fn detect(pointer: &Pointer, focused: bool) -> Option<(Display, bool)
         },
         false,
     ))
+}
+
+/// Anchor the wheel to a full-screen game even if its cursor is on a
+/// different monitor. For windowed use, centre on the pointer's display.
+pub(crate) fn wheel_screen(pointer: &Pointer) -> Option<Screen> {
+    let mut screen = pointer.screen(true)?;
+    if let Some((display, true)) = front(pointer) {
+        screen.bounds = display.bounds;
+        screen.scale = display.scale;
+    }
+    Some(screen)
 }
 
 #[cfg(target_os = "windows")]
@@ -252,7 +266,7 @@ fn front(pointer: &Pointer) -> Option<(Display, bool)> {
                 })
                 .find(|r| r.contains(window.center()))
         })
-        .or_else(|| pointer.screen().map(|s| s.bounds))?;
+        .or_else(|| pointer.screen(false).map(|s| s.bounds))?;
     Some((Display { bounds, scale: 1. }, covers(window, bounds)))
 }
 
@@ -262,7 +276,7 @@ fn front(_: &Pointer) -> Option<(Display, bool)> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn prepare_window() {
+pub(crate) fn prepare_window(title: &str) {
     use objc2_app_kit::{NSApplication, NSStatusWindowLevel, NSWindowCollectionBehavior as B};
     let Some(mtm) = objc2_foundation::MainThreadMarker::new() else {
         return;
@@ -270,7 +284,7 @@ pub(super) fn prepare_window() {
     let windows = NSApplication::sharedApplication(mtm).windows();
     for n in 0..windows.count() {
         let window = windows.objectAtIndex(n);
-        if window.title().to_string() != super::TITLE {
+        if window.title().to_string() != title {
             continue;
         }
         window.setHasShadow(false);

@@ -1,5 +1,6 @@
 use super::{editor::Scope, *};
 use crate::chat::preview;
+use crate::widgets::EditMenu as _;
 const DIGITS: [eg::Key; COUNT] = [
     eg::Key::Num1,
     eg::Key::Num2,
@@ -16,7 +17,7 @@ impl Board {
         let full = self.tab == Tab::Library;
         let mut visible = vec![];
         ui.set_width(ui.available_width());
-        let search = ui.add(
+        let search = ui.edit(
             eg::TextEdit::singleline(&mut self.query)
                 .hint_text("Find a sound")
                 .margin(9)
@@ -361,7 +362,7 @@ impl Board {
             });
             ui.add_space(6.);
             ui.label(bold("How to play",15.));
-            ui.label("Hold the shortcut and move towards a sound. Release to play, or move back to the starting point to cancel.");
+            ui.label("Hold the shortcut to open the wheel in the centre of your screen. Move to a sound and release to play. Return to the centre to cancel.");
             if self.prefs.numbers{
                 ui.label("If your game locks the cursor, hold the shortcut and press 1–8 to choose. Release to play. Press 0 while holding to stop playback.");
             }
@@ -679,6 +680,7 @@ impl App {
         }
         let before = b.prefs.clone();
         let response = eg::Modal::new("wheel".into())
+            .backdrop_color(p.rail.linear_multiply(0.42))
             .frame(w::panel(p))
             .show(ctx, |ui| {
                 let width = (ctx.screen_rect().width() - 86.).clamp(330., 746.);

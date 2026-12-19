@@ -1,5 +1,6 @@
 //! Choose a clip, teach the phrase and check it privately.
 use super::*;
+use crate::widgets::EditMenu as _;
 
 impl Triggers {
     pub(super) fn recording_panel(
@@ -89,7 +90,7 @@ fn picker(ui: &mut eg::Ui, p: Palette, draft: &mut Draft, clips: &[Clip]) -> boo
     ui.columns(2, |cols| {
         let ui = &mut cols[0];
         w::caption(ui, p, "Phrase name");
-        ui.add(
+        ui.edit(
             eg::TextEdit::singleline(&mut draft.name)
                 .hint_text("e.g. Drum roll")
                 .char_limit(NAME_LIMIT)
@@ -109,7 +110,7 @@ fn picker(ui: &mut eg::Ui, p: Palette, draft: &mut Draft, clips: &[Clip]) -> boo
             .selected_text(label)
             .show_ui(ui, |ui| {
                 ui.set_width((width - 18.).max(90.));
-                let search = ui.add(
+                let search = ui.edit(
                     eg::TextEdit::singleline(&mut draft.filter)
                         .hint_text("Find a sound")
                         .desired_width(ui.available_width() - 12.)

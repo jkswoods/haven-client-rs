@@ -1,4 +1,5 @@
 use super::*;
+use crate::widgets::EditMenu as _;
 use crate::{eg, theme::bold};
 
 impl Manager {
@@ -265,7 +266,7 @@ impl Manager {
                     if ui.button("Reload").clicked(){self.refresh()}
                 });
             });
-            ui.add(eg::TextEdit::singleline(&mut self.search).hint_text(if self.plugins{"Find plugins"}else{"Find themes"}).desired_width(f32::INFINITY).margin(9));
+            ui.edit(eg::TextEdit::singleline(&mut self.search).hint_text(if self.plugins{"Find plugins"}else{"Find themes"}).desired_width(f32::INFINITY).margin(9));
             if !self.notice.is_empty(){ui.colored_label(p.accent,&self.notice);}
             let hint=if self.prefs.safe{"Safe mode is active. Turn it off to restore your choices."}else if self.plugins{"Native layouts adapt the sidebar and message spacing. Scripts run only after approval."}else{"Apply a server palette or import a local .theme.css file. Native widgets use Haven’s colour and size tokens."};
             ui.label(eg::RichText::new(hint).size(13.).color(p.muted));

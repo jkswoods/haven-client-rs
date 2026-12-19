@@ -1,3 +1,4 @@
+use crate::widgets::EditMenu as _;
 mod commands;
 mod delivery;
 mod gallery;
@@ -388,20 +389,27 @@ impl App {
                                         decor = d;
                                         g
                                     };
-                                    let edit = eg::TextEdit::multiline(&mut self.draft)
-                                        .id(id)
-                                        .desired_rows(1)
-                                        .desired_width(width - 6.)
-                                        .frame(false)
-                                        .font(eg::FontId::proportional(15.))
-                                        .return_key(eg::KeyboardShortcut::new(
-                                            eg::Modifiers::SHIFT,
-                                            eg::Key::Enter,
-                                        ))
-                                        .hint_text(format!("Message {}", title(&self.active)))
-                                        .margin(eg::Margin::symmetric(3, 6))
-                                        .layouter(&mut layout)
-                                        .show(ui);
+                                    let image = (available
+                                        && self.can_upload()
+                                        && self.files.pending.is_none()
+                                        && !self.files.busy())
+                                    .then_some(&mut paste);
+                                    let edit = ui.composer_edit(
+                                        eg::TextEdit::multiline(&mut self.draft)
+                                            .id(id)
+                                            .desired_rows(1)
+                                            .desired_width(width - 6.)
+                                            .frame(false)
+                                            .font(eg::FontId::proportional(15.))
+                                            .return_key(eg::KeyboardShortcut::new(
+                                                eg::Modifiers::SHIFT,
+                                                eg::Key::Enter,
+                                            ))
+                                            .hint_text(format!("Message {}", title(&self.active)))
+                                            .margin(eg::Margin::symmetric(3, 6))
+                                            .layouter(&mut layout),
+                                        image,
+                                    );
                                     if !self.draft.is_empty() {
                                         decor.paint(
                                             ui,

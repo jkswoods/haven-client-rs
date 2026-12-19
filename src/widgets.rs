@@ -1,9 +1,11 @@
 //! Small shared native controls. Keep hit areas larger than their glyphs.
+mod edit;
 use crate::{
     eg,
     theme::{bold, Palette},
     C,
 };
+pub(crate) use edit::{input as edit_input, EditMenu};
 
 pub fn icon_font(size: f32) -> eg::FontId {
     eg::FontId::new(size, eg::FontFamily::Name("Icons".into()))

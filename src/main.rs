@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+use crate::widgets::EditMenu as _;
 mod access;
 mod admin;
 mod call_ui;
@@ -321,7 +322,7 @@ impl App {
                                                 .on_hover_text(&self.host);
                                             });
                                         } else {
-                                            ui.add(
+                                            ui.edit(
                                                 eg::TextEdit::singleline(&mut self.host)
                                                     .desired_width(width - 20.)
                                                     .hint_text("https://")
@@ -333,7 +334,7 @@ impl App {
                                         }
                                         ui.add_space(5.);
                                         ui.label(theme::bold("Username", 13.));
-                                        ui.add(
+                                        ui.edit(
                                             eg::TextEdit::singleline(&mut self.user)
                                                 .desired_width(width - 20.)
                                                 .margin(10),
@@ -348,7 +349,7 @@ impl App {
                                         },
                                         13.,
                                     ));
-                                    let field = ui.add(
+                                    let field = ui.secret(
                                         eg::TextEdit::singleline(&mut self.password)
                                             .password(!challenge)
                                             .id_salt(("credential", self.session_id, challenge))
@@ -535,6 +536,11 @@ fn main() -> eframe::Result {
         "Haven Native",
         eframe::NativeOptions {
             viewport: eg::ViewportBuilder::default()
+                // Glow picks one GL configuration for the main window and every
+                // overlay. Ask for alpha before the first surface is created.
+                // Windows uses a layered, colour-keyed wheel instead of requiring
+                // WGL_TRANSPARENT_ARB support from the display driver.
+                .with_transparent(!cfg!(target_os = "windows"))
                 .with_inner_size([1260., 810.])
                 .with_min_inner_size([520., 480.])
                 .with_fullsize_content_view(true)

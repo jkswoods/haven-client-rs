@@ -1,5 +1,6 @@
 //! Each server has its own App, including socket, encryption state, media,
 //! extension processes and drafts. The OS credential store handles saved sign-ins.
+use crate::widgets::EditMenu as _;
 mod settings;
 use crate::{
     chat::preview,
@@ -858,7 +859,7 @@ impl Desktop {
             });
             ui.colored_label(p.secondary,"Enter the address of a Haven server. You’ll sign in to that server separately.");
             ui.add_space(8.);w::caption(ui,p,"Server address");
-            let r=ui.add(eg::TextEdit::singleline(&mut self.join.origin).hint_text("https://").margin(10).desired_width(width-20.));
+            let r=ui.edit(eg::TextEdit::singleline(&mut self.join.origin).hint_text("https://").margin(10).desired_width(width-20.));
             if std::mem::take(&mut self.join.focus){r.request_focus()}
             if r.changed(){self.join.error.clear()}
             if !self.join.error.is_empty(){ui.colored_label(p.danger,&self.join.error);}
@@ -884,7 +885,7 @@ impl Desktop {
             .show(ctx, |ui| {
                 let w = (ctx.screen_rect().width() - 65.).min(500.);
                 ui.set_width(w);
-                let r = ui.add(
+                let r = ui.edit(
                     eg::TextEdit::singleline(&mut self.jump.query)
                         .hint_text("Find a server, channel or direct message")
                         .desired_width(w - 22.)
@@ -1269,9 +1270,10 @@ fn resize(ctx: &eg::Context) {
     }
 }
 impl eframe::App for Desktop {
-    fn raw_input_hook(&mut self, _: &eg::Context, input: &mut eg::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &eg::Context, input: &mut eg::RawInput) {
         if input.viewport_id == eg::ViewportId::ROOT {
             self.active.board.capture_binding(input);
+            w::edit_input(ctx, input);
         }
     }
     fn clear_color(&self, _: &eg::Visuals) -> [f32; 4] {

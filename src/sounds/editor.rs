@@ -4,6 +4,7 @@ use super::{
     upload::{self, Change, Receipt},
     *,
 };
+use crate::widgets::EditMenu as _;
 use std::path::Path;
 const MIN_MS: u32 = 50;
 pub(super) mod call;
@@ -262,7 +263,7 @@ impl Cut {
             }
             ui.label(bold("Sound name", 14.));
             renamed = ui
-                .add(
+                .edit(
                     eg::TextEdit::singleline(&mut self.name)
                         .char_limit(30)
                         .margin(8)

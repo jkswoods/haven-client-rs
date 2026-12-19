@@ -1,5 +1,6 @@
 //! Server-authoritative member lists. Channel membership is for mentions,
 //! never a substitute for a presence event.
+use crate::widgets::EditMenu as _;
 use crate::{
     chat::preview,
     eg, files, flag, icons as i,
@@ -677,6 +678,18 @@ impl App {
                         p.muted,
                     );
                 }
+                if r.secondary_clicked() || r.context_menu_opened() {
+                    r.context_menu(|ui| {
+                        if w::hand(ui.button("View profile")).clicked() {
+                            chosen = u["id"].as_i64().map(|id| (id, rect));
+                            ui.close_menu();
+                        }
+                        if w::hand(ui.button("Copy name")).clicked() {
+                            ui.ctx().copy_text(name.to_owned());
+                            ui.close_menu();
+                        }
+                    });
+                }
                 if w::hand(r)
                     .on_hover_text(format!("{name} · {}", st.label()))
                     .clicked()
@@ -997,7 +1010,7 @@ impl App {
                 }
             }
         });
-        ui.add(
+        ui.edit(
             eg::TextEdit::singleline(&mut q.text)
                 .char_limit(128)
                 .desired_width(w - 16.)
@@ -1005,7 +1018,7 @@ impl App {
                 .margin(8),
         );
         w::caption(ui, p, "About");
-        ui.add(
+        ui.edit(
             eg::TextEdit::multiline(&mut q.bio)
                 .char_limit(190)
                 .desired_width(w - 16.)
@@ -1049,7 +1062,7 @@ impl App {
                         }
                     });
                 });
-                let r = ui.add(
+                let r = ui.edit(
                     eg::TextEdit::singleline(&mut self.profiles.find)
                         .hint_text("Find a person")
                         .desired_width(ui.available_width() - 18.)

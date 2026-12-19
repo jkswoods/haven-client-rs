@@ -1,6 +1,7 @@
 //! Settings that operate on lists instead of single key/value pairs.
 //! Correlate RPC replies. Plain events are accepted only for the open list.
 use super::*;
+use crate::widgets::EditMenu as _;
 use Section::*;
 
 pub(super) struct Action {
@@ -342,7 +343,7 @@ impl Tools {
                     16.,
                 ));
                 if matches!(item.event, "ban-user" | "kick-user") {
-                    ui.add(
+                    ui.edit(
                         eg::TextEdit::singleline(&mut self.reason)
                             .hint_text("Reason (optional)")
                             .char_limit(200)
@@ -382,7 +383,7 @@ impl Tools {
             ui.add_space(7.);
             ui.horizontal(|ui| {
                 if ui
-                    .add(
+                    .edit(
                         eg::TextEdit::singleline(&mut self.query)
                             .desired_width((ui.available_width() - 62.).max(110.))
                             .margin(8)
@@ -484,7 +485,7 @@ impl Tools {
         ui.push_id("new",|ui|{
             w::dim(p).show(ui,|ui|{
                 ui.set_width(ui.available_width());
-                ui.add(eg::TextEdit::singleline(&mut self.name).hint_text(hint).char_limit(max).margin(8).desired_width(f32::INFINITY));
+                ui.edit(eg::TextEdit::singleline(&mut self.name).hint_text(hint).char_limit(max).margin(8).desired_width(f32::INFINITY));
                 let name=self.name.trim();
                 let mut label="Add";
                 let mut valid=!name.is_empty();
