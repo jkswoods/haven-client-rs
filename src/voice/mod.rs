@@ -21,6 +21,7 @@ use webrtc::media::Sample;
 
 #[derive(Clone)]
 struct Wire {
+    local_id: i64,
     code: String,
     tx: Sender<Command>,
 }
@@ -91,12 +92,14 @@ impl Voice {
         host: String,
         token: String,
         channel: &Value,
+        local_id: i64,
         tx: Sender<Command>,
         devices: Devices,
         volume: u32,
     ) -> Self {
         let code = s(channel, "code").to_owned();
         let wire = Wire {
+            local_id,
             code: code.clone(),
             tx,
         };

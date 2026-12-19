@@ -96,6 +96,13 @@ pub fn track() -> Arc<TrackLocalStaticSample> {
         "haven".into(),
     ))
 }
+// Only commit a new media layout once the far side accepts it. An established
+// peer stays stable during crossed screen-share offers, without SDP rollback.
+struct Proposal {
+    id: String,
+    pending: Option<RTCSessionDescription>,
+}
+
 pub struct Room {
     api: API,
     cfg: RTCConfiguration,
@@ -105,7 +112,7 @@ pub struct Room {
     state: Status,
     audio: Arc<Controls>,
     local: Arc<TrackLocalStaticSample>,
-    offers: HashMap<i64, String>,
+    offers: HashMap<i64, Proposal>,
     sequence: u64,
     retry: HashSet<i64>,
     sink: screen::Sink,
@@ -295,9 +302,13 @@ impl Room {
         if offer.sdp.len() > 46_000 {
             return Err("Please rejoin voice to refresh the screen-sharing connection.".into());
         }
-        pc.set_local_description(offer.clone())
-            .await
-            .map_err(fail)?;
+        let initial = pc.current_local_description().await.is_none();
+        if initial {
+            // Initial negotiation starts trickling ICE candidates immediately.
+            pc.set_local_description(offer.clone())
+                .await
+                .map_err(fail)?;
+        }
         self.sequence += 1;
         let oid = format!(
             "native-{id}-{}-{}",
@@ -311,7 +322,13 @@ impl Room {
             "voice-offer",
             json!({"targetUserId":id,"offer":offer,"offerId":oid}),
         );
-        self.offers.insert(id, oid);
+        self.offers.insert(
+            id,
+            Proposal {
+                id: oid,
+                pending: (!initial).then_some(offer),
+            },
+        );
         Ok(())
     }
     pub async fn signal(&mut self, event: &str, data: &Value) -> Result<(), String> {
@@ -338,11 +355,21 @@ impl Room {
             return Ok(());
         }
         let inbound = event == "voice-offer";
+        if inbound {
+            if let Some(ours) = self.offers.get(&id) {
+                // Haven's web client gives priority to the larger user ID.
+                // The other side answers first and retries its own changes.
+                if self.wire.local_id >= id || ours.pending.is_none() {
+                    return Ok(());
+                }
+                self.retry.insert(id);
+            }
+        }
         if !inbound
             && (!self.offers.contains_key(&id)
                 || data["offerId"]
                     .as_str()
-                    .is_some_and(|v| v != self.offers[&id]))
+                    .is_some_and(|v| v != self.offers[&id].id))
         {
             return Ok(());
         }
@@ -353,6 +380,11 @@ impl Room {
             RTCSessionDescription::answer(s(&data["answer"], "sdp").into())
         }
         .map_err(fail)?;
+        if !inbound {
+            if let Some(offer) = self.offers.get_mut(&id).and_then(|p| p.pending.take()) {
+                pc.set_local_description(offer).await.map_err(fail)?;
+            }
+        }
         pc.set_remote_description(desc).await.map_err(fail)?;
         self.offers.remove(&id);
         for c in self.queued.remove(&id).unwrap_or_default() {

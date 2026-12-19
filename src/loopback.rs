@@ -108,6 +108,7 @@ impl Endpoint {
             host,
             token,
             ch,
+            auth["user"]["id"].as_i64().unwrap(),
             cmd,
             Devices {
                 test_tone: true,
@@ -735,5 +736,97 @@ fn native_screen_round_trip() {
         });
         assert!(guest.voice.screen.latest().is_none() && guest.voice.screen.watching().is_none());
         assert!(!host.voice.screen.live());
+    }
+}
+
+/// Exercise crossed offers, a late join, changing the selected stream and
+/// two overlapping stop requests. The third participant never captures.
+#[test]
+#[ignore = "uses three disposable loopback accounts and generated media"]
+fn native_concurrent_screens() {
+    let ctx = crate::eg::Context::default();
+    let mut group = vec![Endpoint::join("HAVEN_TEST_LOGIN")];
+    let pump = |group: &mut [Endpoint], stage: &str, test: fn(&[Endpoint]) -> bool| {
+        let start = Instant::now();
+        loop {
+            for peer in group.iter_mut() {
+                peer.poll();
+                peer.voice.screen.poll(&ctx, true);
+            }
+            if test(group) {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(12),
+                "Timeout at {stage}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    pump(&mut group, "join", |p| p[0].voice.joined());
+    group.push(Endpoint::join("HAVEN_TEST_SECOND"));
+    pump(&mut group, "audio", |p| {
+        p.iter().all(|c| c.voice.snapshot().audible >= 8)
+    });
+    for p in &mut group {
+        p.voice.screen.synthetic();
+    }
+    pump(&mut group, "previews", |p| {
+        p.iter().all(|c| c.voice.screen.preview().is_some())
+    });
+    for p in &mut group {
+        p.voice.screen.confirm();
+    }
+    pump(&mut group, "announcements", |p| {
+        p.iter()
+            .all(|c| c.voice.screen.live() && c.voice.screen.remote.len() == 1)
+    });
+    for p in &mut group {
+        let share = &mut p.voice.screen;
+        share.watch(*share.remote.keys().next().unwrap(), &ctx);
+    }
+    pump(&mut group, "both watching", |p| {
+        p.iter()
+            .all(|c| c.voice.screen.latest().is_some_and(|(n, _)| n >= 4))
+    });
+    println!("Both senders are receiving each other’s video.");
+    group.push(Endpoint::join("HAVEN_TEST_THIRD"));
+    pump(&mut group, "late join", |p| {
+        p[2].voice.screen.remote.len() == 2 && p[2].voice.snapshot().audible >= 6
+    });
+    let authors = group[2]
+        .voice
+        .screen
+        .remote
+        .keys()
+        .copied()
+        .collect::<Vec<_>>();
+    for author in authors {
+        group[2].voice.screen.watch(author, &ctx);
+        pump(&mut group, "switch streams", |p| {
+            p[2].voice.screen.latest().is_some_and(|(n, _)| n >= 5)
+        });
+    }
+    println!("A late joiner watched both screens.");
+    let before = group
+        .iter()
+        .map(|c| c.voice.snapshot().audible)
+        .collect::<Vec<_>>();
+    for p in &mut group[..2] {
+        p.voice.screen.stop();
+    }
+    pump(&mut group, "stop", |p| {
+        p.iter()
+            .all(|c| c.voice.screen.remote.is_empty() && c.voice.screen.watching().is_none())
+    });
+    for _ in 0..100 {
+        for p in &mut group {
+            p.poll();
+        }
+        std::thread::sleep(Duration::from_millis(9));
+    }
+    for (p, was) in group.iter().zip(before) {
+        assert!(p.voice.snapshot().audible > was + 6);
+        assert_eq!(p.voice.snapshot().links.len(), 2);
     }
 }

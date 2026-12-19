@@ -200,6 +200,7 @@ impl Screens {
                     .iter()
                     .take(48)
                     .filter_map(|v| Some((v["id"].as_i64()?, remote(v))))
+                    .filter(|(id, _)| *id != self.wire.local_id)
                     .collect::<BTreeMap<_, _>>();
                 if current.is_some_and(|id| next.get(&id) != self.remote.get(&id)) {
                     self.unwatch()
@@ -207,7 +208,7 @@ impl Screens {
                 self.remote = next;
             }
             "screen-share-started" => {
-                if let Some(id) = id {
+                if let Some(id) = id.filter(|id| *id != self.wire.local_id) {
                     let next = remote(data);
                     if self.watching() == Some(id) && self.remote.get(&id) != Some(&next) {
                         self.unwatch();
@@ -289,6 +290,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let (mut share, media) = Screens::new(
             Wire {
+                local_id: 1,
                 code: "EXAMPLE1".into(),
                 tx,
             },
@@ -344,6 +346,7 @@ mod tests {
         let (tx, _) = mpsc::channel();
         let (mut share, _) = Screens::new(
             Wire {
+                local_id: 1,
                 code: "EXAMPLE1".into(),
                 tx,
             },

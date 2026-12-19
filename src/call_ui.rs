@@ -701,6 +701,7 @@ impl App {
                 self.host.clone(),
                 self.token.clone(),
                 &self.active,
+                self.identity["id"].as_i64().unwrap_or_default(),
                 tx,
                 self.devices.devices.clone(),
                 self.devices.volume,
