@@ -3,6 +3,7 @@
 pub mod audio;
 mod peer;
 pub mod process;
+pub mod screen;
 pub mod test_audio;
 use crate::{
     protocol::{get_json, Command},
@@ -69,6 +70,7 @@ pub struct Voice {
     pub code: String,
     pub name: String,
     pub roster: Vec<Value>,
+    pub screen: screen::Screens,
     pub audio: Arc<Controls>,
     wire: Wire,
     state: Status,
@@ -78,6 +80,7 @@ pub struct Voice {
 }
 impl Drop for Voice {
     fn drop(&mut self) {
+        self.screen.stop();
         if !self.audio.stop.swap(true, Relaxed) {
             self.wire.send("voice-leave", json!({}));
         }
@@ -97,6 +100,10 @@ impl Voice {
             code: code.clone(),
             tx,
         };
+        let (screen, video) = screen::Screens::new(
+            wire.clone(),
+            channel["streams_enabled"] != 0 && channel["streams_enabled"] != false,
+        );
         let audio = Arc::new(Controls::default());
         audio.volume.store(volume.min(200), Relaxed);
         audio.mute.store(devices.listen_only, Relaxed);
@@ -109,13 +116,14 @@ impl Voice {
         let (incoming, rx) = mpsc::channel(512);
         let v = Self {
             code,
-            name: s(channel, "name").to_owned(),
+            name: crate::title(channel),
             wire: wire.clone(),
             state: state.clone(),
             incoming,
             clip: clip.clone(),
             audio: audio.clone(),
             roster: vec![],
+            screen,
             start: Instant::now(),
         };
         std::thread::spawn(move || {
@@ -139,6 +147,7 @@ impl Voice {
                         wire: wire.clone(),
                         audio: audio.clone(),
                         devices,
+                        video,
                         clip,
                         rx,
                     }
@@ -208,6 +217,7 @@ impl Voice {
         if s(data, "channelCode") != self.code && s(data, "code") != self.code {
             return;
         }
+        self.screen.receive(event, data);
         match event {
             "voice-users-update" | "voice-existing-users" => {
                 self.roster = data["users"].as_array().cloned().unwrap_or_default()
@@ -216,7 +226,8 @@ impl Voice {
             | "voice-user-left"
             | "voice-ice-candidate"
             | "voice-offer"
-            | "voice-answer" => {}
+            | "voice-answer"
+            | "renegotiate-screen" => {}
             _ => return,
         }
         if event != "voice-users-update" {
@@ -240,6 +251,7 @@ struct Worker {
     devices: Devices,
     clip: Clip,
     rx: mpsc::Receiver<(String, Value)>,
+    video: screen::Media,
 }
 impl Worker {
     async fn run(
@@ -255,6 +267,7 @@ impl Worker {
             self.audio.clone(),
             track.clone(),
             simulation,
+            self.video.sink,
         )?;
         let mut encoder = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip)
             .map_err(|_| "Opus could not start.")?;
@@ -278,6 +291,11 @@ impl Worker {
         self.wire.send("voice-join", json!({"relay":0}));
         while !self.audio.stop.load(Relaxed) {
             tokio::select! {
+                change=self.video.source.changed()=>{
+                    if change.is_err() {break}
+                    let source=self.video.source.borrow_and_update().clone();
+                    if let Err(e)=room.set_share(source).await{self.state.lock().unwrap().warning=e;}
+                }
                 evt=self.rx.recv()=>{
                     let Some((name,data))=evt else{break};
                     match name.as_str(){
@@ -302,6 +320,9 @@ impl Worker {
                         "voice-offer"|"voice-answer"|"voice-ice-candidate" if joined=>{
                             if let Err(e)=room.signal(&name,&data).await{self.state.lock().unwrap().warning=e;}
                         }
+                        "renegotiate-screen" if joined=>if let Some(id)=data["targetUserId"].as_i64(){
+                            if let Err(e)=room.reoffer_share(id).await{self.state.lock().unwrap().warning=e;}
+                        },
                         "voice-user-left"=>if let Some(id)=data["user"]["id"].as_i64(){room.remove(id).await;},
                         _=>{}
                     }

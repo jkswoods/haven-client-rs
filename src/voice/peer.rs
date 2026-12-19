@@ -1,11 +1,12 @@
+mod video;
 use super::{
     audio::{Controls, FRAME, RATE},
-    Status, Wire,
+    screen, Status, Wire,
 };
 use crate::s;
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{atomic::Ordering::Relaxed, Arc},
 };
 use webrtc::{
@@ -106,6 +107,9 @@ pub struct Room {
     local: Arc<TrackLocalStaticSample>,
     offers: HashMap<i64, String>,
     sequence: u64,
+    retry: HashSet<i64>,
+    sink: screen::Sink,
+    sharing: Option<video::Outgoing>,
 }
 fn fail(_: webrtc::Error) -> String {
     "Voice negotiation failed. Try reconnecting to the channel.".into()
@@ -118,6 +122,7 @@ impl Room {
         audio: Arc<Controls>,
         local: Arc<TrackLocalStaticSample>,
         loopback: bool,
+        sink: screen::Sink,
     ) -> Result<Self, String> {
         let mut engine = MediaEngine::default();
         engine
@@ -128,6 +133,16 @@ impl Room {
                     ..Default::default()
                 },
                 RTPCodecType::Audio,
+            )
+            .map_err(fail)?;
+        engine
+            .register_codec(
+                RTCRtpCodecParameters {
+                    capability: video::codec(),
+                    payload_type: 96,
+                    ..Default::default()
+                },
+                RTPCodecType::Video,
             )
             .map_err(fail)?;
         let registry = register_default_interceptors(Registry::new(), &mut engine).map_err(fail)?;
@@ -152,6 +167,9 @@ impl Room {
             local,
             offers: HashMap::new(),
             sequence: 0,
+            retry: HashSet::new(),
+            sink,
+            sharing: None,
         })
     }
     async fn connection(&mut self, id: i64) -> Result<Arc<RTCPeerConnection>, String> {
@@ -189,10 +207,23 @@ impl Room {
         }));
         let audio = self.audio.clone();
         let status = self.state.clone();
+        let screen = self.sink.clone();
+        let conn = Arc::downgrade(&pc);
         pc.on_track(Box::new(move |remote, _, _| {
             let audio = audio.clone();
+            let screen = screen.clone();
+            let conn = conn.clone();
             let state = status.clone();
             Box::pin(async move {
+                if remote
+                    .codec()
+                    .capability
+                    .mime_type
+                    .eq_ignore_ascii_case(webrtc::api::media_engine::MIME_TYPE_VP8)
+                {
+                    video::read(conn, remote, id, screen, audio);
+                    return;
+                }
                 if !remote
                     .codec()
                     .capability
@@ -256,8 +287,14 @@ impl Room {
         if self.peers.contains_key(&id) {
             return Ok(());
         }
-        let pc = self.connection(id).await?;
+        self.connection(id).await?;
+        self.renegotiate(id).await
+    }
+    async fn send_offer(&mut self, id: i64, pc: Arc<RTCPeerConnection>) -> Result<(), String> {
         let offer = pc.create_offer(None).await.map_err(fail)?;
+        if offer.sdp.len() > 46_000 {
+            return Err("Please rejoin voice to refresh the screen-sharing connection.".into());
+        }
         pc.set_local_description(offer.clone())
             .await
             .map_err(fail)?;
@@ -331,9 +368,21 @@ impl Room {
                 json!({"targetUserId":id,"answer":answer,"offerId":data["offerId"]}),
             );
         }
+        // A new participant may have offered audio only. Answer their offer
+        // first, then add the current share without replacing the audio peer.
+        if self.retry.remove(&id) || self.sharing.as_ref().is_some_and(|o| !o.joined(id)) {
+            self.renegotiate(id).await?;
+        }
+        if let Some(out) = &self.sharing {
+            out.keyframe();
+        }
         Ok(())
     }
     pub async fn remove(&mut self, id: i64) {
+        if let Some(out) = &mut self.sharing {
+            out.remove(id);
+        }
+        self.retry.remove(&id);
         self.queued.remove(&id);
         self.offers.remove(&id);
         if let Some(p) = self.peers.remove(&id) {

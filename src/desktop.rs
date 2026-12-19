@@ -233,7 +233,9 @@ impl Desktop {
         previous.password.clear();
         previous.devices.close();
         previous.board.open = false;
-        if let Some(c) = &previous.call {
+        if let Some(c) = &mut previous.call {
+            c.screen.stop();
+            c.screen.unwatch();
             c.audio.hold(false)
         }
         if !self.current.is_empty() && (previous.connected || previous.rx.is_some()) {
@@ -1081,7 +1083,7 @@ impl eframe::App for Desktop {
     fn clear_color(&self, _: &eg::Visuals) -> [f32; 4] {
         [0.; 4]
     }
-    fn update(&mut self, ctx: &eg::Context, _: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &eg::Context, frame: &mut eframe::Frame) {
         self.poll(ctx);
         let p = if self.active.connected {
             self.active.addons.palette
@@ -1095,6 +1097,7 @@ impl eframe::App for Desktop {
         self.bar(ctx, p);
         self.rail(ctx, p);
         self.active.nav.other_voice = self.parked.values().any(|app| app.call.is_some());
+        self.active.window_handle = crate::voice::screen::ui::parent(frame);
         self.active.render(ctx);
         self.quick_switch(ctx, p);
         self.server_dialog(ctx, p);

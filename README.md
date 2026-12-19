@@ -30,6 +30,16 @@ On Windows, run **Setup** to add Haven Native to the Start menu and create an op
 
 Use **Ctrl** on Windows and Linux or **⌘** on macOS with **K** to jump, **F** to search, **E** for emoji and **Shift+I** to attach an image from the clipboard. Type `:` for emoji suggestions or `@` for mentions.
 
+## Screen sharing in development builds
+
+The **native** branch adds screen sharing to direct WebRTC calls on servers that allow streams. The alpha.3 download above has voice only.
+
+1. Join a call, choose **Share screen** and pick a window or display in the system chooser. Check the private preview and the destination before choosing **Start sharing**. Everyone in the call, including people who join later, can see the share. The client sends video without system sound and leaves your microphone setting unchanged.
+2. Use **Stop sharing** or press **Ctrl+Shift+S** (**⌘+Shift+S** on macOS) in Haven. Leaving voice, disconnecting or switching servers also stops capture.
+3. Choose **Watch** to view someone’s screen alongside chat. Double-click to expand it and press **Esc** to return. Closing the viewer keeps you in voice.
+
+The sender targets up to 720p at 15 frames per second. Select **High detail** for up to 1080p. Capture uses the Windows system picker, the macOS 14+ sharing picker or the Linux desktop portal with PipeWire. [See the viewer in a native call](docs/screen.png).
+
 ## Soundboard in calls and games
 
 **Alt+Shift+S** opens the soundboard outside a text field. In **Sounds**, select a clip and choose **Place on wheel**. Your eight slots and playback volume are saved for this server and account. You can rearrange them under **My wheel**. **Stop** ends playback.
@@ -76,13 +86,13 @@ To try a local script, import [ChannelNote.plugin.js](examples/ChannelNote.plugi
 
 Channel chat includes history, search, drafts, typing indicators, pins, a member list, uploads, downloads and image previews. The client caps attachment transfers at 32 MiB. The server can impose smaller limits.
 
-Forums are read-only. Use another Haven client for creating and managing groups, recovery of lost keys, registration, SSO, video, screen sharing and SFU calls. This alpha has no acoustic echo cancellation. The encryption implementation has interoperability tests and has not undergone an independent audit.
+Forums are read-only. Use another Haven client for creating and managing groups, recovery of lost keys, registration, SSO, webcams and SFU calls. This alpha has no acoustic echo cancellation. The encryption implementation has interoperability tests and has not undergone an independent audit.
 
-We tested against a disposable Haven 4.32.0 server, including two-way Opus audio between native peers and between a native peer and Chromium. Those tests used generated audio on a local network. Hardware microphone quality, internet calls, TURN connectivity and overlay behaviour in individual games still need field testing.
+We tested against a disposable Haven 4.32.0 server, including two-way Opus audio between native peers and between a native peer and Chromium. Screen sharing tests include native peers and the Haven browser client sending and receiving VP8. Those tests used generated video and audio on a local network. Hardware microphone quality, internet calls, TURN connectivity and overlay behaviour in individual games still need field testing.
 
 ## Build and test
 
-Use stable Rust, a C/C++ toolchain and CMake. On Ubuntu, install `libasound2-dev libdbus-1-dev libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake build-essential`. See the [build workflow](.github/workflows/native.yml) for the platform matrix.
+Use stable Rust, a C/C++ toolchain and CMake. On Ubuntu, install `libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev clang libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake build-essential`. See the [build workflow](.github/workflows/native.yml) for the platform matrix.
 
 ```sh
 cargo fmt --check

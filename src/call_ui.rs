@@ -506,7 +506,17 @@ impl App {
         }
     }
     pub fn voice_keys(&mut self, ctx: &eg::Context, foreground: bool) {
-        let Some(c) = &self.call else { return };
+        let Some(c) = &mut self.call else { return };
+        c.screen.poll(ctx, foreground);
+        if foreground
+            && c.screen.live()
+            && ctx.input(|i| i.focused)
+            && ctx.input_mut(|s| {
+                s.consume_key(eg::Modifiers::COMMAND | eg::Modifiers::SHIFT, eg::Key::S)
+            })
+        {
+            c.screen.stop();
+        }
         let snap = c.snapshot();
         if !snap.error.is_empty() {
             self.status = snap.error;
@@ -695,6 +705,10 @@ impl App {
                 self.devices.devices.clone(),
                 self.devices.volume,
             ));
+            if let Some(call) = &mut self.call {
+                call.screen.has_streams |= crate::flag(&self.identity, "isAdmin")
+                    || crate::flag(&self.identity, "is_admin");
+            }
         }
     }
 }

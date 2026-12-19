@@ -181,12 +181,22 @@ impl App {
             }
             self.active = selected;
         }
-        if let Some(c) = &self.call {
+        if let Some(c) = &mut self.call {
             match self.channels.iter().find(|v| s(v, "code") == c.code) {
                 None => self.call = None,
                 Some(ch) if ch["voice_enabled"] == 0 => self.call = None,
-                Some(ch) if ch["soundboard_enabled"] == 0 => c.stop_sound(),
-                _ => {}
+                Some(ch) => {
+                    if ch["soundboard_enabled"] == 0 {
+                        c.stop_sound();
+                    }
+                    c.screen.has_streams = (ch["streams_enabled"] != 0
+                        && ch["streams_enabled"] != false)
+                        || flag(&self.identity, "isAdmin")
+                        || flag(&self.identity, "is_admin");
+                    if !c.screen.has_streams {
+                        c.screen.stop();
+                    }
+                }
             }
         }
     }

@@ -133,6 +133,7 @@ impl Endpoint {
                 Event::Packet(v) if v[0] == "error-msg" => {
                     panic!("Voice rejected by fixture: {}", v[1])
                 }
+                Event::ScreenAck(ack) => self.voice.screen.acknowledge(ack),
                 Event::Packet(v) => self.voice.receive(v[0].as_str().unwrap_or_default(), &v[1]),
                 Event::Failure(msg) => panic!("{msg}"),
                 _ => {}
@@ -667,4 +668,72 @@ fn native_group_round_trip() {
     until(&mut restored, "verified group history", |app| {
         app.can_post() && app.messages.iter().any(|m| matches(&m))
     });
+}
+
+/// Two real native WebRTC endpoints, a generated moving pattern and a
+/// disposable Haven server. The test never opens a screen or microphone.
+#[test]
+#[ignore = "needs two loopback accounts and screen sharing enabled in the test voice channel"]
+fn native_screen_round_trip() {
+    let ctx = crate::eg::Context::default();
+    let mut host = Endpoint::join("HAVEN_TEST_LOGIN");
+    let start = Instant::now();
+    while !host.voice.joined() {
+        host.poll();
+        assert!(start.elapsed() < Duration::from_secs(12));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut guest = Endpoint::join("HAVEN_TEST_SECOND");
+    let until = |a: &mut Endpoint,
+                 b: &mut Endpoint,
+                 what: &str,
+                 condition: fn(&Endpoint, &Endpoint) -> bool| {
+        let start = Instant::now();
+        while !condition(a, b) {
+            a.poll();
+            b.poll();
+            a.voice.screen.poll(&ctx, true);
+            b.voice.screen.poll(&ctx, true);
+            assert!(start.elapsed()<Duration::from_secs(14),
+                "Timed out at {what}, peers {:?} {:?}, live {} {}, remote {} {}, video errors {:?} {:?}, notices {:?} {:?}",
+                a.voice.snapshot().links,b.voice.snapshot().links,a.voice.screen.live(),b.voice.screen.live(),a.voice.screen.remote.len(),b.voice.screen.remote.len(),
+                a.voice.screen.video_error(),b.voice.screen.video_error(),a.voice.screen.message,b.voice.screen.message);
+            std::thread::sleep(Duration::from_millis(9));
+        }
+    };
+    until(&mut host, &mut guest, "audio", |a, b| {
+        a.voice.snapshot().audible >= 8 && b.voice.snapshot().audible >= 8
+    });
+    for i in 0..2 {
+        host.voice.screen.synthetic();
+        until(&mut host, &mut guest, "preview", |a, _| {
+            a.voice.screen.preview().is_some()
+        });
+        assert!(guest.voice.screen.remote.is_empty());
+        let before = guest.voice.snapshot().audible;
+        host.voice.screen.confirm();
+        until(&mut host, &mut guest, "announce", |a, b| {
+            a.voice.screen.live() && !b.voice.screen.remote.is_empty()
+        });
+        assert!(guest.voice.screen.latest().is_none());
+        let author = *guest.voice.screen.remote.keys().next().unwrap();
+        guest.voice.screen.watch(author, &ctx);
+        until(&mut host, &mut guest, "video", |_, b| {
+            b.voice.screen.latest().is_some_and(|v| v.0 >= 7)
+        });
+        let (count, picture) = guest.voice.screen.latest().unwrap();
+        assert_eq!(picture.size, [320, 180]);
+        assert!(picture[(100, 144)].r() > 200 && picture[(270, 144)].b() > 200);
+        assert!(guest.voice.snapshot().audible > before + 4);
+        println!(
+            "Round {} delivered {count} video frames with continuous audio",
+            i + 1
+        );
+        host.voice.screen.stop();
+        until(&mut host, &mut guest, "stop", |_, b| {
+            b.voice.screen.remote.is_empty()
+        });
+        assert!(guest.voice.screen.latest().is_none() && guest.voice.screen.watching().is_none());
+        assert!(!host.voice.screen.live());
+    }
 }

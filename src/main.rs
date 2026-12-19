@@ -82,6 +82,7 @@ struct App {
     identity: Value,
     host: String,
     host_fixed: bool,
+    window_handle: isize,
     user: String,
     password: String,
     accepted: bool,
@@ -166,6 +167,11 @@ impl App {
                     let _ = std::fs::create_dir_all(configuration());
                     let _ = std::fs::write(configuration().join("server"), &self.host);
                     self.status = "Loading channels…".into()
+                }
+            }
+            Event::ScreenAck(ack) => {
+                if let Some(call) = &mut self.call {
+                    call.screen.acknowledge(ack);
                 }
             }
             Event::Packet(v) => self.packet(v[0].as_str().unwrap_or_default(), &v[1]),
@@ -416,6 +422,7 @@ impl App {
             self.profile_dialog(ctx, p);
             self.lightbox(ctx, p);
             self.show_picker(ctx, p);
+            self.screen_modal(ctx, p);
         } else {
             if self.applied.is_none() {
                 theme::Palette::default().apply(ctx);

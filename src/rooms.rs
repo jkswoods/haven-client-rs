@@ -480,38 +480,8 @@ impl App {
                     .desired_height(3.),
             );
         }
-        if self.addons.wheel() && joined {
-            ui.horizontal(|ui| {
-                let width = ui.available_width() - 37.;
-                if w::labeled(
-                    ui,
-                    p,
-                    i::AUDIO_LINES,
-                    "Soundboard",
-                    self.board.open,
-                    width,
-                    30.,
-                )
-                .on_hover_text("Browse sounds for this call")
-                .clicked()
-                {
-                    self.board.open_list();
-                }
-                if w::tool_at(
-                    ui,
-                    p,
-                    i::SQUARE_STOP,
-                    "Stop sound",
-                    false,
-                    28.,
-                    16.,
-                    p.secondary,
-                )
-                .clicked()
-                {
-                    self.board.stop(self.call.as_ref());
-                }
-            });
+        if joined {
+            self.call_actions(ui, p);
         }
         if leave {
             self.call = None;
@@ -790,6 +760,11 @@ impl App {
             && self.active["voice_enabled"] != 0
             && self.active["voice_enabled"] != false;
         let voice = self.call.is_some();
+        let share = (narrow || self.nav.folded)
+            && self.call.as_ref().is_some_and(|call| {
+                call.joined() && call.screen.has_streams && !call.screen.live()
+            });
+        let sounds = self.addons.wheel() && (!voice || narrow || self.nav.folded);
         let mut find_key = false;
         if ui.memory(|m| m.top_modal_layer().is_none())
             && ui.input_mut(|s| s.consume_key(eg::Modifiers::COMMAND, eg::Key::F))
@@ -824,11 +799,8 @@ impl App {
             let tight = available < 435.;
             let controls = (if voice || voice_ok { 34. } else { 0. })
                 + (if dm { 34. } else { 0. })
-                + if !tight && self.addons.wheel() {
-                    34.
-                } else {
-                    0.
-                };
+                + (if share { 34. } else { 0. })
+                + if !tight && sounds { 34. } else { 0. };
             let find_w = if show_find && !tight {
                 (available * 0.21).clamp(112., 180.)
             } else {
@@ -937,8 +909,14 @@ impl App {
                 {
                     self.dm.show(&self.active)
                 }
+                if share && w::tool(ui, p, i::MONITOR, "Share a window or display", false).clicked()
+                {
+                    if let Some(c) = &mut self.call {
+                        c.screen.choose(ui.ctx(), self.window_handle);
+                    }
+                }
                 if !tight
-                    && self.addons.wheel()
+                    && sounds
                     && w::tool(
                         ui,
                         p,
@@ -1083,6 +1061,7 @@ impl App {
                 )
                 .show(ctx, |ui| self.right_panel(ui, p));
         }
+        self.screen_panel(ctx, p);
         self.message_area(ctx, p, layout);
         if narrow && self.nav.narrow {
             let r = eg::Modal::new("rooms-drawer".into())

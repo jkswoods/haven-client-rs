@@ -109,6 +109,9 @@ pub struct Board {
     idle: Option<Instant>,
 }
 impl Board {
+    pub fn playing(&self) -> bool {
+        self.playback.is_some()
+    }
     pub fn open_list(&mut self) {
         self.open = true;
         self.tab = Tab::Library;

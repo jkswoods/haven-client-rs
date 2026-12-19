@@ -8,8 +8,71 @@ pub type Command = (&'static str, Value);
 pub enum Event {
     Login(Value),
     Packet(Value),
+    ScreenAck(ScreenAck),
     Failure(String),
 }
+/// Acknowledgements are separate from ordinary events. A stale reply must
+/// never grant permission to a new capture or to a different voice room.
+#[derive(Debug, PartialEq)]
+pub struct ScreenAck {
+    pub code: String,
+    pub stream: String,
+    pub decision: Result<(), &'static str>,
+}
+
+#[derive(Default)]
+struct Acknowledgements {
+    sequence: u64,
+    pending: Option<(String, String)>,
+}
+impl Acknowledgements {
+    fn encode(&mut self, event: &str, data: Value) -> String {
+        if event == "screen-share-started" {
+            if let (Some(code), Some(stream)) = (data["code"].as_str(), data["streamId"].as_str()) {
+                self.sequence += 1;
+                self.pending = Some((code.into(), stream.into()));
+                return format!("42{}{}", self.sequence, json!([event, data]));
+            }
+        } else if matches!(event, "screen-share-stopped" | "voice-leave")
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|(code, _)| data["code"] == *code)
+        {
+            self.pending = None;
+        }
+        format!("42{}", json!([event, data]))
+    }
+
+    fn screen(&mut self, data: &str) -> Option<ScreenAck> {
+        let (id, _) = data.split_once('[')?;
+        if id.len() > 16
+            || !id.bytes().all(|c| c.is_ascii_digit())
+            || id.parse::<u64>().ok()? != self.sequence
+        {
+            return None;
+        }
+        let (code, stream) = self.pending.take()?;
+        let response: [Value; 1] = serde_json::from_str(&data[id.len()..]).ok()?;
+        let reply = &response[0];
+        let decision = if reply["ok"] == true {
+            Ok(())
+        } else {
+            Err(match reply["error"].as_str() {
+                Some("streams_disabled") => "Screen sharing is disabled in this channel.",
+                Some("rate_limited") => "Wait a moment before sharing again.",
+                Some("not_in_voice") => "Rejoin the call before sharing.",
+                _ => "This server did not allow screen sharing.",
+            })
+        };
+        Some(ScreenAck {
+            code,
+            stream,
+            decision,
+        })
+    }
+}
+
 pub fn origin(s: &str) -> Result<String, String> {
     let s = s.trim();
     let u = url::Url::parse(&if s.contains("://") {
@@ -120,6 +183,7 @@ pub fn session(
     .map_err(|_| "Socket configuration failed.")?;
     let fail = |_| "Connection lost. Please reconnect.".to_string();
     let mut active = std::time::Instant::now();
+    let mut acks = Acknowledgements::default();
     let mut liveness = Duration::from_secs(22);
     loop {
         if active.elapsed() > liveness {
@@ -128,7 +192,7 @@ pub fn session(
         loop {
             match rx.try_recv() {
                 Ok((event, data)) => sock
-                    .send(Message::Text(format!("42{}", json!([event, data])).into()))
+                    .send(Message::Text(acks.encode(event, data).into()))
                     .map_err(fail)?,
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -165,6 +229,12 @@ pub fn session(
                 .map_err(fail)?
         } else if s.starts_with("44") || s.starts_with("41") {
             return Err("Session rejected. Sign in again.".into());
+        } else if let Some(data) = s.strip_prefix("43") {
+            if let Some(ack) = acks.screen(data) {
+                if tx.send(Event::ScreenAck(ack)).is_err() {
+                    return Ok(());
+                }
+            }
         } else if let Some(data) = s.strip_prefix("42") {
             if let Ok(v) = serde_json::from_str::<Value>(data) {
                 if tx.send(Event::Packet(v)).is_err() {
@@ -177,6 +247,36 @@ pub fn session(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_live_screen_request_can_be_acknowledged() {
+        let mut a = Acknowledgements::default();
+        let start = |id: &str| json!({"code":"EXAMPLE1","streamId":id,"hasAudio":false});
+        assert!(a
+            .encode("screen-share-started", start("one"))
+            .starts_with("421["));
+        assert!(a.encode("voice-join", json!({})).starts_with("42["));
+        a.encode("screen-share-stopped", start("one"));
+        assert!(a.screen(r#"1[{"ok":true}]"#).is_none());
+        a.encode("screen-share-started", start("two"));
+        a.encode("screen-share-started", start("three"));
+        assert!(a.screen(r#"2[{"ok":true}]"#).is_none());
+        assert!(a.screen(r#"3[{"ok":"true"}]"#).unwrap().decision.is_err());
+        a.encode("screen-share-started", start("four"));
+        let reply = a.screen(r#"4[{"ok":true,"viewerIds":[]}]"#).unwrap();
+        assert_eq!(reply.stream, "four");
+        assert_eq!(reply.code, "EXAMPLE1");
+        assert!(reply.decision.is_ok());
+        assert!(a.screen(r#"4[{"ok":true}]"#).is_none());
+        a.encode("screen-share-started", start("five"));
+        assert!(a
+            .screen(r#"5[{"ok":false,"error":"streams_disabled"}]"#)
+            .unwrap()
+            .decision
+            .is_err());
+        a.encode("screen-share-started", start("six"));
+        a.encode("voice-leave", json!({"code":"EXAMPLE1"}));
+        assert!(a.screen(r#"6[{"ok":true}]"#).is_none());
+    }
     #[test]
     fn addresses() {
         assert_eq!(

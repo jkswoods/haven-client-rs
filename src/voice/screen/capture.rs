@@ -1,0 +1,299 @@
+//! The native chooser, capture object and encoder live on a dedicated thread.
+//! A local preview has no WebRTC sender. The first public frame is a fresh
+//! keyframe, encoded only after the server accepted the explicit share.
+use super::frame::{self, Frame, Result, FPS};
+use crate::eg;
+use ring::rand::{SecureRandom, SystemRandom};
+use scrcap::{CaptureConfig, CaptureDescriptor, Target, VideoConfig, VideoFrame};
+use std::{
+    sync::{
+        atomic::{
+            AtomicBool, AtomicUsize,
+            Ordering::{AcqRel, Acquire, Release},
+        },
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::mpsc;
+use webrtc::media::Sample;
+
+const WAIT: Duration = Duration::from_millis(60);
+const PERIOD: Duration = Duration::from_millis(1000 / FPS as u64);
+
+pub(in crate::voice) struct Source {
+    pub id: String,
+    closed: AtomicBool,
+    live: AtomicBool,
+    detail: AtomicBool,
+    refresh: AtomicBool,
+    peers: AtomicUsize,
+    first: Mutex<Option<Arc<eg::ColorImage>>>,
+    error: Mutex<Option<&'static str>>,
+    tx: mpsc::Sender<Sample>,
+    rx: Mutex<Option<mpsc::Receiver<Sample>>>,
+}
+
+impl Source {
+    fn new() -> Result<Arc<Self>> {
+        let mut bytes = [0; 16];
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .map_err(|_| "Couldn’t start a new share.")?;
+        let id = format!("screen-{:032x}", u128::from_le_bytes(bytes));
+        let (tx, rx) = mpsc::channel(2);
+        Ok(Arc::new(Self {
+            id,
+            closed: false.into(),
+            live: false.into(),
+            detail: false.into(),
+            refresh: true.into(),
+            peers: 0.into(),
+            first: Mutex::default(),
+            error: Mutex::default(),
+            tx,
+            rx: Mutex::new(Some(rx)),
+        }))
+    }
+
+    pub fn pick(parent: isize, ctx: eg::Context) -> Result<Arc<Self>> {
+        #[cfg(target_os = "windows")]
+        let target = if parent != 0 {
+            Target::Pick(parent)
+        } else {
+            return Err("Reopen Haven to choose a screen.");
+        };
+        #[cfg(not(target_os = "windows"))]
+        let target = {
+            let _ = parent;
+            Target::Pick
+        };
+        let source = Self::new()?;
+        let worker = source.clone();
+        std::thread::Builder::new()
+            .name("share-capture".into())
+            .stack_size(6 * 1024 * 1024)
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    worker.system(target, &ctx)
+                }))
+                .unwrap_or(Err(
+                    "Capture ended unexpectedly. Choose a source to try again.",
+                ));
+                worker.finish(result);
+                ctx.request_repaint();
+            })
+            .map_err(|_| "Couldn’t start the screen chooser.")?;
+        Ok(source)
+    }
+    fn system(&self, target: Target, ctx: &eg::Context) -> Result<()> {
+        use scrcap::error::CaptureError;
+        let config = CaptureConfig {
+            video: VideoConfig {
+                target,
+                fps: Some(FPS),
+                hide: vec![],
+                channel_capacity: 1,
+            },
+            audio: None,
+        };
+        let capture = match config.create() {
+            Ok(c) => c,
+            Err(CaptureError::Cancelled) => return Ok(()),
+            Err(CaptureError::PermissionDenied) => {
+                return Err(
+                    "Screen recording permission was denied. Check your system privacy settings.",
+                )
+            }
+            Err(CaptureError::Unsupported(_)) if cfg!(target_os = "macos") => {
+                return Err("The system sharing picker needs macOS 14 or newer.")
+            }
+            Err(_) if cfg!(target_os = "linux") => {
+                return Err("Couldn’t open screen capture. Check your desktop portal and PipeWire.")
+            }
+            Err(_) => return Err(
+                "Couldn’t open screen capture. Check permissions and choose a different source.",
+            ),
+        };
+        let frames = capture.video();
+        let mut pump = Pump::default();
+        let open = Instant::now();
+        while !self.closed() {
+            match frames.recv_timeout(WAIT) {
+                Ok(frame) => pump.step(self, Some(frame), ctx)?,
+                Err(e) if e.is_timeout() => {
+                    if !pump.seen && open.elapsed() > Duration::from_secs(12) {
+                        return Err("No preview arrived. Choose a different source.");
+                    }
+                    pump.step(self, None, ctx)?;
+                }
+                Err(_) => break,
+            }
+        }
+        Ok(())
+    }
+    fn finish(&self, result: Result<()>) {
+        if let Err(e) = result {
+            *self.error.lock().unwrap() = Some(e);
+        }
+        self.close();
+    }
+    pub fn close(&self) {
+        self.closed.store(true, Release);
+        self.live.store(false, Release);
+        self.first.lock().unwrap().take();
+    }
+    pub fn start(&self, detail: bool) {
+        self.detail.store(detail, Release);
+        self.first.lock().unwrap().take();
+        self.live.store(true, Release);
+    }
+    pub fn live(&self) -> bool {
+        self.live.load(Acquire) && !self.closed()
+    }
+    pub fn closed(&self) -> bool {
+        self.closed.load(Acquire)
+    }
+    pub fn error(&self) -> Option<&'static str> {
+        *self.error.lock().unwrap()
+    }
+    pub fn preview(&self) -> Option<Arc<eg::ColorImage>> {
+        self.first.lock().unwrap().clone()
+    }
+    pub fn subscribe(&self) -> Option<mpsc::Receiver<Sample>> {
+        self.rx.lock().unwrap().take()
+    }
+    pub fn keyframe(&self) {
+        self.refresh.store(true, Release)
+    }
+    pub fn peers(&self, count: usize) {
+        if self.peers.swap(count, AcqRel) != count {
+            self.keyframe()
+        }
+    }
+    #[cfg(test)]
+    pub fn synthetic() -> Arc<Self> {
+        let source = Self::new().unwrap();
+        let worker = source.clone();
+        let ctx = eg::Context::default();
+        std::thread::spawn(move || {
+            let mut pump = Pump::default();
+            let mut input = frame::fixture(320, 180);
+            let mut tick = 0;
+            while !worker.closed() {
+                let offset = (tick % 145 + 10) * 320 * 4;
+                input.vframe[offset..offset + 180].fill(235);
+                pump.step(&worker, Some(input.clone()), &ctx).unwrap();
+                tick += 1;
+                std::thread::sleep(PERIOD);
+            }
+        });
+        source
+    }
+}
+
+#[derive(Default)]
+struct Pump {
+    frame: Frame,
+    encoder: Option<vp8_encoder::Encoder>,
+    last: Option<Instant>,
+    seen: bool,
+    // Static desktops can stop issuing frames. Keep the most recent input
+    // in memory so a late joiner can still receive an immediate keyframe.
+    latest: Option<VideoFrame>,
+}
+impl Pump {
+    fn step(
+        &mut self,
+        source: &Source,
+        input: Option<VideoFrame>,
+        ctx: &eg::Context,
+    ) -> Result<()> {
+        if source.closed() {
+            return Ok(());
+        }
+        let changed = input.is_some();
+        if changed {
+            self.latest = input;
+        }
+        let Some(input) = self.latest.as_ref() else {
+            return Ok(());
+        };
+        if !self.seen {
+            self.frame.update(input, false)?;
+            *source.first.lock().unwrap() = Some(Arc::new(frame::display(self.frame.picture()?)?));
+            self.seen = true;
+            ctx.request_repaint();
+        }
+        if !source.live() || source.peers.load(Acquire) == 0 {
+            return Ok(());
+        }
+        let now = Instant::now();
+        let elapsed = self.last.map_or(PERIOD, |t| now.duration_since(t));
+        let force = source.refresh.load(Acquire);
+        if self.last.is_some()
+            && (elapsed < PERIOD / 2 || (!changed && !force && elapsed < Duration::from_secs(1)))
+        {
+            return Ok(());
+        }
+        // Reserve before encoding. If transport is busy, do not advance the
+        // prediction chain with a frame that can never reach the receivers.
+        let Ok(permit) = source.tx.try_reserve() else {
+            source.keyframe();
+            return Ok(());
+        };
+        let old = self.frame.size;
+        self.frame.update(input, source.detail.load(Acquire))?;
+        if old != self.frame.size || self.encoder.is_none() {
+            self.encoder = Some(self.frame.encoder()?);
+        }
+        let encoder = self.encoder.as_mut().unwrap();
+        let force = source.refresh.swap(false, AcqRel);
+        let picture = self.frame.picture()?;
+        if let Some(output) = encoder
+            .encode(&picture, force)
+            .map_err(|_| "Couldn’t encode this screen.")?
+        {
+            if output.data.len() > frame::MAX_BYTES {
+                return Err("The frame is too large to share.");
+            }
+            if source.live() {
+                permit.send(Sample {
+                    data: output.data.into(),
+                    duration: elapsed.min(Duration::from_secs(1)),
+                    ..Default::default()
+                });
+                self.last = Some(now);
+            }
+        } else if force {
+            source.keyframe();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn local_review_is_private_and_stop_revokes_the_source() {
+        let source = Source::new().unwrap();
+        let ctx = eg::Context::default();
+        let mut rx = source.subscribe().unwrap();
+        let mut pump = Pump::default();
+        source.peers(1);
+        pump.step(&source, Some(frame::fixture(160, 90)), &ctx)
+            .unwrap();
+        assert!(source.preview().is_some());
+        assert!(rx.try_recv().is_err());
+        source.start(false);
+        pump.step(&source, None, &ctx).unwrap();
+        assert_eq!(frame::keyframe(&rx.try_recv().unwrap().data), Ok(true));
+        source.close();
+        assert!(!source.live());
+        assert!(source.preview().is_none());
+        pump.step(&source, Some(frame::fixture(320, 180)), &ctx)
+            .unwrap();
+        assert!(rx.try_recv().is_err());
+    }
+}
