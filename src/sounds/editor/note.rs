@@ -21,6 +21,10 @@ impl Note {
         upload::wave(cut.samples(), 1).map(Into::into)
     }
     #[cfg(test)]
+    pub(crate) fn recording_seconds(&self) -> Option<f32> {
+        self.editor.recording.as_ref().map(Recording::seconds)
+    }
+    #[cfg(test)]
     pub(crate) fn fixture(samples: Vec<f32>) -> Pending {
         let mut note = Self::default();
         note.editor.cut = Some(Cut::microphone(samples, 4096).unwrap());

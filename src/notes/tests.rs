@@ -80,11 +80,34 @@ fn record_trim_preview_attach_and_remove_in_a_small_window_without_sending() {
     click(&mut app, &ctx, &i::MIC.to_string());
     assert!(app.note.is_some() && app.files.pending.is_none());
     click(&mut app, &ctx, "Start recording");
-    std::thread::sleep(Duration::from_millis(690));
+    // The test microphone starts with 250 ms of silence. Wait for samples
+    // delivered by the recorder thread, including on a busy CI runner.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        render(&mut app, &ctx, vec![]);
+        let recorded = app
+            .note
+            .as_ref()
+            .and_then(|note| note.recording_seconds())
+            .expect("recorder closed before stop");
+        if recorded >= 0.64 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "recorded only {recorded} s");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     click(&mut app, &ctx, "Stop & trim");
-    let start = Instant::now();
-    while !labels(&mut app, &ctx).contains_key("Attach") {
-        assert!(start.elapsed() < Duration::from_secs(3));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let visible = labels(&mut app, &ctx);
+        if visible.contains_key("Attach") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "missing Attach after stop, visible labels {:?}",
+            visible.keys()
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     click(&mut app, &ctx, "Reset");
