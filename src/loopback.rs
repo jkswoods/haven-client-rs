@@ -192,6 +192,38 @@ fn native_voice_round_trip() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+    // Silencing this participant affects only local playout. Their incoming
+    // packets continue and our own outgoing voice stays audible.
+    let id = *a.voice.snapshot().quality.keys().next().unwrap();
+    let before = (a.voice.snapshot().audible, b.voice.snapshot().audible);
+    a.voice.set_level(
+        id,
+        crate::voice::Level {
+            volume: 70,
+            muted: true,
+        },
+    );
+    a.pump_for(&mut b, 400, true);
+    assert!(a.voice.snapshot().audible > before.0 + 4);
+    assert!(b.voice.snapshot().audible > before.1 + 4);
+    assert!(a
+        .voice
+        .audio
+        .mixer
+        .lock()
+        .unwrap()
+        .loopback_samples()
+        .is_empty());
+    a.voice.set_level(id, Default::default());
+    a.pump_for(&mut b, 180, true);
+    assert!(!a
+        .voice
+        .audio
+        .mixer
+        .lock()
+        .unwrap()
+        .loopback_samples()
+        .is_empty());
     a.voice.mute(true);
     assert!(crate::sounds::Board::fixture_playback(&a.voice, false).is_err());
     let mut run = |ms| {

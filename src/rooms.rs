@@ -242,21 +242,22 @@ impl App {
     }
     fn room_voice(&self, ui: &mut eg::Ui, p: Palette, ch: &Value) -> Option<(i64, eg::Rect)> {
         let list = ch["voiceUsers"].as_array().filter(|a| !a.is_empty())?;
-        let snap = self
-            .call
-            .as_ref()
-            .filter(|v| ch["code"] == v.code)
-            .map(|v| v.snapshot());
+        let call = self.call.as_ref().filter(|v| ch["code"] == v.code);
+        let snap = call.map(|v| v.snapshot());
         let mut chosen = None;
         for user in list.iter().take(24) {
             let (rect, r) =
                 ui.allocate_exact_size(eg::vec2(ui.available_width(), 27.), eg::Sense::click());
             let id = user["id"].as_i64();
-            let speaking = id.is_some_and(|id| {
-                snap.as_ref()
-                    .and_then(|s| s.last_sound.get(&id))
-                    .is_some_and(|v| v.elapsed().as_millis() < 390)
-            });
+            let peer = call.zip(id.filter(|uid| self.identity["id"] != *uid));
+            let muted =
+                peer.is_some_and(|(c, id)| c.audio.mixer.lock().unwrap().level(id).silent());
+            let speaking = !muted
+                && id.is_some_and(|id| {
+                    snap.as_ref()
+                        .and_then(|s| s.last_sound.get(&id))
+                        .is_some_and(|v| v.elapsed().as_millis() < 390)
+                });
             let center = rect.left_center() + eg::vec2(40., 0.);
             let avatar = self.person(&user["id"]).unwrap_or(user);
             if r.hovered() {
@@ -285,11 +286,13 @@ impl App {
                 if speaking { p.success } else { p.muted },
                 false,
             );
-            if flag(user, "isMuted") || flag(user, "isDeafened") {
+            if muted || flag(user, "isMuted") || flag(user, "isDeafened") {
                 w::icon(
                     ui.painter(),
                     rect.right_center() - eg::vec2(15., 0.),
-                    if flag(user, "isDeafened") {
+                    if muted {
+                        i::VOLUME_X
+                    } else if flag(user, "isDeafened") {
                         i::HEADPHONE_OFF
                     } else {
                         i::MIC_OFF
@@ -298,8 +301,33 @@ impl App {
                     p.muted,
                 );
             }
-            if w::hand(r).clicked() {
+            if let Some((call, id)) = peer {
+                r.context_menu(|ui| {
+                    ui.set_width(276.);
+                    ui.label(bold(preview(display(user), 30), 14.));
+                    ui.label(
+                        R::new(if muted {
+                            "Muted for you"
+                        } else {
+                            "Only affects what you hear"
+                        })
+                        .size(12.)
+                        .color(p.muted),
+                    );
+                    w::dim(p).inner_margin(5).show(ui, |ui| {
+                        crate::call_ui::participant_controls(ui, p, call, id);
+                    });
+                });
+            }
+            let r = w::hand(r);
+            if r.clicked() {
                 chosen = id.map(|uid| (uid, rect))
+            } else if peer.is_some() {
+                r.on_hover_text(if muted {
+                    "Muted for you · Right-click to adjust"
+                } else {
+                    "Right-click for volume and mute"
+                });
             }
         }
         chosen
@@ -713,19 +741,21 @@ impl App {
         }
     }
     fn sidebar(&mut self, ui: &mut eg::Ui, p: Palette, layout: Layout) {
+        // Reserve the server header before the texture arrives so the
+        // channel or caller under the pointer stays put.
+        let has_banner = !self.nav.banner.is_empty();
         let banner = self.profile_picture(ui.ctx(), &self.nav.banner, 550);
+        let fg = if banner.is_some() { C::WHITE } else { p.text };
         let (rect, r) = ui.allocate_exact_size(
-            eg::vec2(
-                ui.available_width(),
-                if banner.is_some() { 86. } else { 44. },
-            ),
+            eg::vec2(ui.available_width(), if has_banner { 86. } else { 44. }),
             eg::Sense::click(),
         );
         if let Some(tex) = banner {
             w::picture(ui.painter(), rect, &tex, 9);
             ui.painter().rect_filled(rect, 9, C::from_black_alpha(100));
-        } else if r.hovered() {
-            ui.painter().rect_filled(rect, 7, p.hover);
+        } else if has_banner || r.hovered() {
+            ui.painter()
+                .rect_filled(rect, 7, if r.hovered() { p.hover } else { p.card });
         }
         let title = self.nav.server.clone();
         let server = if title.is_empty() {
@@ -738,11 +768,6 @@ impl App {
         if rect.height() > 50. {
             label.min.y = label.max.y - 38.;
         }
-        let fg = if rect.height() > 50. {
-            C::WHITE
-        } else {
-            p.text
-        };
         room_label(ui, label, server, 16., fg, true);
         w::icon(
             ui.painter(),

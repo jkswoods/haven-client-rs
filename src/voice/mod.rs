@@ -2,6 +2,8 @@
 //! travels on the authenticated Haven connection, outside the plugin runtime.
 pub mod audio;
 pub mod effects;
+mod levels;
+pub use levels::Level;
 mod peer;
 pub mod process;
 mod reception;
@@ -16,7 +18,11 @@ use audio::{Block, Controls, FRAME, RATE};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{atomic::Ordering::Relaxed, mpsc::Sender, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc::Sender,
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
@@ -77,6 +83,7 @@ pub struct Voice {
     pub roster: Vec<Value>,
     pub screen: screen::Screens,
     pub audio: Arc<Controls>,
+    levels_dirty: AtomicBool,
     wire: Wire,
     state: Status,
     incoming: mpsc::Sender<(String, Value)>,
@@ -89,9 +96,21 @@ impl Drop for Voice {
         if !self.audio.stop.swap(true, Relaxed) {
             self.wire.send("voice-leave", json!({}));
         }
+        let _ = self.save_levels();
     }
 }
 impl Voice {
+    pub fn set_level(&self, id: i64, level: Level) {
+        self.audio.mixer.lock().unwrap().set_level(id, level);
+        self.levels_dirty.store(true, Relaxed);
+    }
+    pub fn save_levels(&self) -> std::io::Result<()> {
+        if self.levels_dirty.swap(false, Relaxed) {
+            let levels = self.audio.mixer.lock().unwrap().levels.clone();
+            levels.save()?;
+        }
+        Ok(())
+    }
     pub fn start(
         host: String,
         token: String,
@@ -112,6 +131,8 @@ impl Voice {
             channel["streams_enabled"] != 0 && channel["streams_enabled"] != false,
         );
         let audio = Arc::new(Controls::default());
+        let levels = levels::Levels::load(&host, local_id);
+        audio.mixer.lock().unwrap().levels = levels;
         audio.volume.store(volume.min(200), Relaxed);
         audio.mute.store(devices.listen_only, Relaxed);
         audio.push_mode.store(devices.input.push, Relaxed);
@@ -129,6 +150,7 @@ impl Voice {
             incoming,
             clip: clip.clone(),
             audio: audio.clone(),
+            levels_dirty: AtomicBool::new(false),
             roster: vec![],
             screen,
             start: Instant::now(),

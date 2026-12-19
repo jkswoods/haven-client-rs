@@ -1,5 +1,6 @@
 //! Physical devices run at their native rate. Network audio is 48 kHz mono.
 //! The callbacks never wait on the network. Overflow drops old playback data.
+use super::levels::{Level, Levels};
 use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
@@ -94,7 +95,7 @@ impl Controls {
 struct Playout {
     buf: VecDeque<f32>,
     ready: bool,
-    gain: Option<f32>,
+    level: Level,
 }
 /// A seekable local file. Only its dedicated output stream owns this
 /// cursor. No part of the call encoder or microphone path reads it.
@@ -131,6 +132,7 @@ pub struct Mixer {
     pub local: Option<LocalFile>,
     pub preview: VecDeque<f32>,
     peers: HashMap<i64, Playout>,
+    pub(super) levels: Levels,
     phase: u64,
     output_rate: u32,
     prev: f32,
@@ -138,24 +140,31 @@ pub struct Mixer {
 }
 impl Mixer {
     pub fn clear(&mut self) {
-        // Discard queued sound on deafen without losing personal levels.
-        self.peers.retain(|_, p| {
-            p.buf.clear();
-            p.ready = false;
-            p.gain.is_some()
-        });
+        // Only queued audio is discarded. Personal levels survive deafen.
+        self.peers.clear();
         self.local = None;
         self.preview.clear();
         self.prev = 0.;
         self.next = 0.;
         self.phase = 0;
     }
-    pub fn set_volume(&mut self, id: i64, percent: u32) {
-        self.peers.entry(id).or_default().gain =
-            (percent != 100).then(|| percent.min(200) as f32 * 0.01);
+    pub fn level(&self, id: i64) -> Level {
+        self.peers
+            .get(&id)
+            .map(|p| p.level)
+            .unwrap_or_else(|| self.levels.get(id))
     }
-    pub fn volume(&self, id: i64) -> u32 {
-        (self.peers.get(&id).and_then(|p| p.gain).unwrap_or(1.) * 100.).round() as u32
+    pub(super) fn set_level(&mut self, id: i64, mut level: Level) {
+        level.volume = level.volume.min(200);
+        self.levels.set(id, level);
+        if let Some(peer) = self.peers.get_mut(&id) {
+            // Never play old buffered speech on unmute.
+            if peer.level.silent() != level.silent() {
+                peer.buf.clear();
+                peer.ready = false;
+            }
+            peer.level = level;
+        }
     }
     pub fn remove(&mut self, id: i64) {
         self.peers.remove(&id);
@@ -167,7 +176,13 @@ impl Mixer {
             .is_none_or(|p| !p.ready || p.buf.len() >= 16 * RATE as usize / 1000)
     }
     fn push(&mut self, id: i64, data: &[f32]) {
-        let p = self.peers.entry(id).or_default();
+        let p = self.peers.entry(id).or_insert_with(|| Playout {
+            level: self.levels.get(id),
+            ..Default::default()
+        });
+        if p.level.silent() {
+            return;
+        }
         p.buf.extend(data.iter().copied());
         // Cap the jitter buffer at 200 ms, returning to an 80 ms cushion on overflow.
         if p.buf.len() > FRAME * 10 {
@@ -200,7 +215,7 @@ impl Mixer {
         pcm[count..].fill(0.);
         for peer in self.peers.values_mut().filter(|p| p.ready) {
             let n = pcm.len().min(peer.buf.len());
-            let gain = peer.gain.unwrap_or(1.);
+            let gain = peer.level.gain();
             if gain > 0. && n > 0 {
                 let (front, back) = peer.buf.as_slices();
                 let first = front.len().min(n);
@@ -463,7 +478,13 @@ mod tests {
         for rate in [8000, 16_000, 22050, 44_100, 48_000, 88_200, 96_000, 192_000] {
             let mut mix = Mixer::default();
             mix.push(1, &source);
-            mix.set_volume(1, 150);
+            mix.set_level(
+                1,
+                Level {
+                    volume: 150,
+                    muted: false,
+                },
+            );
             let frames = source.len() * rate as usize / RATE as usize;
             let mut buf = vec![0_f32; 2 * frames];
             let mut offset = 0;
@@ -497,17 +518,42 @@ mod tests {
         mix.push(1, &input[2 * FRAME..3 * FRAME]);
         assert!(mix.can_wait(1));
         mix.push(2, &[0.8; FRAME * 2]);
-        mix.set_volume(2, 0);
+        mix.set_level(
+            2,
+            Level {
+                volume: 0,
+                muted: false,
+            },
+        );
         let mut out = [0.; 1000];
         mix.mix_into(&mut out);
         assert_eq!(&out[..], &input[1500..2500]);
-        assert_eq!(mix.peers[&2].buf.len(), 2 * FRAME - out.len());
+        assert!(mix.peers[&2].buf.is_empty());
+        mix.push(2, &[0.8; FRAME * 2]);
+        assert!(mix.peers[&2].buf.is_empty());
+        mix.set_level(2, Level::default());
+        let mut unmuted = [0_f32; 8];
+        mix.mix_into(&mut unmuted);
+        assert_eq!(unmuted, &input[2500..2508]);
+        mix.set_level(
+            2,
+            Level {
+                muted: true,
+                ..Level::default()
+            },
+        );
         mix.preview.extend([0.5; 3]);
-        mix.set_volume(1, 55);
+        mix.set_level(
+            1,
+            Level {
+                volume: 55,
+                muted: false,
+            },
+        );
         mix.render(&mut out[..2], 1, 44_100, 1.);
         mix.clear();
-        assert_eq!(mix.volume(1), 55);
-        assert_eq!(mix.volume(2), 0);
+        assert_eq!(mix.level(1).volume, 55);
+        assert!(mix.level(2).silent());
         mix.render(&mut out, 1, 48_000, 1.);
         assert!(out.iter().all(|&x| x == 0.));
         mix.push(1, &[1.; FRAME * 2]);

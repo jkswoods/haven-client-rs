@@ -85,7 +85,9 @@ Use **Test my voice** to listen to a four-second sample privately. During a call
 
 ## Call quality in development builds
 
-Open **Voice settings → In call** to check incoming audio for each participant. Hover the status for recent packet gaps, reordering and jitter. A gap counts even when Opus repairs it. The indicator updates as packets arrive and clears after a pause. It measures the sound coming to your device. It can’t tell you how others hear your microphone.
+Right-click a caller in the channel list to change their volume or mute them just for you. Click the speaker again to restore their level, or use the reset arrow for 100%. Haven remembers these choices locally for your account on this server.
+
+Open **Voice settings → In call** to adjust everyone’s volume and check incoming audio for each participant. Hover the status for recent packet gaps, reordering and jitter. A gap counts even when Opus repairs it. The indicator updates as packets arrive and clears after a pause. It measures the sound coming to your device. It can’t tell you how others hear your microphone.
 
 ## Push to talk in games
 

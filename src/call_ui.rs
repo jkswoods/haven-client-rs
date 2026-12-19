@@ -1,7 +1,7 @@
 use crate::{
     configuration, eg, flag, icons as i, s,
     theme::{bold, Palette},
-    voice::{audio, effects::Preset, process::Suppression, test_audio, Devices, Voice},
+    voice::{audio, effects::Preset, process::Suppression, test_audio, Devices, Level, Voice},
     widgets as w, App, R,
 };
 use serde::{Deserialize, Serialize};
@@ -78,6 +78,29 @@ impl Default for CallSettings {
     }
 }
 impl CallSettings {
+    fn reset_tab(&mut self) {
+        let v = Saved::default();
+        match self.tab {
+            0 => {
+                self.devices.mic.clear();
+                self.devices.output.clear();
+                self.devices.listen_only = v.devices.listen_only;
+                self.devices.input.gain = v.devices.input.gain;
+                self.volume = v.volume;
+            }
+            1 => {
+                // Reset the filters without opening a push-to-talk mic.
+                let previous = self.devices.input;
+                self.devices.input = v.devices.input;
+                self.devices.input.push = previous.push;
+                self.devices.input.gain = previous.gain;
+                self.devices.input.effect = previous.effect;
+            }
+            2 => self.devices.input.effect = Default::default(),
+            _ => {}
+        }
+        self.binding = false;
+    }
     pub fn global_talk(&self) -> bool {
         self.devices.input.push && self.global_key.is_some()
     }
@@ -660,6 +683,35 @@ fn select(ui: &mut eg::Ui, id: &str, options: &[String], current: &mut String, p
     }
 }
 
+pub(super) fn participant_controls(ui: &mut eg::Ui, p: Palette, call: &Voice, id: i64) {
+    let initial = call.audio.mixer.lock().unwrap().level(id);
+    let mut level = initial;
+    ui.horizontal(|ui| {
+        let silent = level.silent();
+        let (icon, tip) = if silent {
+            (i::VOLUME_X, "Unmute for me")
+        } else {
+            (i::VOLUME_2, "Mute for me")
+        };
+        if w::tool(ui, p, icon, tip, silent).clicked() {
+            level.toggle();
+        }
+        ui.spacing_mut().slider_width = (ui.available_width() - 117.).max(85.);
+        if ui
+            .add(eg::Slider::new(&mut level.volume, 0..=200).suffix("%"))
+            .changed()
+        {
+            level.muted = false;
+        }
+        if w::tool(ui, p, i::ROTATE_CCW, "Reset volume and unmute", false).clicked() {
+            level = Level::default();
+        }
+    });
+    if level != initial {
+        call.set_level(id, level);
+    }
+}
+
 fn participants(ui: &mut eg::Ui, p: Palette, call: &Voice, own: &serde_json::Value) {
     let snap = call.snapshot();
     title(ui, p, i::HEADSET, &call.name);
@@ -691,11 +743,14 @@ fn participants(ui: &mut eg::Ui, p: Palette, call: &Voice, own: &serde_json::Val
         empty = false;
         w::dim(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let talking = snap
+            let muted = call.audio.mixer.lock().unwrap().level(id).silent();
+            let talking = !muted && snap
                 .last_sound
                 .get(&id)
                 .is_some_and(|t| t.elapsed().as_millis() < 420);
-            let state = if flag(u, "isDeafened") {
+            let state = if muted {
+                "Muted for you"
+            } else if flag(u, "isDeafened") {
                 "Deafened"
             } else if flag(u, "isMuted") {
                 "Muted"
@@ -726,19 +781,14 @@ fn participants(ui: &mut eg::Ui, p: Palette, call: &Voice, own: &serde_json::Val
                     ));
                 }
             });
-            let mut percent = call.audio.mixer.lock().unwrap().volume(id);
-            let old = percent;
-            volume(ui, p, "Volume", &mut percent, 200);
-            if percent != old {
-                call.audio.mixer.lock().unwrap().set_volume(id, percent)
-            }
+            participant_controls(ui,p,call,id);
         });
     }
     if empty {
         ui.label("You’re the only person here.");
     }
     ui.label(
-        R::new("These levels only affect what you hear during this call.")
+        R::new("Volume and mute are saved on this device for your account on this server.")
             .size(12.)
             .color(p.muted),
     );
@@ -759,6 +809,9 @@ impl App {
     }
     pub fn voice_keys(&mut self, ctx: &eg::Context, foreground: bool) {
         let Some(c) = &mut self.call else { return };
+        if !ctx.input(|i| i.pointer.primary_down()) && c.save_levels().is_err() {
+            self.status = "Couldn’t save your personal call volumes.".into();
+        }
         c.screen.poll(ctx, foreground);
         if foreground
             && c.screen.live()
@@ -906,13 +959,14 @@ impl App {
                     });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("Reset to defaults").clicked() {
-                        let v = Saved::default();
-                        prefs.devices = v.devices;
-                        prefs.volume = v.volume;
-                        prefs.key = v.key;
-                        prefs.global_key = v.global_key;
-                        prefs.binding = false;
+                    let reset = match prefs.tab {
+                        0 => Some("Reset devices"),
+                        1 => Some("Reset filters"),
+                        2 => Some("Reset effect"),
+                        _ => None, // Each participant has their own reset.
+                    };
+                    if reset.is_some_and(|label| w::hand(ui.button(label)).clicked()) {
+                        prefs.reset_tab();
                     }
                     ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
                         if w::labeled(ui, p, i::CHECK, "Done", true, 100., 35.).clicked() {
@@ -995,5 +1049,34 @@ impl App {
                     || crate::flag(&self.identity, "is_admin");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn resetting_effects_or_filters_never_enables_an_open_microphone() {
+        let mut settings = CallSettings::default();
+        settings.devices.input.push = true;
+        settings.global_key = Some(6);
+        settings.devices.input.effect.preset = Preset::Robot;
+        settings.devices.input.gain = 73;
+        settings.devices.input.suppression = Suppression::Off;
+        settings.tab = 1;
+        settings.reset_tab();
+        assert_eq!(settings.devices.input.effect.preset, Preset::Robot);
+        assert_eq!(settings.devices.input.suppression, Suppression::default());
+        assert!(settings.global_talk());
+        settings.tab = 2;
+        settings.reset_tab();
+        assert_eq!(settings.devices.input.effect.preset, Preset::Off);
+        assert_eq!(settings.devices.input.gain, 73);
+        assert!(settings.global_talk());
+        assert_eq!(settings.global_key, Some(6));
+        settings.tab = 0;
+        settings.reset_tab();
+        assert_eq!(settings.devices.input.gain, 100);
+        assert!(settings.global_talk());
     }
 }
