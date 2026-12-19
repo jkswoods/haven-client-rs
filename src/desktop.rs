@@ -236,6 +236,7 @@ impl Desktop {
         previous.devices.close();
         previous.files.leave_draft();
         previous.board.open = false;
+        previous.board.cancel_recording();
         if let Some(c) = &mut previous.call {
             c.screen.stop();
             c.screen.unwatch();
@@ -1184,6 +1185,7 @@ fn busy(app: &App) -> bool {
         || !app.files.attachments.is_empty()
         || app.files.busy()
         || app.board.busy()
+        || app.board.recording()
         || app.nav.edit.is_some()
 }
 fn resize(ctx: &eg::Context) {

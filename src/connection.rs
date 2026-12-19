@@ -67,6 +67,7 @@ impl App {
 
         self.board.stop(self.call.as_ref());
         self.board.open = false;
+        self.board.cancel_recording();
         self.board.invalidate();
         self.call = None;
         self.devices.close();

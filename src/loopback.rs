@@ -211,6 +211,26 @@ fn native_voice_round_trip() {
         test_tone: true,
         ..Default::default()
     };
+    // The separate local recorder must not become an input to the call.
+    // Try to unmute via the same API as the keyboard shortcut while it runs.
+    prefs.input.suppression = crate::voice::process::Suppression::Off;
+    let take = crate::voice::recording::Recording::start(prefs.clone(), Some(&a.voice));
+    a.voice.mute(false);
+    assert!(a.voice.audio.private() && a.voice.audio.silent());
+    let quiet = a.pump_for(&mut b, 300, true);
+    assert_eq!(quiet, a.pump_for(&mut b, 530, true));
+    take.stop();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let clip = loop {
+        if let Some(result) = take.poll() {
+            break result.unwrap();
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(clip.iter().any(|v| v.abs() > 0.03));
+    assert!(!a.voice.audio.private() && a.voice.audio.silent());
+    assert_eq!(quiet, a.pump_for(&mut b, 250, true));
     prefs.input.push = true;
     prefs.input.suppression = crate::voice::process::Suppression::Strong;
     a.voice.apply(&prefs, 65, true);

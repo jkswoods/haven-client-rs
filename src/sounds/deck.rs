@@ -565,6 +565,14 @@ impl App {
         if sharing && (!voice || self.call.as_ref().is_some_and(|v| v.audio.silent())) {
             b.stop(self.call.as_ref());
         }
+        if !b.open
+            || b.tab != Tab::Add
+            || !permitted
+            || self.nav.other_voice
+            || !upload::allowed(&self.identity)
+        {
+            b.cancel_recording();
+        }
         if let Some(result) = b.editor.poll(ctx) {
             match result {
                 Ok(receipt) => {
@@ -681,6 +689,7 @@ mod tests {
                 manage: false,
                 call: Some(call),
                 output: "",
+                mic: None,
             };
             b.request(0, &scope, private);
             if b.playback
@@ -761,6 +770,7 @@ mod tests {
             manage: false,
             call: None,
             output: "",
+            mic: None,
         };
         b.request(1, &scope, true);
         b.pending_play.as_mut().unwrap().at -= Duration::from_secs(5);

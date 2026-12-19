@@ -4,6 +4,7 @@ pub mod audio;
 pub mod effects;
 mod peer;
 pub mod process;
+pub mod recording;
 pub mod screen;
 pub mod test_audio;
 use crate::{
@@ -186,7 +187,15 @@ impl Voice {
     pub fn snapshot(&self) -> Snapshot {
         self.state.lock().unwrap().clone()
     }
+    pub fn private_input(&self) -> audio::PrivateInput {
+        let guard = self.audio.private_input();
+        self.mute(true);
+        guard
+    }
     pub fn mute(&self, yes: bool) {
+        if !yes && self.audio.private() {
+            return;
+        }
         self.audio.mute.store(yes, Relaxed);
         if yes {
             self.stop_sound()

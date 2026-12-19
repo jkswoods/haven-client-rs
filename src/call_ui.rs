@@ -232,6 +232,7 @@ impl CallSettings {
                         true,
                         self.devices.clone(),
                         self.volume,
+                        call,
                     ));
                 }
                 ui.label(
@@ -281,6 +282,7 @@ impl CallSettings {
                         false,
                         self.devices.clone(),
                         self.volume,
+                        call,
                     ))
                 }
             }
@@ -427,14 +429,12 @@ impl CallSettings {
             {
                 // A private test uses a separate capture and never unmutes a
                 // live call, including on cancellation, device loss or error.
-                if let Some(c) = call {
-                    c.mute(true);
-                }
                 self.note.clear();
                 self.test = Some(test_audio::Test::start(
                     true,
                     self.devices.clone(),
                     self.volume,
+                    call,
                 ));
             }
         }
@@ -853,6 +853,7 @@ impl App {
     }
     pub fn join_voice(&mut self) {
         if self.call.is_some()
+            || self.board.recording()
             || self.nav.other_voice
             || self.active["voice_enabled"] == 0
             || self.active["voice_enabled"] == false

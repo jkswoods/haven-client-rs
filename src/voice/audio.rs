@@ -7,7 +7,7 @@ use cpal::{
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::Relaxed},
         Arc, Mutex,
     },
 };
@@ -20,6 +20,7 @@ pub type Block = [f32; FRAME];
 #[derive(Default)]
 pub struct Controls {
     pub mute: AtomicBool,
+    private_inputs: AtomicUsize,
     pub deaf: AtomicBool,
     pub stop: AtomicBool,
     pub mic_fault: AtomicBool,
@@ -36,7 +37,30 @@ pub struct Controls {
     pub push_at: Mutex<Option<std::time::Instant>>,
     pub push_mode: AtomicBool,
 }
+/// Keep the call silent for the entire lifetime of a local microphone worker,
+/// including asynchronous device setup and shutdown. Dropping the final guard
+/// only allows a future explicit unmute.
+pub struct PrivateInput(Arc<Controls>);
+impl Drop for PrivateInput {
+    fn drop(&mut self) {
+        self.0
+            .private_inputs
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 impl Controls {
+    pub fn private_input(self: &Arc<Self>) -> PrivateInput {
+        self.private_inputs
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.mute.store(true, Relaxed);
+        self.hold(false);
+        PrivateInput(self.clone())
+    }
+    pub fn private(&self) -> bool {
+        self.private_inputs
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0
+    }
     pub fn hold(&self, down: bool) {
         *self.push_at.lock().unwrap() = down.then(std::time::Instant::now)
     }
@@ -48,6 +72,7 @@ impl Controls {
     }
     pub fn silent(&self) -> bool {
         self.mute.load(Relaxed)
+            || self.private()
             || self.deaf.load(Relaxed)
             || self.mic_fault.load(Relaxed)
             || self.output_fault.load(Relaxed)
@@ -333,4 +358,17 @@ mod tests {
         c.enqueue(1, &[0.2; FRAME]);
         assert!(c.mixer.lock().unwrap().peers.is_empty());
     }
+}
+
+#[test]
+fn private_capture_mutes_the_call_and_never_implicitly_unmutes_it() {
+    let controls = Arc::new(Controls::default());
+    controls.hold(true);
+    let first = controls.private_input();
+    let second = controls.private_input();
+    assert!(controls.silent() && controls.private() && !controls.held());
+    drop(first);
+    assert!(controls.private());
+    drop(second);
+    assert!(!controls.private() && controls.silent() && controls.mute.load(Relaxed));
 }

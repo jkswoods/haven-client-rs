@@ -34,7 +34,12 @@ pub fn chime() -> Vec<f32> {
         .collect()
 }
 impl Test {
-    pub fn start(microphone: bool, devices: Devices, volume: u32) -> Self {
+    pub fn start(
+        microphone: bool,
+        devices: Devices,
+        volume: u32,
+        call: Option<&super::Voice>,
+    ) -> Self {
         let controls = Arc::new(Controls::default());
         let (tx, done) = mpsc::channel();
         let test = Self {
@@ -46,8 +51,10 @@ impl Test {
         controls.volume.store(volume, Relaxed);
         controls.db.store(-90, Relaxed);
         *controls.input.lock().unwrap() = devices.input;
+        let privacy = call.filter(|_| microphone).map(super::Voice::private_input);
         std::thread::spawn(move || {
             let result = run(&controls, devices, microphone);
+            drop(privacy);
             let _ = tx.send(result);
         });
         test

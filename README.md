@@ -91,7 +91,11 @@ In development builds, **Play** is on each sound. Check the destination above th
 
 Choose **Edit** (the pencil in a narrow window) to trim a sound and adjust its volume on **This device**. Reset and save to restore playback. With Manage Soundboard permission, **Server** changes the name or volume for everyone. To replace uploaded audio, trim it or choose another file, then confirm **Replace**. **New copy** preserves the original. Built-in recordings can be copied or adjusted in volume.
 
-[See one-click playback](docs/play.png) · [See the editor in a small window](docs/edit-sound.png)
+In development builds, **Add sound** also offers **Record mic**. In a call, choose **Mute & record**. The recording uses your input settings and active voice effect. It captures up to 30 seconds from your microphone, with a live waveform. Choose **Stop & trim** or **Cancel**. Your mic stays muted in the call until you unmute.
+
+Haven Native selects the audible part of the take. Drag either handle to bring back quiet edges. **Trim silence** also works on a selected section of an imported file. Give the clip a name and preview it before choosing **Upload sound**. The raw take stays in memory. Closing the recorder or switching servers during capture cancels it.
+
+[One-click playback](docs/play.png) · [Edit a sound](docs/edit-sound.png) · [Record a clip](docs/record.png) · [Trim on a small screen](docs/record-trim.png)
 
 **Alt+Shift+S** opens the soundboard outside a text field. In **Sounds**, select a clip and choose **Place on wheel**. Your eight slots and playback volume are saved for this server and account. You can rearrange them under **My wheel**. **Stop** ends playback.
 

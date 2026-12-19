@@ -7,6 +7,7 @@ use super::{
 use std::path::Path;
 const MIN_MS: u32 = 50;
 mod existing;
+mod record;
 use existing::{Edit, Mode};
 
 #[derive(Clone, Copy)]
@@ -322,17 +323,34 @@ impl Cut {
                 self.window = (0, self.duration);
             }
             let full = self.window == (0, self.duration);
-            if self.duration > self.length()
-                && w::hand(ui.button(if full {
-                    "Zoom to cut"
+            let action = |ui: &mut eg::Ui, icon, text: &str| {
+                if compact {
+                    w::tool_at(ui, p, icon, text, false, 30., 17., p.secondary)
                 } else {
-                    "Full recording"
-                }))
+                    w::hand(ui.button(text))
+                }
+            };
+            if self.duration > self.length()
+                && action(
+                    ui,
+                    if full { i::ZOOM_IN } else { i::ZOOM_OUT },
+                    if full {
+                        "Zoom to cut"
+                    } else {
+                        "Full recording"
+                    },
+                )
                 .clicked()
             {
                 self.zoom();
             }
-            if w::hand(ui.button("Reset")).clicked() {
+            if action(ui, i::WAND_SPARKLES, "Trim silence")
+                .on_hover_text("Trim silence from both ends of this selection.")
+                .clicked()
+            {
+                self.trim_edges(max);
+            }
+            if action(ui, i::ROTATE_CCW, "Reset").clicked() {
                 self.start = 0;
                 self.end = self.duration.min(max);
                 if mode == Mode::Local {
@@ -421,6 +439,7 @@ pub(super) struct Scope<'a> {
     pub host: &'a str,
     pub token: &'a str,
     pub output: &'a str,
+    pub mic: Option<&'a crate::voice::Devices>,
     pub call: Option<&'a Voice>,
     pub allowed: bool,
     pub manage: bool,
@@ -430,6 +449,7 @@ type Choose = Receiver<Result<Option<Cut>, String>>;
 pub(super) struct Editor {
     pub limit: Option<u32>,
     cut: Option<Cut>,
+    recording: Option<crate::voice::recording::Recording>,
     choosing: Option<Choose>,
     pending: Option<Receiver<Result<Receipt, String>>>,
     edit: Option<Edit>,
@@ -483,6 +503,7 @@ impl Editor {
         });
     }
     pub fn poll(&mut self, ctx: &eg::Context) -> Option<Result<Receipt, String>> {
+        self.poll_take(ctx);
         if let Some(rx) = &self.choosing {
             match rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
@@ -538,8 +559,15 @@ impl Board {
         height: f32,
         scope: &Scope<'_>,
     ) {
+        if self
+            .editor
+            .recording_panel(ui, p, height, scope.call.is_some())
+        {
+            return;
+        }
         let width = ui.available_width();
         let busy = self.busy();
+        let mut record = false;
         let reading = self.editor.choosing.is_some();
         let kb = self.editor.kb();
         let mut pick = false;
@@ -590,18 +618,37 @@ impl Board {
                         ui.set_width(ui.available_width());
                         ui.vertical_centered(|ui|{
                             ui.add_space(10.);
-                            ui.label(w::glyph(i::AUDIO_LINES,32.,p.accent));
+                            if !short {ui.label(w::glyph(i::AUDIO_LINES,32.,p.accent));}
                             if let Some(edit)=&self.editor.edit{
                                 ui.label(bold(crate::chat::preview(&edit.original.name,35),18.));
                                 ui.label(R::new(if mode.names(){"Choose replacement audio to repair this sound."}else{"This recording could not be opened."}).color(p.secondary));
                             }else{
                                 ui.label(bold("Add a sound",20.));
-                                ui.label(R::new("Trim and preview your recording before uploading.").color(p.secondary));
+                                ui.label(R::new("Trim and preview privately before uploading.").color(p.secondary));
                             }
                             if mode.names(){
                                 ui.add_space(6.);
-                                pick=w::labeled(ui,p,i::FOLDER_OPEN,"Choose audio",true,164.,38.).clicked();
-                                ui.label(R::new("MP3, WAV, WebM, Ogg, Opus, FLAC or AAC  ·  Up to 5 min and 32 MiB").size(12.).color(p.muted));
+                                if self.editor.edit.is_none() {
+                                    ui.horizontal(|ui| {
+                                        let unit = ((ui.available_width()-10.)/2.).min(165.);
+                                        ui.add_space(((ui.available_width() - 2.*unit - 20.)/2.).max(0.));
+                                        pick = w::labeled(ui,p,i::FOLDER_OPEN,"Choose audio",true,unit,38.).clicked();
+                                        let caption = if scope.call.is_some() {"Mute & record"} else {"Record mic"};
+                                        record = ui.add_enabled_ui(scope.mic.is_some(),|ui| w::labeled(ui,p,i::MIC,caption,false,unit,38.))
+                                            .inner.on_hover_text("Use your selected microphone and voice settings for up to 30 seconds.").clicked();
+                                    });
+                                    let hint = if scope.mic.is_none() {
+                                        "Check Voice settings or finish the other call to record.".to_owned()
+                                    } else if scope.call.is_some() {
+                                        "Your mic stays muted in the call until you unmute.".to_owned()
+                                    } else {
+                                        "Record up to 30 seconds using your voice settings.".to_owned()
+                                    };
+                                    ui.label(R::new(hint).size(13.).color(p.secondary));
+                                } else {
+                                    pick=w::labeled(ui,p,i::FOLDER_OPEN,"Choose audio",true,164.,38.).clicked();
+                                }
+                                if !short {ui.label(R::new("MP3, WAV, WebM, Ogg, Opus, FLAC or AAC  ·  Up to 5 min and 32 MiB").size(12.).color(p.muted));}
                             }
                             ui.add_space(8.);
                         });
@@ -663,7 +710,7 @@ impl Board {
         } else if chosen {
             "Only the selection will be uploaded."
         } else {
-            "Choose a file you have permission to share."
+            "Only upload sounds you have permission to share."
         };
         ui.label(R::new(message).size(13.).color(
             if confirm || blocked || duplicate || !self.editor.note.is_empty() {
@@ -755,6 +802,10 @@ impl Board {
                 self.editor.cut = None;
                 self.editor.note.clear();
             }
+            return;
+        }
+        if record {
+            self.record(scope);
             return;
         }
         if pick {
@@ -884,6 +935,7 @@ mod tests {
                 token: "",
                 call: None,
                 output: "",
+                mic: None,
                 manage: false,
                 allowed: false,
             },

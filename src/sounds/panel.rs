@@ -642,6 +642,8 @@ impl App {
             host: &self.host,
             token: &self.token,
             output: &self.devices.devices.output,
+            mic: (!self.nav.other_voice && !self.devices.open && !self.devices.devices.listen_only)
+                .then_some(&self.devices.devices),
             call: self.call.as_ref(),
             allowed,
             manage: upload::allowed(&self.identity),
@@ -767,7 +769,9 @@ impl App {
                 b.footer(ui, p, &scope);
             });
         if response.should_close() {
-            if b.assigning {
+            if b.recording() {
+                b.cancel_recording();
+            } else if b.assigning {
                 b.assigning = false
             } else if b.editor.editing() && !b.busy() {
                 b.stop(scope.call);
@@ -775,6 +779,9 @@ impl App {
             } else {
                 b.open = false;
             }
+        }
+        if !b.open || b.tab != Tab::Add {
+            b.cancel_recording();
         }
         if b.prefs != before {
             b.dirty = true;
