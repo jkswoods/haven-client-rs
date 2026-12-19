@@ -59,7 +59,10 @@ pub struct Devices {
     pub input: process::Input,
     pub mic: String,
     pub output: String,
-    pub listen_only: bool,
+    /// An initial state only. Keep the older on-disk name so returning
+    /// to an earlier version cannot silently enable the microphone.
+    #[serde(rename = "listen_only", alias = "join_muted")]
+    pub join_muted: bool,
     #[cfg(test)]
     #[serde(skip)]
     pub test_tone: bool,
@@ -134,7 +137,7 @@ impl Voice {
         let levels = levels::Levels::load(&host, local_id);
         audio.mixer.lock().unwrap().levels = levels;
         audio.volume.store(volume.min(200), Relaxed);
-        audio.mute.store(devices.listen_only, Relaxed);
+        audio.mute.store(devices.join_muted, Relaxed);
         audio.push_mode.store(devices.input.push, Relaxed);
         audio.db.store(-90, Relaxed);
         audio.threshold.store(devices.input.threshold, Relaxed);

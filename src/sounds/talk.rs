@@ -17,12 +17,7 @@ pub(super) struct Target {
 
 impl Target {
     pub fn new(app: &App, current: bool) -> Option<Self> {
-        if !current
-            || !app.connected
-            || !app.devices.global_talk()
-            || app.devices.devices.listen_only
-            || app.retry.is_some()
-        {
+        if !current || !app.connected || !app.devices.global_talk() || app.retry.is_some() {
             return None;
         }
         let call = app.call.as_ref().filter(|c| c.joined())?;

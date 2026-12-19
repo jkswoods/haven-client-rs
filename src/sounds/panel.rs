@@ -642,8 +642,13 @@ impl App {
             host: &self.host,
             token: &self.token,
             output: &self.devices.devices.output,
-            mic: (!self.nav.other_voice && !self.devices.open && !self.devices.devices.listen_only)
-                .then_some(&self.devices.devices),
+            mic: (!self.nav.other_voice
+                && !self.devices.open
+                && !self
+                    .call
+                    .as_ref()
+                    .is_some_and(|c| c.audio.deaf.load(Relaxed)))
+            .then_some(&self.devices.devices),
             call: self.call.as_ref(),
             allowed,
             manage: upload::allowed(&self.identity),

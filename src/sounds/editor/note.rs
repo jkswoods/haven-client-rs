@@ -149,8 +149,6 @@ impl App {
                     let devices = &self.devices.devices;
                     let reason = if self.nav.other_voice {
                         Some("Finish the call on the other server to record.")
-                    } else if devices.listen_only {
-                        Some("Turn off Listen only in Voice settings to record.")
                     } else if self
                         .call
                         .as_ref()

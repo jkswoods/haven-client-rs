@@ -77,7 +77,7 @@ The sender targets up to 720p at 15 frames per second. Select **High detail** fo
 
 ## Voice changer in development builds
 
-Open **Voice settings → Effects**. **Deep** and **Bright** shift pitch by one to eight semitones. **Robot** and **Radio** have a strength control. Choose **Off** for your normal voice. A highlighted effect name in the call takes you straight back here.
+Right-click the microphone beside your name for quick changes. Choose **Adjust and test** or open **Voice settings → Effects**. **Deep** and **Bright** shift pitch by one to eight semitones. **Robot** and **Radio** have a strength control. Choose **Off** for your normal voice. A highlighted effect name in the call takes you straight back here.
 
 Choose **Test my voice** to record up to four seconds privately. In a call, **Mute and test my voice** mutes you first and leaves you muted. Play the same take through different effects or choose **Original** to compare without changing your selected preset. **New take** records again. The trash button, switching tabs and closing settings discard the recording.
 

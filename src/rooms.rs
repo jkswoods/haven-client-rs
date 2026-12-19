@@ -655,22 +655,32 @@ impl App {
                 .on_hover_text("Profile and status")
                 .clicked()
                 .then_some(rect);
-            if let Some(c) = self.call.as_ref() {
-                let mute = c.audio.mute.load(Relaxed);
-                let deaf = c.audio.deaf.load(Relaxed);
-                if w::tool_at(
-                    ui,
-                    p,
-                    if mute || deaf { i::MIC_OFF } else { i::MIC },
-                    if mute { "Unmute" } else { "Mute" },
-                    false,
-                    28.,
-                    17.,
-                    if mute || deaf { p.danger } else { p.secondary },
-                )
-                .clicked()
-                    && !deaf
-                {
+            let call = self.call.as_ref();
+            let mute = call.map_or(self.devices.devices.join_muted, |c| {
+                c.audio.mute.load(Relaxed)
+            });
+            let deaf = call.is_some_and(|c| c.audio.deaf.load(Relaxed));
+            let title = match (call.is_some(), mute, deaf) {
+                (true, _, true) => "Undeafen to use the microphone",
+                (true, true, _) => "Unmute",
+                (true, false, _) => "Mute",
+                (false, true, _) => "Join with microphone on",
+                (false, false, _) => "Join muted",
+            };
+            let mic = w::tool_at(
+                ui,
+                p,
+                if mute || deaf { i::MIC_OFF } else { i::MIC },
+                title,
+                false,
+                28.,
+                17.,
+                if mute || deaf { p.danger } else { p.secondary },
+            )
+            .on_hover_text("Right-click for the voice changer");
+            let show_effects = self.devices.effect_menu(&mic, p, call);
+            if let Some(c) = call {
+                if mic.clicked() && !deaf {
                     c.mute(!mute)
                 }
                 if w::tool_at(
@@ -692,24 +702,8 @@ impl App {
                     c.deafen(!deaf)
                 }
             } else {
-                let mute = self.devices.devices.listen_only;
-                if w::tool_at(
-                    ui,
-                    p,
-                    if mute { i::MIC_OFF } else { i::MIC },
-                    if mute {
-                        "Join with microphone on"
-                    } else {
-                        "Join muted"
-                    },
-                    false,
-                    28.,
-                    17.,
-                    if mute { p.danger } else { p.secondary },
-                )
-                .clicked()
-                {
-                    self.devices.devices.listen_only = !mute;
+                if mic.clicked() {
+                    self.devices.devices.join_muted = !mute;
                     self.devices.save()
                 }
                 if w::tool_at(
@@ -727,6 +721,10 @@ impl App {
                     self.open_voice();
                     self.nav.narrow = false
                 }
+            }
+            if show_effects {
+                self.open_voice_effects();
+                self.nav.narrow = false;
             }
             if w::tool_at(ui, p, i::SETTINGS, "Settings", false, 28., 17., p.secondary).clicked() {
                 self.nav.settings = true;

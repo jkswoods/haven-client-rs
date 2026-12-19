@@ -639,7 +639,9 @@ impl Board {
                                         record = ui.add_enabled_ui(scope.mic.is_some(),|ui| w::labeled(ui,p,i::MIC,caption,false,unit,38.))
                                             .inner.on_hover_text("Use your selected microphone and voice settings for up to 30 seconds.").clicked();
                                     });
-                                    let hint = if scope.mic.is_none() {
+                                    let hint = if scope.call.is_some_and(|call| call.audio.deaf.load(Relaxed)) {
+                                        "Undeafen before recording.".to_owned()
+                                    } else if scope.mic.is_none() {
                                         "Check Voice settings or finish the other call to record.".to_owned()
                                     } else if scope.call.is_some() {
                                         "Your mic stays muted in the call until you unmute.".to_owned()

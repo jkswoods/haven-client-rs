@@ -86,7 +86,7 @@ impl CallSettings {
             0 => {
                 self.devices.mic.clear();
                 self.devices.output.clear();
-                self.devices.listen_only = v.devices.listen_only;
+                self.devices.join_muted = v.devices.join_muted;
                 self.devices.input.gain = v.devices.input.gain;
                 self.volume = v.volume;
             }
@@ -108,6 +108,48 @@ impl CallSettings {
     }
     pub fn global_talk(&self) -> bool {
         self.devices.input.push && self.global_key.is_some()
+    }
+    pub(super) fn effect_menu(
+        &mut self,
+        mic: &eg::Response,
+        p: Palette,
+        call: Option<&Voice>,
+    ) -> bool {
+        let mut more = false;
+        mic.context_menu(|ui| {
+            ui.set_width(203.);
+            ui.horizontal(|ui| {
+                ui.label(w::glyph(i::WAND_SPARKLES, 16., p.accent));
+                ui.label(bold("Voice changer", 14.));
+            });
+            let hint = match call {
+                Some(c) if c.audio.silent() => "Your mic stays muted",
+                Some(_) => "Applies to your microphone",
+                None => "For your next call or recording",
+            };
+            ui.label(R::new(hint).size(12.).color(p.muted));
+            ui.separator();
+            for preset in Preset::ALL {
+                let selected = self.devices.input.effect.preset == preset;
+                let item = ui.add_sized(
+                    [ui.available_width(), 27.],
+                    eg::SelectableLabel::new(selected, preset.label()),
+                );
+                if w::hand(item).on_hover_text(preset.description()).clicked() {
+                    self.devices.input.effect.preset = preset;
+                    if let Some(call) = call {
+                        call.apply(&self.devices, self.volume, false);
+                    }
+                    ui.close_menu();
+                }
+            }
+            ui.separator();
+            if w::hand(ui.button("Adjust and test…")).clicked() {
+                more = true;
+                ui.close_menu();
+            }
+        });
+        more
     }
     fn talk_options(&mut self, ui: &mut eg::Ui, p: Palette) {
         let mut global = self.global_key.is_some();
@@ -353,7 +395,7 @@ impl CallSettings {
                 );
             }
             w::hand(ui.checkbox(
-                &mut self.devices.listen_only,
+                &mut self.devices.join_muted,
                 "Join voice with my microphone muted",
             ));
         });
@@ -891,7 +933,8 @@ impl App {
         if focused {
             if ctx.input_mut(|s| {
                 s.consume_key(eg::Modifiers::COMMAND | eg::Modifiers::SHIFT, eg::Key::M)
-            }) {
+            }) && !c.audio.deaf.load(Relaxed)
+            {
                 c.mute(!c.audio.mute.load(Relaxed));
             }
             if ctx.input_mut(|s| {
@@ -1125,6 +1168,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_saved_join_mute_keeps_its_value_in_earlier_builds() {
+        let old: Devices = serde_json::from_str(r#"{"listen_only":true}"#).unwrap();
+        assert!(old.join_muted);
+        assert_eq!(serde_json::to_value(old).unwrap()["listen_only"], true);
+    }
     #[test]
     fn resetting_effects_or_filters_never_enables_an_open_microphone() {
         let mut settings = CallSettings::default();
