@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod bench;
+mod timeline;
 use crate::{
     chat::preview,
     dm, eg, emoji,
@@ -8,6 +11,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
+pub(crate) use timeline::Timeline;
 
 pub(crate) enum Action {
     File(crate::files::Attachment),
@@ -416,7 +420,9 @@ impl App {
         m: &Value,
         search: bool,
         grouped: bool,
-    ) -> Option<Action> {
+    ) -> (Option<Action>, f32) {
+        let row_start = ui.cursor().top();
+        let mut content_top = row_start;
         let name = s(m, "username");
         let compact = layout == Layout::Compact;
         let avatar_width = if compact { 28. } else { p.avatar };
@@ -527,6 +533,7 @@ impl App {
                             }
                         });
                     }
+                    content_top = ui.cursor().top();
                     if let Some(a) = self.message_content(ui, p, m, if compact { 14. } else { 15. })
                     {
                         action = Some(a)
@@ -542,7 +549,11 @@ impl App {
             });
         }
         let r = frame.allocate_space(ui);
-        let anchor = id.is_some() && id == self.nav.anchor;
+        let anchor = id.is_some()
+            && (id == self.nav.anchor
+                || self.nav.flash.is_some_and(|(n, t)| {
+                    Some(n) == id && t.elapsed() < Duration::from_millis(1450)
+                }));
         let hovered = ui.rect_contains_pointer(r.rect) || menu_open;
         frame.frame.fill = if anchor {
             p.active
@@ -554,12 +565,6 @@ impl App {
             C::TRANSPARENT
         };
         frame.paint(ui);
-        if anchor {
-            r.scroll_to_me(Some(eg::Align::Center))
-        }
-        if id.is_some() && id == self.nav.previous_top {
-            r.scroll_to_me(Some(eg::Align::TOP))
-        }
         if hovered {
             if let Some(rect) = time {
                 ui.painter().text(
@@ -636,7 +641,7 @@ impl App {
                 action = Some(a)
             }
         }
-        action
+        (action, content_top - row_start)
     }
     pub fn message_area(&mut self, ctx: &eg::Context, p: Palette, layout: Layout) {
         if self.nav.loading
@@ -658,7 +663,7 @@ impl App {
                 if ui.button("Show messages").clicked(){self.nav.nsfw=true;self.history(None,None)}
                 return
             }
-            let searching=!self.filter.is_empty();let filter=self.filter.to_lowercase();
+            let searching=!self.filter.is_empty();
             if searching{
                 ui.horizontal(|ui|{
                     let count=self.nav.lookup.as_ref().map_or_else(||"Filtering loaded messages".to_owned(),|r|format!("{} of {} results",r.len(),self.nav.total));
@@ -666,59 +671,27 @@ impl App {
                 });
             }
             if self.nav.current_slice&&ui.button("Return to latest messages").clicked(){self.history(None,None)}
-            let mut action=None;let mut older=None;let mut was_visible=false;
-            let scroll_latest=std::mem::take(&mut self.nav.scroll_latest)&&!searching&&!self.nav.current_slice;
-            let rows=if searching{self.nav.lookup.as_ref().unwrap_or(&self.messages)}else{&self.messages};
-            let result=eg::ScrollArea::vertical().id_salt(("thread",self.session_id,s(&self.active,"code"),searching,self.nav.current_slice)).auto_shrink([false,false]).stick_to_bottom(!searching&&!self.nav.current_slice).show(ui,|ui|{
-                if self.nav.loading{ui.spinner();}
-                if self.nav.older&&!searching&&!self.nav.loading&&ui.button("Load older messages").clicked(){older=self.messages.first().and_then(|v|v["id"].as_i64());}
-                if rows.is_empty()&&!self.nav.loading{
-                    ui.add_space(18.);
-                    ui.label(bold(if searching{"No results".into()}else{title(&self.active)},21.).color(p.text));
-                    ui.colored_label(p.muted,if searching{"Try another search."}else{"No messages yet."});
-                }
-                let mut date=String::new();
-                let mut last:Option<&Value>=None;
-                ui.spacing_mut().item_spacing.y=0.;
-                let mut matches=0;
-                for m in rows {
-                    if searching&&self.nav.lookup.is_none()&&!crate::dm::readable(m).to_lowercase().contains(&filter){continue}
-                    matches+=1;
-                    let current=time_ui::day(s(m,"created_at"));
-                    let new=!searching&&self.nav.unread_start.is_some()&&m["id"].as_i64()==self.nav.unread_start;
-                    let grouped=!searching&&!new&&current==date&&layout!=Layout::Braid&&last.is_some_and(|other|adjacent(other,m));
-                    if new||current!=date&&!current.is_empty(){
-                        let label=if new{"New messages"}else{current.as_str()};
-                        let fg=if new{p.danger}else{p.muted};
-                        let (rect,_)=ui.allocate_exact_size(eg::vec2(ui.available_width(),35.),eg::Sense::hover());
-                        let painter=ui.painter();
-                        let bounds=painter.text(rect.center(),eg::Align2::CENTER_CENTER,label,eg::FontId::new(11.5,eg::FontFamily::Name("Semibold".into())),fg).expand(12.);
-                        let line=eg::Stroke::new(1_f32,if new{p.danger.gamma_multiply(0.6)}else{p.line});
-                        painter.hline(rect.left()..=bounds.left(),rect.center().y,line);
-                        painter.hline(bounds.right()..=rect.right(),rect.center().y,line);
-                    }else if !grouped{ui.add_space(if layout==Layout::Compact{4.}else{p.gap});}
-                    date=current;
-                    if let Some(a)=ui.push_id((self.session_id,m["id"].as_i64(),matches),|ui|self.row(ui,p,layout,m,searching,grouped)).inner{action=Some((m.clone(),a));}
-                    if self.nav.anchor.is_some()&&m["id"].as_i64()==self.nav.anchor{was_visible=true;}
-                    last=Some(m);
-                }
-                if matches==0&&searching&&!rows.is_empty(){ui.colored_label(p.muted,"No matching messages.");}
-                if scroll_latest{ui.scroll_to_cursor(Some(eg::Align::BOTTOM));}
-            });
-            self.nav.previous_top=None;
-            if was_visible{self.nav.anchor=None}
-            if let Some((m,a))=action{self.action(ctx,m,a)}
-            if let Some(id)=older{self.history(Some(id),None)}
-            let at_end=result.state.offset.y+result.inner_rect.height()+5.>=result.content_size.y;
-            if !searching&&!self.nav.current_slice&&!at_end&&result.content_size.y-result.state.offset.y-result.inner_rect.height()>85.{
-                let center=result.inner_rect.right_bottom()-eg::vec2(29.,26.);
+            let mut feed=std::mem::take(&mut self.feed);
+            let latest=std::mem::take(&mut self.nav.scroll_latest);
+            let result=feed.draw(self,ui,p,layout,latest);
+            self.feed=feed;
+            if let Some(id)=result.focused{
+                self.nav.anchor=None;
+                self.nav.flash=Some((id,std::time::Instant::now()));
+                ctx.request_repaint_after(Duration::from_millis(1475));
+            }
+            if let Some((m,a))=result.action{self.action(ctx,m,a)}
+            if let Some(id)=result.older{self.history(Some(id),None)}
+            let at_end=result.remaining<5.;
+            if !searching&&!self.nav.current_slice&&result.remaining>85.{
+                let center=result.inner.right_bottom()-eg::vec2(29.,26.);
                 let r=ui.interact(eg::Rect::from_center_size(center,eg::Vec2::splat(38.)),ui.id().with("latest"),eg::Sense::click());
                 ui.painter().circle_filled(center,19.,if r.hovered(){p.active}else{p.nav});
                 ui.painter().circle_stroke(center,19.,w::stroke(p));
                 w::icon(ui.painter(),center,i::ARROW_DOWN,20.,p.accent);
                 if w::hand(r).on_hover_text("Jump to latest").clicked(){self.nav.scroll_latest=true}
             }
-            if !searching&&!self.nav.current_slice&&at_end&&ctx.input(|i|i.focused)&&!self.addons.open&&!self.board.open{
+            if !searching&&!self.nav.current_slice&&at_end&&!self.nav.loading&&ctx.input(|i|i.focused)&&ctx.memory(|m|m.top_modal_layer().is_none())&&!self.addons.open&&!self.board.open{
                 if let Some(id)=self.messages.last().and_then(|m|m["id"].as_i64()).filter(|id|*id>self.nav.last_read){
                     self.nav.last_read=id;
                     self.emit("mark-read",json!({"code":self.active["code"],"messageId":id}));

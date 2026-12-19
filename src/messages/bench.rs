@@ -1,0 +1,73 @@
+use crate::{eg, extensions::catalog::Layout, theme, App};
+use serde_json::json;
+use std::time::Instant;
+
+// Same unoptimised build, same input and local theme on macOS. Includes
+// native UI layout and tessellation, excludes OS/GPU frame presentation.
+#[test]
+#[ignore = "manual layout benchmark, excludes GPU presentation"]
+fn bench_feed() {
+    for n in [50, 500, 1500] {
+        let mut app = App {
+            connected: true,
+            active: json!({"code":"EXAMPLE1", "id":1,"name":"test", "type":"text"}),
+            identity: json!({"id":1,"username":"reader"}),
+            ..Default::default()
+        };
+        app.messages=(1..=n).map(|id| {
+            let author=(id / 3)%6 + 2;
+            let name=format!("user{author}");
+            let msg=match id % 5 {
+                0=>"What do you think of the typography? I can update the artwork and the documentation this afternoon if needed. I've also checked the colours for contrast and can do another pass before we start the call.".to_owned(),
+                1=>"**Looks good!** Thanks for doing that 🙂".into(),
+                2=>format!("Any preference for *version {id}* or the old one?"),
+                3=>"I'll update the \u{0060}README.md\u{0060} section and we can compare.".into(),
+                _=>"Yes, that works for me!".into(),
+            };
+            json!({"id":id,"channel_code":"EXAMPLE1","username":name,"user_id":author,"content":msg,"created_at":format!("2026-01-01 {:02}:{:02}:{:02}",(id/3600)%24,(id/60)%60,id%60)})
+        }).collect();
+        let ctx = eg::Context::default();
+        theme::fonts(&ctx);
+        let p = theme::Palette::default();
+        p.apply(&ctx);
+        let mut elapsed = vec![];
+        for f in 0..16 {
+            let mut input = eg::RawInput {
+                screen_rect: Some(eg::Rect::from_min_size(
+                    eg::Pos2::ZERO,
+                    eg::vec2(765., 720.),
+                )),
+                time: Some(2. + f as f64 / 30.),
+                ..Default::default()
+            };
+            if f > 4 {
+                input
+                    .events
+                    .push(eg::Event::PointerMoved(eg::pos2(430., 324.)));
+                input.events.push(eg::Event::MouseWheel {
+                    unit: eg::MouseWheelUnit::Point,
+                    delta: eg::vec2(0., 63.),
+                    modifiers: eg::Modifiers::NONE,
+                });
+            }
+            let start = Instant::now();
+            let output = ctx.run(input, |ctx| app.message_area(ctx, p, Layout::Standard));
+            let _shapes =
+                std::hint::black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
+            let ms = start.elapsed().as_secs_f64() * 1000.;
+            if f == 0 {
+                eprintln!("cold rows={n} ms={ms:.3}");
+            }
+            if f >= 5 {
+                elapsed.push(ms)
+            }
+        }
+        elapsed.sort_by(f64::total_cmp);
+        eprintln!(
+            "scroll rows={n} median_ms={:.3} min_ms={:.3} max_ms={:.3}",
+            elapsed[elapsed.len() / 2],
+            elapsed[0],
+            elapsed[elapsed.len() - 1]
+        );
+    }
+}

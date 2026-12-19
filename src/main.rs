@@ -75,6 +75,7 @@ struct App {
     agreement: terms::Agreement,
     files: files::Files,
     nav: chat::State,
+    feed: messages::Timeline,
     feedback: notifications::Feedback,
     board: sounds::Board,
     addons: extensions::Manager,

@@ -40,7 +40,7 @@ pub struct State {
     pub total: i64,
     pub anchor: Option<i64>,
     pub scroll_latest: bool,
-    pub previous_top: Option<i64>,
+    pub flash: Option<(i64, Instant)>,
     pub unread_start: Option<i64>,
     pub initial_unread: Option<usize>,
     pub current_slice: bool,
@@ -117,7 +117,8 @@ impl App {
         self.nav.initial_unread = self.active["unreadCount"].as_u64().map(|v| v as usize);
         self.nav.unread_start = None;
         self.nav.scroll_latest = true;
-        self.nav.previous_top = None;
+        self.nav.flash = None;
+        self.feed = Default::default();
         self.nav.current_slice = false;
         self.nav.older_requested = false;
         self.messages.clear();
@@ -208,6 +209,21 @@ impl App {
         self.process_voice(event, data);
         let here = data["channelCode"] == self.active["code"] && self.active["code"].is_string();
         self.notify_packet(event, data, here);
+        if (here
+            && matches!(
+                event,
+                "message-history"
+                    | "message-edited"
+                    | "message-deleted"
+                    | "message-burned"
+                    | "message-pinned"
+                    | "message-unpinned"
+                    | "reactions-updated"
+            ))
+            || event == "search-results"
+        {
+            self.feed.changed();
+        }
         let group = flag(&self.active, "is_group");
         if here
             && flag(&self.active, "is_dm")
@@ -295,8 +311,12 @@ impl App {
                 self.nav.older = rows.len() >= 80;
                 self.nav.loading = false;
                 if self.nav.older_requested {
-                    self.nav.previous_top = self.messages.first().and_then(|m| m["id"].as_i64());
-                    rows.retain(|v| !self.messages.iter().any(|old| old["id"] == v["id"]));
+                    let seen: std::collections::HashSet<_> = self
+                        .messages
+                        .iter()
+                        .filter_map(|m| m["id"].as_i64())
+                        .collect();
+                    rows.retain(|v| v["id"].as_i64().is_none_or(|n| !seen.contains(&n)));
                     rows.append(&mut self.messages);
                 }
                 self.nav.older_requested = false;

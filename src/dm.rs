@@ -677,6 +677,7 @@ impl App {
             return;
         }
         self.dm.dirty = false;
+        self.feed.changed();
         if flag(&self.active, "is_group") {
             self.reveal_group();
         } else if let Some(k) = self.dm.cipher(&self.active) {
