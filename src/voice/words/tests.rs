@@ -272,8 +272,10 @@ fn typed_triggers_use_the_local_model_and_preserve_mixed_clip_indices() {
     let sample = include_bytes!("../../../tests/sound/light-up.wav");
     // Official 16 kHz mono test sentence, presented at our call rate.
     let pcm = sample[44..]
-        .chunks_exact(2)
-        .flat_map(|b| [i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.; 3])
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .flat_map(|&b| [i16::from_le_bytes(b) as f32 / 32768.; 3])
         .collect::<Vec<_>>();
     let play = |m: &mut Matches, pcm: &[f32]| {
         pcm.as_chunks::<FRAME>()
