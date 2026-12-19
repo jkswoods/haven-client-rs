@@ -14,6 +14,45 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn room_groups<'a>(
+    channels: &'a [Value],
+    query: &str,
+    only: Option<bool>,
+) -> Vec<(bool, String, Vec<&'a Value>)> {
+    let mut groups = Vec::<(bool, String, Vec<&Value>)>::new();
+    for dm in [false, true] {
+        if only.is_some_and(|v| v != dm) {
+            continue;
+        }
+        for ch in channels.iter().filter(|v| flag(v, "is_dm") == dm) {
+            if !query.is_empty() && !title(ch).to_lowercase().contains(query) {
+                continue;
+            }
+            let cat = if dm {
+                "Direct messages"
+            } else {
+                ch["category"]
+                    .as_str()
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or("Channels")
+            };
+            if let Some(group) = groups
+                .iter_mut()
+                .find(|(is_dm, name, _)| *is_dm == dm && name == cat)
+            {
+                group.2.push(ch);
+            } else {
+                groups.push((dm, cat.to_owned(), vec![ch]));
+            }
+        }
+        if dm && query.is_empty() && !groups.iter().any(|(is_dm, _, _)| *is_dm) {
+            groups.push((true, "Direct messages".into(), vec![]))
+        }
+    }
+
+    groups
+}
+
 fn room_name(c: &Value) -> &str {
     if flag(c, "is_dm") && !flag(c, "is_group") {
         s(&c["dm_target"], "username")
@@ -67,6 +106,36 @@ pub fn counter(ui: &eg::Ui, at: eg::Pos2, count: u64, fg: C, bg: C) -> f32 {
     width
 }
 impl App {
+    pub fn cycle_room(&mut self, forward: bool, unread_only: bool) {
+        let list = room_groups(&self.channels, "", None)
+            .into_iter()
+            .flat_map(|(_, _, rows)| rows)
+            .filter(|c| c["code"].is_string())
+            .collect::<Vec<_>>();
+        if list.len() < 2 {
+            return;
+        }
+        let current = list
+            .iter()
+            .position(|c| c["code"] == self.active["code"])
+            .unwrap_or(0);
+        let target = (1..list.len())
+            .map(|step| {
+                let n = if forward {
+                    current + step
+                } else {
+                    current + list.len() - step
+                };
+                list[n % list.len()]
+            })
+            .find(|c| !unread_only || c["unreadCount"].as_u64().is_some_and(|n| n > 0));
+        if let Some(ch) = target {
+            self.search.clear();
+            self.nav.reveal_room = true;
+            self.select(ch.clone());
+        }
+    }
+
     fn room_button(&self, ui: &mut eg::Ui, p: Palette, ch: &Value, compact: bool) -> bool {
         let dm = flag(ch, "is_dm");
         let selected = self.active["code"] == ch["code"];
@@ -84,6 +153,9 @@ impl App {
             ),
             eg::Sense::click(),
         );
+        if self.nav.reveal_room && selected {
+            r.scroll_to_me(None);
+        }
         if !ui.is_rect_visible(rect) {
             return false;
         }
@@ -290,36 +362,11 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 2.;
                 ui.set_width(ui.available_width().min(width));
                 let mut any = false;
-                let mut groups = Vec::<(bool, String, Vec<&Value>)>::new();
-                for dm in [false, true] {
-                    if split && dm != (self.nav.selected == 1) {
-                        continue;
-                    }
-                    for ch in self.channels.iter().filter(|v| flag(v, "is_dm") == dm) {
-                        if !query.is_empty() && !title(ch).to_lowercase().contains(&query) {
-                            continue;
-                        }
-                        let cat = if dm {
-                            "Direct messages"
-                        } else {
-                            ch["category"]
-                                .as_str()
-                                .filter(|c| !c.is_empty())
-                                .unwrap_or("Channels")
-                        };
-                        if let Some(group) = groups
-                            .iter_mut()
-                            .find(|(is_dm, name, _)| *is_dm == dm && name == cat)
-                        {
-                            group.2.push(ch);
-                        } else {
-                            groups.push((dm, cat.to_owned(), vec![ch]));
-                        }
-                    }
-                    if dm && query.is_empty() && !groups.iter().any(|(is_dm, _, _)| *is_dm) {
-                        groups.push((true, "Direct messages".into(), vec![]))
-                    }
-                }
+                let groups = room_groups(
+                    &self.channels,
+                    &query,
+                    split.then_some(self.nav.selected == 1),
+                );
                 for (dm, name, channels) in groups {
                     let key = format!("{dm}:{name}");
                     let folded = self.nav.collapsed.contains(&key) && query.is_empty();
@@ -403,6 +450,7 @@ impl App {
                     ui.colored_label(p.muted, "No matching channels");
                 }
             });
+        self.nav.reveal_room = false;
         if let Some(c) = pick {
             self.select(c)
         }
@@ -1126,4 +1174,33 @@ impl App {
         }
         self.dialogs(ctx, p);
     }
+}
+
+#[test]
+fn cycling_follows_sidebar_grouping_and_keeps_drafts() {
+    let mut app = App {
+        channels: vec![
+            json!({"code":"a","category":"Studio"}),
+            json!({"code":"dm","is_dm":1,"unreadCount":2}),
+            json!({"code":"b","category":"Practice"}),
+            json!({"code":"c","category":"Studio","unreadCount":1}),
+        ],
+        ..Default::default()
+    };
+    app.active = app.channels[0].clone();
+    app.draft = "unfinished".into();
+    for (fwd, unread, expected) in [
+        (true, false, "c"),
+        (true, false, "b"),
+        (false, true, "c"),
+        (true, true, "dm"),
+        (true, false, "a"),
+    ] {
+        app.cycle_room(fwd, unread);
+        assert_eq!(app.active["code"], expected);
+    }
+    assert_eq!(app.draft, "unfinished");
+    app.cycle_room(false, true);
+    assert_eq!(app.active["code"], "dm");
+    assert_eq!(app.nav.selected, 1);
 }

@@ -11,7 +11,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
-pub(crate) use timeline::Timeline;
+pub(crate) use timeline::{Place, Timeline};
 
 pub(crate) enum Action {
     File(crate::files::Attachment),
@@ -656,49 +656,184 @@ impl App {
         eg::TopBottomPanel::bottom("composer")
             .frame(eg::Frame::new().fill(p.bg).inner_margin(15))
             .show(ctx, |ui| self.compose(ui, p));
-        eg::CentralPanel::default().frame(eg::Frame::new().fill(p.bg).inner_margin(eg::Margin::symmetric(16,12))).show(ctx,|ui|{
-            if self.active.is_null(){ui.heading("No channels yet");ui.label("Join with an invitation code or create a new channel using + in the sidebar.");return}
-            if flag(&self.active,"is_nsfw")&&!self.nav.nsfw{
-                ui.heading("Age-restricted channel");ui.label("This channel may contain sensitive material.");
-                if ui.button("Show messages").clicked(){self.nav.nsfw=true;self.history(None,None)}
-                return
+        eg::CentralPanel::default()
+            .frame(
+                eg::Frame::new()
+                    .fill(p.bg)
+                    .inner_margin(eg::Margin::symmetric(16, 12)),
+            )
+            .show(ctx, |ui| self.thread(ui, p, layout));
+    }
+
+    fn thread(&mut self, ui: &mut eg::Ui, p: Palette, layout: Layout) {
+        let ctx = ui.ctx().clone();
+        if self.active.is_null() {
+            ui.heading("No channels yet");
+            ui.label(
+                "Join with an invitation code or create a new channel using + in the sidebar.",
+            );
+            return;
+        }
+        if flag(&self.active, "is_nsfw") && !self.nav.nsfw {
+            ui.heading("Age-restricted channel");
+            ui.label("This channel may contain sensitive material.");
+            if w::hand(ui.button("Show messages")).clicked() {
+                self.nav.nsfw = true;
+                self.history(None, None)
             }
-            let searching=!self.filter.is_empty();
-            if searching{
-                ui.horizontal(|ui|{
-                    let count=self.nav.lookup.as_ref().map_or_else(||"Filtering loaded messages".to_owned(),|r|format!("{} of {} results",r.len(),self.nav.total));
-                    ui.colored_label(p.muted,count);if ui.button("Clear search").clicked(){self.filter.clear();self.nav.lookup=None;}
-                });
+            return;
+        }
+        if !self.filter.is_empty() {
+            ui.horizontal(|ui| {
+                let count = self.nav.lookup.as_ref().map_or_else(
+                    || "Filtering loaded messages".to_owned(),
+                    |r| format!("{} of {} results", r.len(), self.nav.total),
+                );
+                ui.colored_label(p.muted, count);
+                if w::hand(ui.button("Clear search")).clicked() {
+                    self.filter.clear();
+                    self.nav.lookup = None;
+                }
+            });
+        }
+        let searching = !self.filter.is_empty();
+        let mut feed = std::mem::take(&mut self.feed);
+        let latest = !searching && std::mem::take(&mut self.nav.scroll_latest);
+        let result = feed.draw(self, ui, p, layout, latest);
+        self.feed = feed;
+        if let Some(id) = result.focused {
+            self.nav.anchor = None;
+            self.nav.flash = Some((id, std::time::Instant::now()));
+            ctx.request_repaint_after(Duration::from_millis(1475));
+        }
+        if let Some((m, a)) = result.action {
+            self.action(&ctx, m, a)
+        }
+        if let Some(id) = result.older {
+            self.history(Some(id), None)
+        }
+        if searching {
+            return;
+        }
+        if self.nav.current_slice {
+            if result.more {
+                self.newer();
             }
-            if self.nav.current_slice&&ui.button("Return to latest messages").clicked(){self.history(None,None)}
-            let mut feed=std::mem::take(&mut self.feed);
-            let latest=std::mem::take(&mut self.nav.scroll_latest);
-            let result=feed.draw(self,ui,p,layout,latest);
-            self.feed=feed;
-            if let Some(id)=result.focused{
-                self.nav.anchor=None;
-                self.nav.flash=Some((id,std::time::Instant::now()));
-                ctx.request_repaint_after(Duration::from_millis(1475));
-            }
-            if let Some((m,a))=result.action{self.action(ctx,m,a)}
-            if let Some(id)=result.older{self.history(Some(id),None)}
-            let at_end=result.remaining<5.;
-            if !searching&&!self.nav.current_slice&&result.remaining>85.{
-                let center=result.inner.right_bottom()-eg::vec2(29.,26.);
-                let r=ui.interact(eg::Rect::from_center_size(center,eg::Vec2::splat(38.)),ui.id().with("latest"),eg::Sense::click());
-                ui.painter().circle_filled(center,19.,if r.hovered(){p.active}else{p.nav});
-                ui.painter().circle_stroke(center,19.,w::stroke(p));
-                w::icon(ui.painter(),center,i::ARROW_DOWN,20.,p.accent);
-                if w::hand(r).on_hover_text("Jump to latest").clicked(){self.nav.scroll_latest=true}
-            }
-            if !searching&&!self.nav.current_slice&&at_end&&!self.nav.loading&&ctx.input(|i|i.focused)&&ctx.memory(|m|m.top_modal_layer().is_none())&&!self.addons.open&&!self.board.open{
-                if let Some(id)=self.messages.last().and_then(|m|m["id"].as_i64()).filter(|id|*id>self.nav.last_read){
-                    self.nav.last_read=id;
-                    self.emit("mark-read",json!({"code":self.active["code"],"messageId":id}));
-                    if let Some(c)=self.channels.iter_mut().find(|c|c["code"]==self.active["code"]){c["unreadCount"]=json!(0);}
+            if !self.nav.loading {
+                self.latest(ui, p, result.inner);
+                if result.remaining < 5. {
+                    let rect = eg::Rect::from_center_size(
+                        result.inner.right_bottom() - eg::vec2(199., 26.),
+                        eg::vec2(146., 38.),
+                    );
+                    if w::hand(ui.put(rect, eg::Button::new("Load newer"))).clicked() {
+                        self.newer();
+                    }
                 }
             }
-        });
+            return;
+        }
+        if result.remaining > 85. || self.nav.waiting > 0 && result.remaining > 5. {
+            self.latest(ui, p, result.inner);
+        }
+        if result.remaining < 5.
+            && !self.nav.loading
+            && ctx.input(|i| i.focused)
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+            && !self.addons.open
+            && !self.board.open
+            && !self.files.picture.open()
+        {
+            self.nav.waiting = 0;
+            self.nav.waiting_first = None;
+            if let Some(id) = self
+                .messages
+                .last()
+                .and_then(|m| m["id"].as_i64())
+                .filter(|id| *id > self.nav.last_read)
+            {
+                self.nav.last_read = id;
+                self.emit(
+                    "mark-read",
+                    json!({"code":self.active["code"],"messageId":id}),
+                );
+                if let Some(c) = self
+                    .channels
+                    .iter_mut()
+                    .find(|c| c["code"] == self.active["code"])
+                {
+                    c["unreadCount"] = json!(0);
+                }
+            }
+        }
+    }
+
+    fn latest(&mut self, ui: &mut eg::Ui, p: Palette, rect: eg::Rect) {
+        let older = self.nav.current_slice;
+        let count = if older { 0 } else { self.nav.waiting };
+        let width = if count > 0 || older { 108. } else { 38. };
+        let center = rect.right_bottom() - eg::vec2(width * 0.5 + 10., 26.);
+        let area = eg::Rect::from_center_size(center, eg::vec2(width, 38.));
+        let r = ui.interact(area, ui.id().with("latest"), eg::Sense::click());
+        let (bg, fg) = if count > 0 {
+            (p.accent, p.on_accent)
+        } else if r.hovered() {
+            (p.active, p.accent)
+        } else {
+            (p.nav, p.accent)
+        };
+        ui.painter().rect_filled(area, 19, bg);
+        ui.painter()
+            .rect_stroke(area, 19, w::stroke(p), eg::StrokeKind::Inside);
+        w::icon(
+            ui.painter(),
+            area.left_center() + eg::vec2(19., 0.),
+            i::ARROW_DOWN,
+            20.,
+            fg,
+        );
+        if count > 0 || older {
+            let label = if older {
+                "Latest".into()
+            } else if count > 99 {
+                "99+ new".to_owned()
+            } else {
+                format!("{count} new")
+            };
+            ui.painter().text(
+                area.center() + eg::vec2(11., 0.),
+                eg::Align2::CENTER_CENTER,
+                label,
+                eg::FontId::new(14., eg::FontFamily::Name("Semibold".into())),
+                fg,
+            );
+        }
+        let first = self
+            .nav
+            .waiting_first
+            .filter(|&id| count > 0 && self.messages.iter().any(|m| m["id"] == id));
+        let tip = if first.is_some() {
+            "Jump to new messages"
+        } else {
+            "Jump to latest"
+        };
+        r.widget_info(|| eg::WidgetInfo::labeled(eg::WidgetType::Button, true, tip));
+        if w::hand(r).on_hover_text(tip).clicked() {
+            if older {
+                self.nav.restore = None;
+                self.nav.waiting = 0;
+                self.history(None, None);
+            } else if let Some(id) = first {
+                self.feed.resume = Some(Place {
+                    message: id,
+                    delta: -78.,
+                });
+                self.nav.waiting = 0;
+            } else {
+                self.nav.scroll_latest = true
+            }
+            ui.ctx().request_repaint();
+        }
     }
     pub fn dialogs(&mut self, ctx: &eg::Context, p: Palette) {
         if let Some(create) = self.nav.add {

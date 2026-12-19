@@ -16,6 +16,7 @@ pub struct State {
     pub settings: bool,
     pub signout: bool,
     pub other_voice: bool,
+    pub reveal_room: bool,
     pub find: bool,
     pub focus_find: bool,
     pub collapsed: std::collections::HashSet<String>,
@@ -33,6 +34,7 @@ pub struct State {
     pub loading: bool,
     pub older: bool,
     pub older_requested: bool,
+    pub after: Option<i64>,
     pub lookup: Option<Vec<Value>>,
     pub lookup_token: u64,
     pub composer_focus: bool,
@@ -42,6 +44,10 @@ pub struct State {
     pub scroll_latest: bool,
     pub flash: Option<(i64, Instant)>,
     pub unread_start: Option<i64>,
+    pub waiting: usize,
+    pub waiting_first: Option<i64>,
+    pub places: HashMap<String, crate::messages::Place>,
+    pub restore: Option<crate::messages::Place>,
     pub initial_unread: Option<usize>,
     pub current_slice: bool,
     pub folded: bool,
@@ -79,6 +85,16 @@ impl App {
         self.files.leave_draft();
         if self.active["code"].is_string() {
             let previous = s(&self.active, "code").to_owned();
+            if let Some(place) = self
+                .nav
+                .restore
+                .or(self.feed.resume)
+                .or_else(|| self.feed.reading(self.nav.current_slice))
+            {
+                self.nav.places.insert(previous.clone(), place);
+            } else if !self.nav.loading {
+                self.nav.places.remove(&previous);
+            }
             if !self.draft.is_empty() {
                 self.nav
                     .drafts
@@ -116,11 +132,15 @@ impl App {
         self.nav.anchor = None;
         self.nav.initial_unread = self.active["unreadCount"].as_u64().map(|v| v as usize);
         self.nav.unread_start = None;
+        self.nav.waiting = 0;
+        self.nav.waiting_first = None;
+        self.nav.restore = self.nav.places.remove(s(&self.active, "code"));
         self.nav.scroll_latest = true;
         self.nav.flash = None;
         self.feed = Default::default();
         self.nav.current_slice = false;
         self.nav.older_requested = false;
+        self.nav.after = None;
         self.messages.clear();
         self.people.clear();
         self.reset_profile();
@@ -140,7 +160,11 @@ impl App {
         self.nav.loading = true;
         self.nav.history = Some(Instant::now());
         self.nav.older_requested = before.is_some();
+        self.nav.after = None;
         self.nav.anchor = around;
+        if before.is_none() && around.is_none() {
+            self.nav.scroll_latest = true;
+        }
         if before.is_none() {
             self.nav.current_slice = around.is_some();
         }
@@ -149,6 +173,23 @@ impl App {
             json!({"code":self.active["code"],"limit":80,"before":before,"around":around}),
         );
     }
+    pub fn newer(&mut self) {
+        if self.nav.loading || !self.nav.current_slice {
+            return;
+        }
+        let Some(last) = self.messages.last().and_then(|m| m["id"].as_i64()) else {
+            self.history(None, None);
+            return;
+        };
+        self.nav.loading = true;
+        self.nav.history = Some(Instant::now());
+        self.nav.after = Some(last);
+        self.emit(
+            "get-messages",
+            json!({"code":self.active["code"],"limit":80,"after":last}),
+        );
+    }
+
     fn joined(&mut self, data: &Value) {
         self.channels = data.as_array().cloned().unwrap_or_default();
         let current = if self.nav.pending.is_empty() {
@@ -308,8 +349,41 @@ impl App {
                 for row in &mut rows {
                     crate::dm::incoming(row, group)
                 }
-                self.nav.older = rows.len() >= 80;
+                if let Some(after) = self.nav.after.take() {
+                    self.nav.loading = false;
+                    let at_end = rows.len() < 80;
+                    rows.retain(|m| m["id"].as_i64().is_some_and(|id| id > after));
+                    if at_end || rows.is_empty() {
+                        self.nav.current_slice = false;
+                        self.feed.return_live();
+                    }
+                    self.messages.extend(rows);
+                    self.addons.dirty = true;
+                    return;
+                }
+                self.nav.older = if let Some(center) = data["around"].as_i64() {
+                    rows.iter().take_while(|m| m["id"] != center).count() >= 40
+                } else {
+                    rows.len() >= 80
+                };
                 self.nav.loading = false;
+                if !self.nav.older_requested {
+                    if let Some(place) = self.nav.restore.take() {
+                        if rows.iter().any(|m| m["id"] == place.message) {
+                            self.nav.anchor = None;
+                            self.feed.resume = Some(place);
+                        } else if self.nav.current_slice {
+                            // Access changed or the saved message disappeared.
+                            self.history(None, None);
+                            return;
+                        } else if self.nav.older {
+                            self.nav.restore = Some(place);
+                            self.history(None, Some(place.message));
+                            self.nav.anchor = None;
+                            return;
+                        }
+                    }
+                }
                 if self.nav.older_requested {
                     let seen: std::collections::HashSet<_> = self
                         .messages
@@ -317,13 +391,43 @@ impl App {
                         .filter_map(|m| m["id"].as_i64())
                         .collect();
                     rows.retain(|v| v["id"].as_i64().is_none_or(|n| !seen.contains(&n)));
+                    self.nav.older &= !rows.is_empty();
                     rows.append(&mut self.messages);
                 }
                 self.nav.older_requested = false;
+                if !self.nav.current_slice
+                    && self.feed.resume.is_none()
+                    && self.nav.initial_unread.is_some_and(|n| n > 80)
+                {
+                    if let Some(last) = data["lastReadMessageId"].as_i64().filter(|v| {
+                        *v > 0
+                            && rows
+                                .first()
+                                .is_some_and(|m| m["id"].as_i64().is_some_and(|id| id > *v))
+                    }) {
+                        self.history(None, Some(last));
+                        return;
+                    }
+                }
                 if let Some(count) = self.nav.initial_unread.take().filter(|c| *c > 0) {
-                    self.nav.unread_start = rows
-                        .get(rows.len().saturating_sub(count))
-                        .and_then(|v| v["id"].as_i64())
+                    let after = data["lastReadMessageId"].as_i64().filter(|v| *v > 0);
+                    let first = after
+                        .and_then(|last| {
+                            rows.iter().find(|m| {
+                                m["id"].as_i64().is_some_and(|id| id > last)
+                                    && m["user_id"] != self.identity["id"]
+                            })
+                        })
+                        .or_else(|| rows.get(rows.len().saturating_sub(count)));
+                    self.nav.unread_start = first.and_then(|m| m["id"].as_i64());
+                    if self.feed.resume.is_none() {
+                        self.nav.anchor = None;
+                        self.feed.resume =
+                            self.nav.unread_start.map(|message| crate::messages::Place {
+                                message,
+                                delta: -78.,
+                            });
+                    }
                 }
                 self.messages = rows;
                 self.addons.dirty = true;
@@ -333,8 +437,36 @@ impl App {
                 crate::dm::incoming(&mut msg, group);
                 if !msg["id"].is_null() && !self.messages.iter().any(|m| m["id"] == msg["id"]) {
                     self.nav.typing.remove(s(&msg, "username"));
+                    if event == "new-message"
+                        && msg["user_id"] != self.identity["id"]
+                        && (!self.feed.following()
+                            || !self.filter.is_empty()
+                            || !self.feedback.focused)
+                    {
+                        if self.nav.waiting == 0 {
+                            self.nav.waiting_first = msg["id"].as_i64();
+                            if self
+                                .nav
+                                .unread_start
+                                .is_none_or(|id| id <= self.nav.last_read)
+                            {
+                                self.nav.unread_start = self.nav.waiting_first;
+                            }
+                        }
+                        self.nav.waiting = self.nav.waiting.saturating_add(1);
+                        if let Some(ch) = self
+                            .channels
+                            .iter_mut()
+                            .find(|c| c["code"] == data["channelCode"])
+                        {
+                            ch["unreadCount"] = json!(ch["unreadCount"]
+                                .as_u64()
+                                .unwrap_or_default()
+                                .saturating_add(1));
+                        }
+                    }
                     self.messages.push(msg);
-                    if self.messages.len() > 1200 {
+                    if self.messages.len() > 1200 && self.feed.following() {
                         self.messages.drain(..300);
                         self.nav.older = true;
                     }

@@ -4,13 +4,41 @@
 use super::{adjacent, bold, dm, eg, s, time_ui, title, Action, App, Layout, Palette, Value};
 use std::collections::HashMap;
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Place {
+    pub message: i64,
+    pub delta: f32,
+}
+
 #[derive(Default)]
 pub(crate) struct Timeline {
     live: Window,
     search: Window,
     around: Window,
+    pub resume: Option<Place>,
 }
 impl Timeline {
+    pub fn return_live(&mut self) {
+        self.live = std::mem::take(&mut self.around);
+        self.changed();
+    }
+    pub fn following(&self) -> bool {
+        matches!(self.live.position, Position::End)
+    }
+    pub fn reading(&self, around: bool) -> Option<Place> {
+        let win = if around { &self.around } else { &self.live };
+        match win.position {
+            Position::Content { at, delta } => Some(Place {
+                message: win.rows.get(at)?.id?,
+                delta,
+            }),
+            Position::Start => Some(Place {
+                message: win.rows.first()?.id?,
+                delta: -48.,
+            }),
+            _ => None,
+        }
+    }
     pub fn changed(&mut self) {
         self.live.dirty = true;
         self.search.dirty = true;
@@ -283,6 +311,7 @@ impl Window {
 pub(super) struct Frame {
     pub action: Option<(Value, Action)>,
     pub older: Option<i64>,
+    pub more: bool,
     pub focused: Option<i64>,
     pub inner: eg::Rect,
     pub remaining: f32,
@@ -459,6 +488,7 @@ impl Timeline {
         let mut frame = Frame {
             action: None,
             older: None,
+            more: false,
             focused: None,
             inner: eg::Rect::NOTHING,
             remaining: 0.,
@@ -467,10 +497,54 @@ impl Timeline {
         if latest && view.live() {
             window.position = Position::End;
         }
+        if !searching && !app.nav.loading {
+            if let Some(place) = self.resume.take() {
+                if let Some(at) = window.rows.iter().position(|r| r.id == Some(place.message)) {
+                    window.position = Position::Content {
+                        at,
+                        delta: place.delta,
+                    };
+                }
+            }
+        }
         if let Some(anchor) = app.nav.anchor.filter(|_| !searching && !app.nav.loading) {
             if let Some(at) = window.rows.iter().position(|r| r.id == Some(anchor)) {
                 window.position = Position::Center(at);
                 frame.focused = Some(anchor);
+            }
+        }
+        let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+        let mut forward = false;
+        if !ui.ctx().wants_keyboard_input()
+            && ui.memory(|m| m.top_modal_layer().is_none())
+            && !app.nav.loading
+        {
+            let key = |k| ui.input_mut(|i| i.consume_key(eg::Modifiers::NONE, k));
+            let height = ui.available_height();
+            if key(eg::Key::Home) {
+                window.position = Position::Start;
+            } else if key(eg::Key::End) {
+                window.position = Position::End;
+                forward = true;
+            } else {
+                let dir = if key(eg::Key::PageDown) {
+                    1.
+                } else if key(eg::Key::PageUp) {
+                    -1.
+                } else {
+                    0.
+                };
+                forward = dir > 0.;
+                if dir != 0. {
+                    let y = window.offset(window.position, view.header, height)
+                        + dir * (height - 54.).max(70.);
+                    window.remember(
+                        y.clamp(0., (window.total() + view.header - height).max(0.)),
+                        view.header,
+                        height,
+                        view.live(),
+                    );
+                }
             }
         }
         let position = window.position;
@@ -512,6 +586,24 @@ impl Timeline {
         result.state.store(ui.ctx(), result.id);
         frame.inner = result.inner_rect;
         frame.remaining = (max - resolved).max(0.);
+        if view.around
+            && !searching
+            && !app.nav.loading
+            && frame.remaining < 92.
+            && (forward || (wheel < -0.5 && ui.rect_contains_pointer(result.inner_rect)))
+        {
+            frame.more = true;
+        }
+        // Load another page only on an actual upward scroll near the start.
+        if motion < -0.5
+            && resolved < 90.
+            && !searching
+            && app.nav.older
+            && !app.nav.loading
+            && !ui.ctx().will_discard()
+        {
+            frame.older = app.messages.first().and_then(|m| m["id"].as_i64());
+        }
         frame
     }
 }

@@ -190,3 +190,91 @@ fn reading_position_survives_edits_above_the_viewport_new_posts_and_search() {
     s.size = eg::vec2(520., 480.);
     anchored(&visible, &s.frame(0.));
 }
+
+#[test]
+fn switching_channels_restores_older_reading_position_and_drafts() {
+    let mut s = Screen::new(1, 320);
+    let before = s.jump(90);
+    let first = *before.first_key_value().unwrap().0;
+    let channel = s.app.active.clone();
+    s.app.draft = "finish this later".into();
+    s.app.select(json!({"code":"other","name":"Other"}));
+    s.app.packet(
+        "message-history",
+        &json!({"channelCode":"other","messages":[row(1)]}),
+    );
+    assert!(s.frame(0.).contains_key(&1));
+    s.app.select(channel);
+    assert_eq!(s.app.draft, "finish this later");
+    s.app.packet(
+        "message-history",
+        &json!({"channelCode":"test","messages":(241..=320).map(row).collect::<Vec<_>>()}),
+    );
+    assert!(s.app.nav.current_slice && s.app.nav.loading);
+    let center = s.app.nav.restore.unwrap().message;
+    assert_eq!(center, first);
+    s.app.packet("message-history",&json!({"channelCode":"test","around":center,"messages":(center-40..=center+40).map(row).collect::<Vec<_>>()}));
+    assert!(!s.app.nav.loading && s.app.nav.restore.is_none());
+    anchored(&before, &s.frame(0.));
+    anchored(&before, &s.frame(0.));
+}
+
+#[test]
+fn unread_boundary_uses_server_id_and_waits_for_the_bottom_before_marking_read() {
+    let mut s = Screen::new(1, 2);
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.app.tx = Some(tx);
+    s.app
+        .select(json!({"code":"work","name":"Work","unreadCount":50}));
+    s.app.packet("message-history",&json!({"channelCode":"work","lastReadMessageId":34,"messages":(1..=80).map(row).collect::<Vec<_>>()}));
+    assert_eq!(s.app.nav.unread_start, Some(35));
+    assert!(s.frame(0.).contains_key(&35));
+    assert!(!rx.try_iter().any(|(event, _)| event == "mark-read"));
+    s.app.packet(
+        "new-message",
+        &json!({"channelCode":"work","message":row(81)}),
+    );
+    assert_eq!(s.app.nav.waiting, 1);
+    assert!(s.frame(0.).contains_key(&35));
+    s.app.nav.scroll_latest = true;
+    assert!(s.frame(0.).contains_key(&81));
+    assert_eq!(s.app.nav.waiting, 0);
+    assert_eq!(
+        rx.try_iter()
+            .filter(|(a, b)| *a == "mark-read" && b["messageId"] == 81)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn long_unread_runs_page_forward_and_merge_back_into_live_updates() {
+    let mut s = Screen::new(1, 2);
+    s.app
+        .select(json!({"code":"work","name":"Work","unreadCount":164}));
+    let page = |a, b| json!({"channelCode":"work","lastReadMessageId":120,"messages":(a..=b).map(row).collect::<Vec<_>>()});
+    s.app.packet("message-history", &page(205, 284));
+    assert_eq!(s.app.nav.anchor, Some(120));
+    let mut around = page(80, 160);
+    around["around"] = json!(120);
+    s.app.packet("message-history", &around);
+    assert_eq!(s.app.nav.unread_start, Some(121));
+    assert!(s.frame(0.).contains_key(&121));
+    let before = s.jump(144);
+    s.app.newer();
+    assert_eq!(s.app.nav.after, Some(160));
+    s.app.packet("message-history", &page(161, 240));
+    assert!(s.app.nav.current_slice);
+    anchored(&before, &s.frame(0.));
+    s.app.newer();
+    assert_eq!(s.app.nav.after, Some(240));
+    s.app.packet("message-history", &page(241, 284));
+    assert!(!s.app.nav.current_slice);
+    anchored(&before, &s.frame(0.));
+    s.app.packet(
+        "new-message",
+        &json!({"channelCode":"work","message":row(285)}),
+    );
+    assert_eq!(s.app.messages.last().unwrap()["id"], 285);
+    anchored(&before, &s.frame(0.));
+}

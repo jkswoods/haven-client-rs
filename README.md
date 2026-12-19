@@ -30,6 +30,14 @@ On Windows, run **Setup** to add Haven Native to the Start menu and create an op
 
 Use **Ctrl** on Windows and Linux or **⌘** on macOS with **K** to jump, **F** to search, **E** for emoji and **Shift+I** to attach an image from the clipboard. Type `:` for emoji suggestions or `@` for mentions.
 
+## Reading longer conversations in development builds
+
+Scroll up to load earlier messages. Haven Native keeps your place while images load, messages change or you switch channels. A new-message count takes you to the first arrival while you were reading. **Latest** jumps back from older history. Your position and drafts stay in memory for the current session.
+
+Use **Alt+↑/↓** to change conversations in sidebar order or **Alt+Shift+↑/↓** to visit unread ones. On macOS use **Option**. When you aren’t typing, **Page Up**, **Page Down**, **Home** and **End** navigate the loaded history.
+
+To measure feed performance locally, run `cargo test --locked bench_feed -- --ignored --nocapture`. It times egui layout and tessellation while scrolling the same mixed text conversation at three history sizes. GPU presentation and network work are outside this measurement.
+
 ## Edit an image before sending
 
 In development builds, attach or drop a picture, or use **Ctrl+Shift+I** (**⌘+Shift+I** on macOS) to paste one. Click the thumbnail or **Edit**.

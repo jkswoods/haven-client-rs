@@ -511,6 +511,35 @@ impl Desktop {
         let mut delta = 0;
         let mac = cfg!(target_os = "macos");
         let hot = ctx.memory(|m| m.top_modal_layer().is_none());
+        if hot
+            && self.active.connected
+            && !self.jump.open
+            && !self.join.open
+            && !self.active.picker.visible()
+            && (!ctx.wants_keyboard_input()
+                || self.active.draft.is_empty()
+                    && self.active.search.is_empty()
+                    && !self.active.nav.find)
+        {
+            let cycle = ctx.input_mut(|input| {
+                let unread = input.modifiers.shift;
+                let modifiers = if unread {
+                    eg::Modifiers::ALT | eg::Modifiers::SHIFT
+                } else {
+                    eg::Modifiers::ALT
+                };
+                if input.consume_key(modifiers, eg::Key::ArrowDown) {
+                    Some((true, unread))
+                } else if input.consume_key(modifiers, eg::Key::ArrowUp) {
+                    Some((false, unread))
+                } else {
+                    None
+                }
+            });
+            if let Some((forward, unread)) = cycle {
+                self.active.cycle_room(forward, unread);
+            }
+        }
         if hot && ctx.input_mut(|s| s.consume_key(eg::Modifiers::COMMAND, eg::Key::K)) {
             self.toggle_jump()
         }
