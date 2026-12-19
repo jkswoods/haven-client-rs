@@ -2,7 +2,6 @@
 //! keeping navigation, the close button and staged server edits in reach.
 use super::*;
 use crate::admin::Section;
-use crate::widgets::EditMenu as _;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 enum Page {

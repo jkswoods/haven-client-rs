@@ -207,7 +207,7 @@ impl App {
                     } else {
                         None
                     };
-                    let sticker = pic.url.starts_with("/uploads/stickers/");
+                    let sticker = files::sticker(&pic.url);
                     let max = if sticker {
                         eg::vec2(w.min(152.), 152.)
                     } else {

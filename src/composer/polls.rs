@@ -1,5 +1,4 @@
 use super::*;
-use crate::widgets::EditMenu as _;
 use crate::{flag, theme::bold, Value, R};
 
 #[derive(Default)]

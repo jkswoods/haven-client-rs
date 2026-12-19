@@ -1,5 +1,4 @@
 use super::*;
-use crate::widgets::EditMenu as _;
 use crate::{theme::bold, R};
 use time::{
     macros::format_description, Date, Duration as Span, OffsetDateTime as Stamp, PrimitiveDateTime,

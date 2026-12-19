@@ -27,6 +27,10 @@ pub fn valid(path: &str) -> bool {
         })
 }
 
+pub(crate) fn sticker(path: &str) -> bool {
+    path.starts_with("/uploads/stickers/") && valid(path) && image_path(path)
+}
+
 pub fn image_path(path: &str) -> bool {
     matches!(
         path.rsplit('.')

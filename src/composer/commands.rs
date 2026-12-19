@@ -1,7 +1,6 @@
 //! Haven command discovery. Public commands run on Haven. DM text transforms
 //! run before encryption, without sending arguments to a bot or service.
 use super::*;
-use crate::widgets::EditMenu as _;
 use crate::{chat::preview, flag, people::display, protocol, theme::bold, Value};
 use std::sync::mpsc::{self, Receiver};
 

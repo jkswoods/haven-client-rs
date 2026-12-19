@@ -97,6 +97,11 @@ pub struct State {
     pub mentions: Vec<Value>,
 }
 pub fn preview(text: &str, limit: usize) -> String {
+    let text = if crate::files::sticker(text.trim()) {
+        "Sticker"
+    } else {
+        text
+    };
     let mut chars = text.chars();
     let mut short = chars
         .by_ref()

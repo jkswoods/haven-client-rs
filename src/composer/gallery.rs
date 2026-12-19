@@ -1,5 +1,4 @@
 use super::*;
-use crate::widgets::EditMenu as _;
 use crate::{
     admin::library,
     chat::preview,
@@ -129,7 +128,11 @@ impl Gallery {
         let active = r.hovered() || r.has_focus();
         ui.painter()
             .rect_filled(rect, 10, if active { p.active } else { p.nav });
-        let accessible = if item.title.is_empty() {
+        let label;
+        let accessible = if self.sticker {
+            label = format!("Send sticker · {}", item.title);
+            &label
+        } else if item.title.is_empty() {
             "Insert GIF"
         } else {
             &item.title
@@ -294,6 +297,13 @@ impl Gallery {
             return false;
         }
         let mut chosen = None;
+        if self.sticker {
+            ui.label(
+                R::new("Choose a sticker to send it on its own. Your draft stays here.")
+                    .color(p.secondary)
+                    .size(12.),
+            );
+        }
         let gap = 7.;
         let width = ui.available_width() - 14.;
         let count = (width / if self.sticker { 110. } else { 145. })
@@ -326,7 +336,14 @@ impl Gallery {
                 }
             });
         if let Some(value) = chosen {
-            let split = if self.sticker { "\n" } else { " " };
+            if self.sticker {
+                if app.send_sticker(&value) {
+                    return true;
+                }
+                self.problem = std::mem::take(&mut app.status);
+                return false;
+            }
+            let split = " ";
             let range = &app.options.selection;
             let before = if range.start > 0 { split } else { "" };
             let after = if range.end < app.draft.chars().count() {
@@ -340,9 +357,80 @@ impl Gallery {
         false
     }
 }
+
+impl App {
+    fn send_sticker(&mut self, path: &str) -> bool {
+        if !crate::files::sticker(path)
+            || !self.text_post()
+            || self.active["media_enabled"] == 0
+            || self.active["media_enabled"] == false
+            || !self.can_post()
+            || self.tx.is_none()
+            || self.retry.is_some()
+            || self.files.busy()
+            || self.files.picture.open()
+            || self.note.is_some()
+        {
+            self.status = "Can't send a sticker here right now. Your draft is unchanged.".into();
+            return false;
+        }
+        // Haven renders a standalone same-server upload path as a sticker.
+        // Use the ordinary send path for reply, timer, undo and DM encryption,
+        // keeping any unsent text and attachment out of this message.
+        let draft = std::mem::replace(&mut self.draft, path.to_owned());
+        let attachment = self.files.pending.take();
+        self.submit();
+        let sent = self.draft.is_empty();
+        self.draft = draft;
+        self.files.pending = attachment;
+        sent
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sticker_is_a_standalone_image_and_never_sends_the_existing_draft() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = App {
+            active: json!({"code":"green","id":7,"text_enabled":1,"media_enabled":1}),
+            identity: json!({"id":1}),
+            draft: "Still typing".into(),
+            tx: Some(tx),
+            ..App::default()
+        };
+        app.files.pending = Some(Pending::Disk("draft.txt".into()));
+        app.nav.reply = Some(json!({"id":19}));
+        app.options.delivery.silent = true;
+        let path = "/uploads/stickers/wave.webp";
+        assert!(app.send_sticker(path));
+        let (name, payload) = rx.try_recv().unwrap();
+        assert_eq!(name, "send-message");
+        assert_eq!(
+            payload,
+            json!({"code":"green","content":path,"replyTo":19,"silent":true})
+        );
+        assert_eq!(app.draft, "Still typing");
+        assert!(app.files.pending.is_some());
+        assert!(app.nav.reply.is_none());
+        let file = crate::files::parse_at(s(&payload, "content"), "https://example.org").unwrap();
+        assert!(file.image && crate::files::sticker(&file.path));
+        assert_eq!(preview(&file.path, 20), "Sticker");
+        for bad in [
+            "/uploads/photo.jpg",
+            "/uploads/stickers/../file.png",
+            "/uploads/stickers/clip.wav",
+            "https://example.org/uploads/stickers/1.gif",
+        ] {
+            assert!(!app.send_sticker(bad));
+        }
+        app.active["media_enabled"] = json!(0);
+        assert!(!app.send_sticker(path));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(app.draft, "Still typing");
+        assert!(app.files.pending.is_some());
+    }
     #[test]
     fn gif_results_must_have_safe_preview_and_selection_urls() {
         let items = gifs(&json!({"results":[
