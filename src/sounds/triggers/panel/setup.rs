@@ -355,7 +355,16 @@ impl Board {
                     .size(12.),
             );
         }
-        ui.add_space(3.);
+        action
+    }
+    pub(super) fn trigger_footer(&self, ui: &mut eg::Ui, p: Palette) -> Option<Action> {
+        let t = &self.triggers;
+        let draft = t.draft.as_ref()?;
+        let editing = draft.editing.is_some();
+        let ready = draft.takes.len() >= TAKES
+            && !draft.name.trim().is_empty()
+            && self.list.iter().any(|c| c.path == draft.path);
+        let mut action = None;
         ui.horizontal(|ui| {
             if w::labeled(ui, p, i::X, "Cancel", false, 103., 34.).clicked() {
                 action = Some(Action::Back);
@@ -369,7 +378,7 @@ impl Board {
                     "Save & enable"
                 };
                 if ui
-                    .add_enabled_ui(done && valid, |ui| {
+                    .add_enabled_ui(ready, |ui| {
                         w::labeled(ui, p, i::CHECK, label, true, 151., 34.)
                     })
                     .inner

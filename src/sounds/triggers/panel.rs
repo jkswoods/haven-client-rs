@@ -157,11 +157,17 @@ impl Board {
             ui.ctx().request_repaint();
         }
         let t = &self.triggers;
+        let editing = t.draft.is_some() && !t.recording();
+        let footer = if editing {
+            34. + ui.spacing().item_spacing.y
+        } else {
+            0.
+        };
         let panel = eg::ScrollArea::vertical()
             .auto_shrink([false, false])
             .id_salt(("triggers", t.draft.is_some(), t.recording()))
-            .max_height(height);
-        let action = panel
+            .max_height((height - footer).max(50.));
+        let mut action = panel
             .show(ui, |ui| {
                 ui.set_width((ui.available_width() - 6.).max(292.));
                 if let Some(error) = self.triggers.problem {
@@ -176,6 +182,9 @@ impl Board {
                 }
             })
             .inner;
+        if editing {
+            action = self.trigger_footer(ui, p).or(action);
+        }
         if let Some(action) = action {
             self.trigger_action(scope, action);
             ui.ctx().request_repaint();

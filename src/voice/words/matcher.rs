@@ -255,16 +255,19 @@ impl Word {
 #[derive(Clone, Copy)]
 struct Cost {
     cost: f32,
+    onset: f32,
     span: usize,
     stretch: i8,
 }
 const START: Cost = Cost {
     cost: 0.,
+    onset: f32::INFINITY,
     span: 0,
     stretch: 0,
 };
 const NONE: Cost = Cost {
     cost: f32::INFINITY,
+    onset: f32::INFINITY,
     span: 0,
     stretch: 0,
 };
@@ -337,6 +340,7 @@ impl Walk {
             }
             let mut best = Cost {
                 cost: diagonal.cost + 2. * d,
+                onset: diagonal.onset,
                 span: diagonal.span + 1,
                 stretch: 0,
             };
@@ -346,6 +350,7 @@ impl Walk {
             if slot.stretch < 2 && slot.cost + stretch < best.cost {
                 best = Cost {
                     cost: slot.cost + stretch,
+                    onset: slot.onset,
                     span: slot.span + 1,
                     stretch: slot.stretch.max(0) + 1,
                 };
@@ -353,9 +358,13 @@ impl Walk {
             if left.stretch > -2 && left.cost + stretch < best.cost {
                 best = Cost {
                     cost: left.cost + stretch,
+                    onset: left.onset,
                     span: left.span,
                     stretch: left.stretch.min(0) - 1,
                 };
+            }
+            if i == n / 3 {
+                best.onset = best.cost / (i + 1 + best.span) as f32;
             }
             diagonal = *slot;
             *slot = best;
@@ -367,7 +376,13 @@ impl Walk {
         if left.span * high < n * low || left.span * low > n * high {
             return f32::INFINITY;
         }
-        let score = left.cost / (n + left.span) as f32;
+        let mut score = left.cost / (n + left.span) as f32;
+        // Words run together in a sentence. Allow more variation only after
+        // another 240 ms of speech and a convincing first third. A common
+        // ending alone (e.g. two phrases ending in "game") cannot qualify.
+        if n > 24 && left.onset < 0.17 && spoken.is_some_and(|frames| frames >= left.span + 12) {
+            score /= 1.30;
+        }
         // Sliding a partly matched ending into silence needs stronger evidence.
         if sliding && input == QUIET {
             score + 0.03
