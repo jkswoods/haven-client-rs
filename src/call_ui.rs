@@ -13,6 +13,7 @@ struct Saved {
     devices: Devices,
     volume: u32,
     key: String,
+    global_key: Option<u8>,
 }
 impl Default for Saved {
     fn default() -> Self {
@@ -20,6 +21,7 @@ impl Default for Saved {
             devices: Devices::default(),
             volume: 100,
             key: "F8".into(),
+            global_key: None,
         }
     }
 }
@@ -31,6 +33,7 @@ impl Saved {
             .unwrap_or_default();
         value.volume = value.volume.min(200);
         value.devices.input.clamp();
+        value.global_key = value.global_key.filter(|v| (1..=11).contains(v));
         if eg::Key::from_name(&value.key).is_none() {
             value.key = "F8".into()
         }
@@ -41,6 +44,8 @@ pub struct CallSettings {
     pub devices: Devices,
     volume: u32,
     key: String,
+    pub global_key: Option<u8>,
+    pub talk_note: String,
     inputs: Vec<String>,
     outputs: Vec<String>,
     pub open: bool,
@@ -58,6 +63,8 @@ impl Default for CallSettings {
             devices: v.devices,
             volume: v.volume,
             key: v.key,
+            global_key: v.global_key,
+            talk_note: String::new(),
             inputs: vec![],
             outputs: vec![],
             open: false,
@@ -71,11 +78,71 @@ impl Default for CallSettings {
     }
 }
 impl CallSettings {
+    pub fn global_talk(&self) -> bool {
+        self.devices.input.push && self.global_key.is_some()
+    }
+    fn talk_options(&mut self, ui: &mut eg::Ui, p: Palette) {
+        let mut global = self.global_key.is_some();
+        if w::hand(ui.checkbox(&mut global, "Use push to talk in other apps")).changed() {
+            self.binding = false;
+            self.global_key = global.then_some(8);
+        }
+        if let Some(number) = &mut self.global_key {
+            ui.horizontal(|ui| {
+                ui.label("Hold to talk");
+                eg::ComboBox::from_id_salt("global-talk")
+                    .selected_text(format!("F{number}"))
+                    .show_ui(ui, |ui| {
+                        for n in 1..=11 {
+                            w::hand(ui.selectable_value(number, n, format!("F{n}")));
+                        }
+                    });
+            });
+            ui.label(R::new("Release to stop talking. After 60 seconds, release and press again. Only calls on the active server use this shortcut.").size(13.).color(p.muted));
+            if !self.talk_note.is_empty() {
+                ui.colored_label(p.danger, &self.talk_note);
+            }
+        } else if self.binding {
+            ui.colored_label(p.accent, "Press a key to bind it. Escape cancels.");
+            if let Some(key) = ui.input(|s| {
+                s.events.iter().find_map(|v| match v {
+                    eg::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    } => Some(*key),
+                    _ => None,
+                })
+            }) {
+                if key != eg::Key::Escape {
+                    self.key = key.name().into();
+                }
+                self.binding = false;
+            }
+        } else {
+            if w::labeled(
+                ui,
+                p,
+                i::KEYBOARD,
+                &format!("Hold {} to talk  ·  Change key", self.key),
+                false,
+                ui.available_width(),
+                39.,
+            )
+            .clicked()
+            {
+                self.binding = true
+            }
+            ui.label(R::new("Hold the key while Haven has focus. Opening a dialog or leaving the app stops transmission.").size(13.).color(p.muted));
+        }
+    }
     fn value(&self) -> Saved {
         Saved {
             devices: self.devices.clone(),
             volume: self.volume,
             key: self.key.clone(),
+            global_key: self.global_key,
         }
     }
     fn refresh(&mut self) {
@@ -446,38 +513,46 @@ impl CallSettings {
         ui.label(R::new(text).size(12.).color(p.secondary));
     }
     fn mode_tab(&mut self, ui: &mut eg::Ui, p: Palette, call: Option<&Voice>) {
-        w::dim(p).show(ui,|ui|{
+        w::dim(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            title(ui,p,i::RADIO,"Input mode");
-            ui.horizontal_wrapped(|ui|{
-                w::hand(ui.selectable_value(&mut self.devices.input.push,false,"Voice activity"));
-                w::hand(ui.selectable_value(&mut self.devices.input.push,true,"Push to talk"));
+            title(ui, p, i::RADIO, "Input mode");
+            ui.horizontal_wrapped(|ui| {
+                w::hand(ui.selectable_value(&mut self.devices.input.push, false, "Voice activity"));
+                w::hand(ui.selectable_value(&mut self.devices.input.push, true, "Push to talk"));
             });
-            if self.devices.input.push{
+            if self.devices.input.push {
                 ui.add_space(6.);
-                if self.binding{
-                    ui.colored_label(p.accent,"Press a key to bind it. Escape cancels.");
-                    if let Some(key)=ui.input(|s|s.events.iter().find_map(|v|match v{
-                        eg::Event::Key{key,pressed:true,repeat:false,..}=>Some(*key),_=>None
-                    })){
-                        if key!=eg::Key::Escape{self.key=key.name().into();}
-                        self.binding=false;
-                    }
-                }else if w::labeled(ui,p,i::KEYBOARD,&format!("Hold {} to talk  ·  Change key",self.key),false,ui.available_width(),39.).clicked(){self.binding=true}
-                ui.label(R::new("Hold the key while Haven has focus. Transmission stops when you release it, open a dialog or switch apps.").size(13.).color(p.muted));
-            }else{
+                self.talk_options(ui, p);
+            } else {
                 ui.add_space(4.);
-                self.meter(ui,p,call);
-                w::hand(ui.checkbox(&mut self.devices.input.automatic,"Adjust sensitivity to background sound"));
-                if !self.devices.input.automatic{
+                self.meter(ui, p, call);
+                w::hand(ui.checkbox(
+                    &mut self.devices.input.automatic,
+                    "Adjust sensitivity to background sound",
+                ));
+                if !self.devices.input.automatic {
                     ui.label(R::new("Voice threshold").size(13.).color(p.secondary));
-                    ui.spacing_mut().slider_width=(ui.available_width()-110.).max(110.);
-                    ui.add(eg::Slider::new(&mut self.devices.input.threshold,-80..= -12).suffix(" dB"));
-                    ui.label(R::new("Lower the threshold to pick up quieter speech.").size(12.).color(p.muted));
+                    ui.spacing_mut().slider_width = (ui.available_width() - 110.).max(110.);
+                    ui.add(
+                        eg::Slider::new(&mut self.devices.input.threshold, -80..=-12).suffix(" dB"),
+                    );
+                    ui.label(
+                        R::new("Lower the threshold to pick up quieter speech.")
+                            .size(12.)
+                            .color(p.muted),
+                    );
                 }
-                ui.label(R::new("Keep transmitting after speech").size(13.).color(p.secondary));
-                ui.spacing_mut().slider_width=(ui.available_width()-110.).max(110.);
-                ui.add(eg::Slider::new(&mut self.devices.input.hold_ms,0..=800).step_by(20.).suffix(" ms"));
+                ui.label(
+                    R::new("Keep transmitting after speech")
+                        .size(13.)
+                        .color(p.secondary),
+                );
+                ui.spacing_mut().slider_width = (ui.available_width() - 110.).max(110.);
+                ui.add(
+                    eg::Slider::new(&mut self.devices.input.hold_ms, 0..=800)
+                        .step_by(20.)
+                        .suffix(" ms"),
+                );
             }
         });
         ui.add_space(5.);
@@ -502,8 +577,15 @@ impl CallSettings {
                     source.filter(|_| self.devices.input.suppression != Suppression::Off)
                 {
                     let reduction = c.reduction.load(Relaxed);
-                    ui.label(R::new(format!("−{reduction} dB")).size(13.).color(p.accent))
+                    if !c.silent() && (!self.devices.input.push || c.held() || self.test.is_some())
+                    {
+                        ui.label(
+                            R::new(format!("{} dB", -reduction))
+                                .size(13.)
+                                .color(p.accent),
+                        )
                         .on_hover_text("Estimated level reduction across the noise filter");
+                    }
                 }
             });
             let hint = match self.devices.input.suppression {
@@ -689,6 +771,12 @@ impl App {
                 c.deafen(!c.audio.deaf.load(Relaxed));
             }
         }
+        if self.devices.global_talk() {
+            if !foreground || c.audio.silent() {
+                c.audio.hold(false);
+            }
+            return;
+        }
         let push = self.devices.devices.input.push;
         let key = eg::Key::from_name(&self.devices.key);
         let typing = ctx.wants_keyboard_input()
@@ -806,6 +894,8 @@ impl App {
                         prefs.devices = v.devices;
                         prefs.volume = v.volume;
                         prefs.key = v.key;
+                        prefs.global_key = v.global_key;
+                        prefs.binding = false;
                     }
                     ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
                         if w::labeled(ui, p, i::CHECK, "Done", true, 100., 35.).clicked() {
@@ -828,6 +918,11 @@ impl App {
                 prefs.test = None;
             }
             if let Some(call) = call {
+                if before.global_key != after.global_key
+                    || before.devices.input.push != after.devices.input.push
+                {
+                    call.audio.hold(false);
+                }
                 call.apply(&prefs.devices, prefs.volume, reopen)
             }
             if let Some(test) = &prefs.test {
@@ -841,6 +936,10 @@ impl App {
         if close || response.should_close() {
             prefs.close()
         }
+    }
+    pub fn open_input_mode(&mut self) {
+        self.open_voice();
+        self.devices.tab = 1;
     }
     pub fn open_voice_effects(&mut self) {
         self.open_voice();

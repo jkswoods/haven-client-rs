@@ -11,6 +11,7 @@ mod overlay;
 mod panel;
 mod platform;
 mod radial;
+mod talk;
 mod upload;
 use crate::{
     eg, icons as i, protocol, s,

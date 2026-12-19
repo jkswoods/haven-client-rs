@@ -303,6 +303,8 @@ impl Hud {
 #[derive(Default)]
 pub struct Overlay {
     route: Option<Route>,
+    talk: Option<talk::Target>,
+    talk_error: String,
     shortcuts: Option<Shortcuts>,
     hud: Option<Hud>,
     error: String,
@@ -323,11 +325,52 @@ impl Overlay {
         }
         self.shortcuts.as_mut().unwrap().register(&target.binding)
     }
-    pub fn update(&mut self, ctx: &eg::Context, app: &mut App) {
+    fn bind_voice(&mut self, ctx: &eg::Context, app: &App) -> Result<(), String> {
+        let Some(target) = &self.talk else {
+            return Ok(());
+        };
+        let Some(call) = &app.call else { return Ok(()) };
+        if self.shortcuts.is_none() {
+            self.shortcuts = Some(Shortcuts::new(ctx)?);
+        }
+        self.shortcuts
+            .as_mut()
+            .unwrap()
+            .bind_talk(&target.binding(), &call.audio)
+    }
+    pub fn update(&mut self, ctx: &eg::Context, app: &mut App, current_call: bool) {
         let target = Route::new(app);
-        if target != self.route {
-            if let Err(error) = self.bind(ctx, target) {
-                self.error = error
+        let talk = talk::Target::new(app, current_call);
+        if target != self.route || talk != self.talk {
+            // Release before registering so a slot edit or call change can
+            // never inherit an active press. The wheel wins a key conflict.
+            if let Some(keys) = &mut self.shortcuts {
+                keys.release_talk();
+            }
+            if target != self.route {
+                if let Err(error) = self.bind(ctx, target) {
+                    self.error = error;
+                }
+            }
+            self.talk = talk;
+            self.talk_error = self.bind_voice(ctx, app).err().unwrap_or_default();
+        }
+        app.devices.talk_note.clone_from(&self.talk_error);
+        if self.talk.is_some() {
+            let allowed = ctx.memory(|m| m.top_modal_layer().is_none())
+                && self.hud.is_none()
+                && !app.devices.open
+                && !app.board.open
+                && !app.addons.open
+                && app.note.is_none()
+                && !app.files.picture.open()
+                && !app.nav.settings;
+            if self
+                .shortcuts
+                .as_ref()
+                .is_some_and(|keys| keys.refresh_talk(allowed))
+            {
+                ctx.request_repaint_after(Duration::from_millis(40));
             }
         }
         app.board.shortcut_note = self.error.clone();

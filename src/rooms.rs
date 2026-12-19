@@ -535,6 +535,29 @@ impl App {
                     .desired_height(3.),
             );
         }
+        if self.devices.global_talk() {
+            if !self.devices.talk_note.is_empty() {
+                if w::hand(ui.link("Push-to-talk key unavailable"))
+                    .on_hover_text(&self.devices.talk_note)
+                    .clicked()
+                {
+                    self.open_input_mode();
+                }
+            } else if !c.audio.silent() {
+                let active = c.audio.held();
+                let key = self.devices.global_key.unwrap_or(8);
+                let label = if active {
+                    format!("F{key} · Talking")
+                } else {
+                    format!("Hold F{key} · Any app")
+                };
+                ui.label(
+                    R::new(label)
+                        .size(12.)
+                        .color(if active { p.success } else { p.muted }),
+                );
+            }
+        }
         if show_effects {
             self.open_voice_effects()
         }

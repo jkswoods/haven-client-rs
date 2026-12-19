@@ -1259,6 +1259,7 @@ impl eframe::App for Desktop {
             ctx.send_viewport_cmd(eg::ViewportCommand::CancelClose)
         }
         resize(ctx);
+        let current_call = self.active.call.is_some();
         let owner = if self.active.board.practice() || self.active.call.is_some() {
             &mut self.active
         } else {
@@ -1267,7 +1268,7 @@ impl eframe::App for Desktop {
                 .find(|a| a.call.is_some())
                 .unwrap_or(&mut self.active)
         };
-        self.overlay.update(ctx, owner);
+        self.overlay.update(ctx, owner, current_call);
         self.notifications
             .update(std::iter::once(&mut self.active).chain(self.parked.values_mut()));
     }

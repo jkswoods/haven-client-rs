@@ -104,6 +104,8 @@ pub(super) struct Shortcuts {
     manager: GlobalHotKeyManager,
     rx: Receiver<GlobalHotKeyEvent>,
     primary: Option<HotKey>,
+    push: Option<HotKey>,
+    gate: Arc<std::sync::Mutex<talk::Gate>>,
     extra: Vec<(HotKey, usize)>,
     pub pointer: Pointer,
 }
@@ -114,8 +116,13 @@ impl Shortcuts {
             .map_err(|_| "Global shortcuts are unavailable on this desktop.")?;
         let (tx, rx) = mpsc::sync_channel(32);
         let ctx = ctx.clone();
+        let gate = Arc::new(std::sync::Mutex::new(talk::Gate::default()));
+        let input = gate.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |e| {
-            if tx.try_send(e).is_ok() {
+            let voice = input
+                .lock()
+                .is_ok_and(|mut gate| gate.event(&e, Instant::now()));
+            if voice || tx.try_send(e).is_ok() {
                 ctx.request_repaint_of(eg::ViewportId::ROOT)
             }
         }));
@@ -123,9 +130,38 @@ impl Shortcuts {
             manager,
             rx,
             primary: None,
+            push: None,
+            gate,
             extra: Vec::new(),
             pointer,
         })
+    }
+    pub fn release_talk(&mut self) {
+        self.gate.lock().unwrap().clear();
+        if let Some(key) = self.push.take() {
+            let _ = self.manager.unregister(key);
+        }
+    }
+    pub fn bind_talk(&mut self, key: &Binding, controls: &Arc<Controls>) -> Result<(), String> {
+        self.release_talk();
+        let hotkey = key
+            .hotkey()
+            .ok_or("Choose a function key for push to talk.")?;
+        if self.primary == Some(hotkey) {
+            return Err("The soundboard uses that key. Choose another function key.".into());
+        }
+        self.manager.register(hotkey).map_err(|_| {
+            format!(
+                "{} is unavailable. Choose another key for push to talk.",
+                key.label()
+            )
+        })?;
+        self.gate.lock().unwrap().bind(hotkey.id(), controls);
+        self.push = Some(hotkey);
+        Ok(())
+    }
+    pub fn refresh_talk(&self, allowed: bool) -> bool {
+        self.gate.lock().unwrap().refresh(allowed, Instant::now())
     }
     pub fn clear(&mut self) {
         self.release_numbers();
@@ -224,6 +260,7 @@ impl Shortcuts {
 }
 impl Drop for Shortcuts {
     fn drop(&mut self) {
+        self.release_talk();
         self.clear()
     }
 }
@@ -345,7 +382,7 @@ impl Pointer {
         if std::env::var_os("WAYLAND_DISPLAY").is_some()
             || std::env::var("XDG_SESSION_TYPE").is_ok_and(|s| s == "wayland")
         {
-            return Err("In-game shortcuts require X11. Use the in-app wheel on Wayland.".into());
+            return Err("Global shortcuts require X11. Use in-app shortcuts on Wayland.".into());
         }
         let (conn, id) = x11rb::connect(None).map_err(|_| "No X11 display for the overlay.")?;
         let root = conn.setup().roots[id].root;

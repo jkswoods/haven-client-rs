@@ -25,7 +25,7 @@ On Windows, run **Setup** to add Haven Native to the Start menu and create an op
 
 1. Enter the HTTPS address of your Haven server and sign in with an existing account. Enter your authenticator code if prompted. The **+** in the left rail adds another server. Click a server icon to switch. Leave **Keep me signed in on this device** checked to restore your session after restarting.
 2. Open a channel and use **Enter** to send or **Shift+Enter** for a new line. Use the **+** beside the composer to attach a file, or drop a file into the chat. Click a photo to enlarge it. Hover a message to reply or react. Photos and link cards reserve space as they load. Click an avatar to open a profile beside it.
-3. In **Voice settings**, choose devices, test your mic and speakers, adjust gain and sensitivity, or set up push-to-talk. **Input mode** includes on-device noise suppression. Try **Balanced** first, **Strong** for more noise reduction or **Off** for the original signal. Choose **Join voice** and allow microphone access when prompted. Push-to-talk uses a key while Haven has focus. Headphones help reduce echo. Direct calls can reveal your IP address to participants. Haven Native honours the server’s relay policy.
+3. In **Voice settings**, choose devices, test your mic and speakers, adjust gain and sensitivity, or set up push-to-talk. **Input mode** includes on-device noise suppression. Try **Balanced** first, **Strong** for more noise reduction or **Off** for the original signal. Choose **Join voice** and allow microphone access when prompted. On alpha.3, push-to-talk uses a key while Haven has focus. Headphones help reduce echo. Direct calls can reveal your IP address to participants. Haven Native honours the server’s relay policy.
 4. During a call, open **Sounds** to browse sounds. On alpha.3 choose **Private preview** to listen or **Play to voice** to share in a channel that allows it.
 
 Use **Ctrl** on Windows and Linux or **⌘** on macOS with **K** to jump, **F** to search, **E** for emoji and **Shift+I** to attach an image from the clipboard. Type `:` for emoji suggestions or `@` for mentions.
@@ -82,6 +82,14 @@ Open **Voice settings → Effects**. **Deep** and **Bright** shift pitch by one 
 Use **Test my voice** to listen to a four-second sample privately. During a call, **Mute and test my voice** mutes you first and leaves you muted until you choose to unmute. Effects run on the microphone locally after noise suppression. They leave soundboard clips alone and reset to Off on restart.
 
 <img src="docs/effects.png" width="440" alt="Voice changer with the Bright preset and the private microphone test" />
+
+## Push to talk in games
+
+In development builds, select **Voice settings → Input mode → Push to talk** and enable **Use push to talk in other apps**. Choose an unused function key from **F1** to **F11**. Haven reserves it during a call on your active server. If the soundboard wheel or another app already uses the key, choose a different one. On Linux, global shortcuts require X11.
+
+Hold to speak and release to stop. A single press lasts up to 60 seconds. Muting, deafening, opening a dialog or switching servers stops transmission. Press again when ready. Leave the option off for a key that works only while Haven has focus.
+
+[Input mode and noise suppression](docs/push-to-talk.png)
 
 ## Notification sounds in development builds
 
