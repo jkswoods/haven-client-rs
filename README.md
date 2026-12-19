@@ -38,6 +38,10 @@ Use **Alt+↑/↓** to change conversations in sidebar order or **Alt+Shift+↑/
 
 To measure feed performance locally, run `cargo test --locked bench_feed -- --ignored --nocapture`. It times egui layout and tessellation while scrolling the same mixed text conversation at three history sizes. GPU presentation and network work are outside this measurement.
 
+## When a connection drops
+
+Haven Native keeps your current view and unsent drafts in memory while it reconnects. You can keep typing or choose **Retry now**. The client checks the existing session and refreshes the channel list before sending is available. Calls and screen sharing stay stopped. A server sign-out, revoked session or ban clears the session and local work. Closing the app also discards drafts.
+
 ## Edit an image before sending
 
 In development builds, attach or drop a picture, or use **Ctrl+Shift+I** (**⌘+Shift+I** on macOS) to paste one. Click the thumbnail or **Edit**.

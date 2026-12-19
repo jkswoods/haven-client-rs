@@ -3,6 +3,7 @@ mod access;
 mod call_ui;
 mod chat;
 mod composer;
+mod connection;
 mod desktop;
 mod dm;
 mod emoji;
@@ -93,6 +94,8 @@ struct App {
     challenge: String,
     status: String,
     connected: bool,
+    wake: connection::Wake,
+    retry: Option<connection::Retry>,
     tx: Option<Sender<Command>>,
     rx: Option<Receiver<Event>>,
     channels: Vec<Value>,
@@ -130,18 +133,23 @@ impl App {
         self.rx = Some(rx);
         self.tx = Some(tx);
         self.status = "Connecting…".into();
+        let wake = self.wake.clone();
         std::thread::spawn(move || {
             let action = || -> Result<(), String> {
                 let v = protocol::login(&host, totp, body)?;
                 let token = s(&v, "token").to_string();
-                let _ = send.send(Event::Login(v));
+                if send.send(Event::Login(v)).is_err() {
+                    return Ok(());
+                }
+                wake.request();
                 if !token.is_empty() {
-                    protocol::session(&host, token, send.clone(), recv)?
+                    protocol::session_ui(&host, token, send.clone(), recv, &wake)?
                 }
                 Ok(())
             };
             if let Err(e) = action() {
                 let _ = send.send(Event::Failure(e));
+                wake.request();
             }
         });
     }
@@ -152,14 +160,8 @@ impl App {
     }
     fn receive(&mut self, e: Event) {
         match e {
-            Event::Failure(reason) => {
-                let was_online = self.connected;
-                self.disconnect();
-                if was_online {
-                    self.feedback.queue(notifications::Cue::Offline);
-                }
-                self.status = reason
-            }
+            Event::Failure(reason) => self.failed(reason),
+            Event::Rejected => self.auth_ended(),
             Event::Login(v) => {
                 self.token = s(&v, "token").into();
                 self.identity = v["user"].clone();
@@ -393,18 +395,44 @@ impl App {
 }
 impl App {
     fn pump(&mut self, ctx: &eg::Context) {
-        for _ in 0..150 {
-            let Some(e) = self.rx.as_ref().and_then(|r| r.try_recv().ok()) else {
-                break;
-            };
-            self.receive(e)
+        self.wake.bind(ctx);
+        for count in 1..=150 {
+            let Some(rx) = self.rx.as_ref() else { break };
+            match rx.try_recv() {
+                Ok(e) => self.receive(e),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.failed("Connection closed.".into());
+                    break;
+                }
+            }
+            if count == 150 {
+                ctx.request_repaint();
+            }
         }
+        self.try_connection(ctx);
         self.poll_session(ctx);
         self.unlock_messages();
         self.media.poll(ctx);
         self.poll_avatar();
-        if self.rx.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(90))
+        // Sockets and media wake the UI. Keep fast polling for calls and
+        // local background work only, with a slow safety tick when idle.
+        if self.connected || self.rx.is_some() {
+            let busy = self.call.is_some()
+                || self.board.open
+                || self.files.busy()
+                || self.dm.working()
+                || self.profiles.working()
+                || self.addons.working()
+                || self.feedback.incoming().is_some();
+            let ms = if busy {
+                90
+            } else if !self.nav.typing.is_empty() {
+                500
+            } else {
+                2000
+            };
+            ctx.request_repaint_after(std::time::Duration::from_millis(ms));
         }
         if self.connected {
             self.sync_extensions();
@@ -419,6 +447,7 @@ impl App {
                 p.apply(ctx);
                 self.applied = Some(p)
             }
+            self.connection_bar(ctx, p);
             self.call_bar(ctx, p);
             self.chat(ctx);
             if !self.connected {

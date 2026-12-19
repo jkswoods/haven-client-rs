@@ -10,6 +10,7 @@ pub enum Event {
     Packet(Value),
     ScreenAck(ScreenAck),
     Failure(String),
+    Rejected,
 }
 /// Acknowledgements are separate from ordinary events. A stale reply must
 /// never grant permission to a new capture or to a different voice room.
@@ -162,11 +163,33 @@ pub fn login(host: &str, totp: bool, body: Value) -> Result<Value, String> {
         Err("This sign-in method is unsupported.".into())
     }
 }
+#[cfg(test)]
 pub fn session(
     host: &str,
     token: String,
     tx: Sender<Event>,
     rx: Receiver<Command>,
+) -> Result<(), String> {
+    session_ui(host, token, tx, rx, &crate::connection::Wake::default())
+}
+
+fn temporary_refusal(packet: &str) -> bool {
+    let Some(body) = packet.strip_prefix("44") else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    let message = crate::s(&value, "message").to_ascii_lowercase();
+    message.starts_with("rate limited") || message.starts_with("server error")
+}
+
+pub fn session_ui(
+    host: &str,
+    token: String,
+    tx: Sender<Event>,
+    rx: Receiver<Command>,
+    wake: &crate::connection::Wake,
 ) -> Result<(), String> {
     let endpoint = format!(
         "{}/socket.io/?EIO=4&transport=websocket",
@@ -228,24 +251,48 @@ pub fn session(
             sock.send(Message::Text("42[\"get-channels\"]".into()))
                 .map_err(fail)?
         } else if s.starts_with("44") || s.starts_with("41") {
-            return Err("Session rejected. Sign in again.".into());
+            if temporary_refusal(&s) {
+                return Err("The server is busy. Try again in a moment.".into());
+            }
+            let _ = tx.send(Event::Rejected);
+            wake.request();
+            return Ok(());
         } else if let Some(data) = s.strip_prefix("43") {
             if let Some(ack) = acks.screen(data) {
                 if tx.send(Event::ScreenAck(ack)).is_err() {
                     return Ok(());
                 }
+                wake.request();
             }
         } else if let Some(data) = s.strip_prefix("42") {
             if let Ok(v) = serde_json::from_str::<Value>(data) {
                 if tx.send(Event::Packet(v)).is_err() {
                     return Ok(());
                 }
+                wake.request();
             }
         }
     }
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn connection_refusal_distinguishes_limits_from_revocation() {
+        assert!(super::temporary_refusal(
+            r#"44{"message":"Rate limited: too many connections"}"#
+        ));
+        assert!(super::temporary_refusal(
+            r#"44{"message":"Server error, try again"}"#
+        ));
+        for packet in [
+            "41",
+            "44",
+            r#"44{"message":"Session expired"}"#,
+            r#"44{"message":"Invalid token"}"#,
+        ] {
+            assert!(!super::temporary_refusal(packet));
+        }
+    }
     use super::*;
     #[test]
     fn only_the_live_screen_request_can_be_acknowledged() {

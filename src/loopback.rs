@@ -1010,3 +1010,34 @@ fn native_edited_image_uploads() {
         });
     }
 }
+
+#[test]
+#[ignore = "needs a disposable local Haven account"]
+fn native_reconnects_with_the_same_session_and_draft() {
+    let mut app = desktop_fixture("HAVEN_TEST_LOGIN");
+    until(&mut app, "first channel", |a| a.connected && !a.nav.loading);
+    let room = app.active["code"].clone();
+    let id = app.identity["id"].clone();
+    assert!(room.is_string() && id.is_number());
+    app.draft = "do not send".into();
+    app.receive(Event::Failure("Connection lost.".into()));
+    app.draft.push_str(" while offline");
+    app.submit();
+    assert!(app.retry.is_some() && app.tx.is_none());
+    let ctx = super::eg::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        app.pump(&ctx);
+        assert!(app.connected, "{}", app.status);
+        if app.retry.is_none() && !app.nav.loading {
+            break;
+        }
+        assert!(Instant::now() < deadline, "Timed out reconnecting");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(app.identity["id"], id);
+    assert_eq!(app.active["code"], room);
+    assert_eq!(app.draft, "do not send while offline");
+    assert!(!app.messages.iter().any(|m| m["content"] == app.draft));
+    assert!(app.call.is_none() && app.tx.is_some());
+}

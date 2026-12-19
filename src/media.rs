@@ -380,6 +380,7 @@ struct Entry {
 }
 #[derive(Default)]
 pub struct Media {
+    wake: crate::connection::Wake,
     store: RefCell<HashMap<Key, Entry>>,
     queued: Option<SyncSender<Job>>,
     rx: Option<Receiver<(Key, Result<Outcome>)>>,
@@ -389,6 +390,13 @@ pub struct Media {
     pub folded: RefCell<std::collections::HashSet<eg::Id>>,
 }
 impl Media {
+    pub fn suspend(&mut self) {
+        self.queued = None;
+        self.rx = None;
+        self.store
+            .get_mut()
+            .retain(|_, entry| matches!(entry.value, Cached::Movie(_) | Cached::Info(_)));
+    }
     pub fn start(&mut self, host: String, token: String) {
         if self.queued.is_some() {
             return;
@@ -405,6 +413,7 @@ impl Media {
             let rx = rx.clone();
             let result = result.clone();
             let provider = provider.clone();
+            let wake = self.wake.clone();
             std::thread::spawn(move || loop {
                 let Ok(job) = ({
                     let Ok(lock) = rx.lock() else { break };
@@ -416,6 +425,7 @@ impl Media {
                 if result.send((job.key, data)).is_err() {
                     break;
                 }
+                wake.request();
             });
         }
         self.queued = Some(tx);
@@ -459,10 +469,14 @@ impl Media {
         }
     }
     pub fn poll(&mut self, ctx: &eg::Context) {
-        for _ in 0..4 {
+        self.wake.bind(ctx);
+        for count in 1..=4 {
             let Some((key, res)) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
                 break;
             };
+            if count == 4 {
+                ctx.request_repaint();
+            }
             let store = self.store.get_mut();
             let Some(entry) = store.get_mut(&key) else {
                 continue;

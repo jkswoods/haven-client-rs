@@ -446,8 +446,6 @@ impl App {
         };
         self.files.active = None;
         self.files.note.clear();
-        let file = self.files.uploading.take();
-        let backup = self.files.backup.take();
         self.files.note = match outcome {
             Ok(Done::Saved) => "File saved.".into(),
             Ok(Done::Uploaded(mut payload, expected)) => {
@@ -457,6 +455,8 @@ impl App {
                 {
                     match self.protect(&mut payload) {
                         Ok(()) => {
+                            self.files.uploading = None;
+                            self.files.backup = None;
                             self.feedback.sending(crate::s(&payload, "code"), true);
                             self.emit("send-message", payload);
                             return;
@@ -469,7 +469,16 @@ impl App {
             }
             Err(msg) => msg,
         };
-        if let Some((code, content)) = backup {
+        self.return_upload();
+    }
+    pub fn return_upload(&mut self) {
+        if let Some((code, content)) = self.files.backup.take() {
+            // Dropping the receiver prevents a late HTTP result from posting
+            // the file after the socket has gone away.
+            if self.files.active.take().is_some() {
+                self.files.note = "Upload interrupted. Review the draft before sending.".into();
+            }
+            let file = self.files.uploading.take();
             let here = self.active["code"] == code;
             let draft = if here {
                 &mut self.draft
@@ -544,4 +553,24 @@ pub fn avatar_upload(host: &str, token: &str, file: &Path) -> Result<String, Str
             180,
         ))
     }
+}
+
+#[test]
+fn an_interrupted_upload_cannot_post_after_reconnecting() {
+    let mut app = App {
+        active: serde_json::json!({"code":"room"}),
+        ..Default::default()
+    };
+    let (send, rx) = mpsc::channel();
+    app.files.active = Some(rx);
+    app.files.uploading = Some(std::sync::Arc::new(Pending::Pasted(std::sync::Arc::from(
+        [42],
+    ))));
+    app.files.backup = Some(("room".into(), "caption".into()));
+    app.draft = "more".into();
+    app.return_upload();
+    assert_eq!(app.draft, "caption\nmore");
+    assert_eq!(app.files.pending.as_ref().unwrap().bytes().unwrap(), [42]);
+    assert!(send.send(Ok(Done::Uploaded(Value::Null, None))).is_err());
+    assert!(!app.files.busy());
 }

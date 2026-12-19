@@ -388,6 +388,9 @@ impl Drop for Identity {
     }
 }
 impl Identity {
+    pub fn working(&self) -> bool {
+        self.receiving.is_some()
+    }
     pub fn derive(&mut self, password: String) {
         self.work(move || Ok(Operation::Pass(wrapping(Pass::new(password)))))
     }

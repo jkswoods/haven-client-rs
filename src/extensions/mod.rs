@@ -59,6 +59,9 @@ pub struct Manager {
     review: bool,
 }
 impl Manager {
+    pub fn working(&self) -> bool {
+        !self.loading.is_empty() || !self.scripts.is_empty() || self.open
+    }
     pub fn start(&mut self, host: &str, user: &str) {
         self.host = host.into();
         self.path = configuration()

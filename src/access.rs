@@ -154,30 +154,50 @@ mod vault {
     }
 }
 
-fn validate(host: &str, slot: &Slot) -> Result<Value, &'static str> {
-    let mut saved = slot.load(host)?;
+pub(crate) enum VerificationError {
+    Expired,
+    Unavailable(&'static str),
+}
+
+/// A missing or invalid user ends the session. A network error or maintenance
+/// response must never discard a valid device credential.
+pub(crate) fn verify(host: &str, token: &str, username: &str) -> Result<Value, VerificationError> {
+    use VerificationError::{Expired, Unavailable};
     let mut res = protocol::http()
         .get(format!("{host}/api/auth/validate"))
-        .header("Authorization", format!("Bearer {}", saved.token))
+        .header("Authorization", format!("Bearer {token}"))
         .call()
-        .map_err(|_| "Can’t reach this server. Try reconnecting.")?;
+        .map_err(|_| Unavailable("Can’t reach this server. Try reconnecting."))?;
     if matches!(res.status().as_u16(), 401 | 403 | 404) {
-        slot.clone().remove()?;
-        return Err(EXPIRED);
+        return Err(Expired);
     }
     if !res.status().is_success() {
-        return Err("The server couldn’t check this sign-in. Try again later.");
+        return Err(Unavailable(
+            "The server couldn’t check this sign-in. Try again later.",
+        ));
     }
     let info: Value = res
         .body_mut()
         .with_config()
         .limit(64 * 1024)
         .read_json()
-        .map_err(|_| "This server couldn’t verify the saved session.")?;
-    if s(&info, "username") != saved.username || !slot.current() {
-        slot.clone().remove()?;
-        return Err(EXPIRED);
+        .map_err(|_| Unavailable("This server couldn’t verify the saved session."))?;
+    if username.is_empty() || s(&info, "username") != username {
+        return Err(Expired);
     }
+    Ok(info)
+}
+
+fn validate(host: &str, slot: &Slot) -> Result<Value, &'static str> {
+    let mut saved = slot.load(host)?;
+    let info = match verify(host, &saved.token, &saved.username) {
+        Ok(info) if slot.current() => info,
+        Err(VerificationError::Unavailable(message)) => return Err(message),
+        _ => {
+            slot.clone().remove()?;
+            return Err(EXPIRED);
+        }
+    };
     let mut auth = json!({"user":{"id":saved.id,"username":saved.username,
         "displayName":info["displayName"],"avatar":info["avatar"],"status":info["status"],"statusText":info["statusText"],
         "e2ePassphrase":saved.separate_dm_key,"isAdmin":saved.admin}});
@@ -189,6 +209,7 @@ pub struct Access {
     pub remember: bool,
     pub saved: bool,
     resuming: bool,
+    bound: Option<Slot>,
     writing: Option<Receiver<Result<(), &'static str>>>,
 }
 impl Default for Access {
@@ -197,11 +218,18 @@ impl Default for Access {
             remember: true,
             saved: false,
             resuming: false,
+            bound: None,
             writing: None,
         }
     }
 }
 impl Access {
+    pub fn revoke(&mut self) -> Result<(), &'static str> {
+        if let Some(slot) = self.bound.take() {
+            slot.remove()?;
+        }
+        Ok(())
+    }
     pub fn with_remember(remember: bool) -> Self {
         Self {
             remember,
@@ -220,6 +248,8 @@ impl App {
         };
         self.access.saved = true;
         self.access.resuming = true;
+        self.access.bound = Some(slot.clone());
+        let wake = self.wake.clone();
         let host = self.host.clone();
         let (send, rx) = mpsc::channel();
         let (tx, recv) = mpsc::channel();
@@ -232,10 +262,12 @@ impl App {
                 if send.send(Event::Login(v)).is_err() {
                     return Ok(());
                 }
-                protocol::session(&host, token, send.clone(), recv)
+                wake.request();
+                protocol::session_ui(&host, token, send.clone(), recv, &wake)
             });
             if let Err(e) = result {
                 let _ = send.send(Event::Failure(e));
+                wake.request();
             }
         });
     }
@@ -259,6 +291,7 @@ impl App {
             return;
         };
         let (tx, rx) = mpsc::channel();
+        self.access.bound = Some(slot.clone());
         self.access.writing = Some(rx);
         std::thread::spawn(move || {
             let _ = tx.send(slot.store(&saved));

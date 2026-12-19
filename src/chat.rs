@@ -82,6 +82,10 @@ impl App {
             && (!flag(ch, "is_nsfw") || self.nav.nsfw)
     }
     pub fn select(&mut self, c: Value) {
+        if self.retry.is_some() {
+            self.status = "Reconnect to switch channels.".into();
+            return;
+        }
         self.files.leave_draft();
         if self.active["code"].is_string() {
             let previous = s(&self.active, "code").to_owned();
@@ -146,17 +150,23 @@ impl App {
         self.reset_profile();
         self.filter.clear();
         self.status.clear();
+        self.enter_selected();
+    }
+    fn enter_selected(&mut self) {
         if self.active["code"].is_string() {
             let code = &self.active["code"];
             self.emit("enter-channel", json!({"code":code}));
             self.emit("request-online-users", json!({"code":code}));
             self.emit("get-channel-members", json!({"code":code}));
-            if !flag(&self.active, "is_nsfw") {
+            if !flag(&self.active, "is_nsfw") || self.nav.nsfw {
                 self.history(None, None)
             }
         }
     }
     pub fn history(&mut self, before: Option<i64>, around: Option<i64>) {
+        if self.retry.is_some() {
+            return;
+        }
         self.nav.loading = true;
         self.nav.history = Some(Instant::now());
         self.nav.older_requested = before.is_some();
@@ -174,7 +184,7 @@ impl App {
         );
     }
     pub fn newer(&mut self) {
-        if self.nav.loading || !self.nav.current_slice {
+        if self.retry.is_some() || self.nav.loading || !self.nav.current_slice {
             return;
         }
         let Some(last) = self.messages.last().and_then(|m| m["id"].as_i64()) else {
@@ -190,7 +200,7 @@ impl App {
         );
     }
 
-    fn joined(&mut self, data: &Value) {
+    fn joined(&mut self, data: &Value, restored: bool) {
         self.channels = data.as_array().cloned().unwrap_or_default();
         let current = if self.nav.pending.is_empty() {
             s(&self.active, "code")
@@ -223,6 +233,23 @@ impl App {
                 self.messages.clear();
             }
             self.active = selected;
+            if restored {
+                self.nav.restore = self
+                    .nav
+                    .restore
+                    .or(self.feed.resume)
+                    .or_else(|| self.feed.reading(self.nav.current_slice));
+                self.nav.initial_unread = self.active["unreadCount"].as_u64().map(|v| v as usize);
+                self.nav.waiting = 0;
+                self.nav.waiting_first = None;
+                self.nav.unread_start = None;
+                self.nav.last_read = 0;
+                self.nav.lookup = None;
+                self.nav.pins = None;
+                self.status.clear();
+                self.request_partner();
+                self.enter_selected();
+            }
         }
         if let Some(c) = &mut self.call {
             match self.channels.iter().find(|v| s(v, "code") == c.code) {
@@ -244,6 +271,11 @@ impl App {
         }
     }
     pub fn packet(&mut self, event: &str, data: &Value) {
+        if matches!(event, "force-logout" | "banned") {
+            self.auth_ended();
+            return;
+        }
+        let restored = event == "channels-list" && self.restore_connection();
         self.crypt_packet(event, data);
         self.presence(event, data);
         self.extension_event(event, data);
@@ -287,7 +319,7 @@ impl App {
                     self.emit("get-server-settings", json!({}));
                 }
                 self.connected = true;
-                self.joined(data);
+                self.joined(data, restored);
             }
             "library-updated" if s(data, "kind") == "emojis" => self.media.reload_emoji(),
             "library-updated" if s(data, "kind") == "sounds" => {

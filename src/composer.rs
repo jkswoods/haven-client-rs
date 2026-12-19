@@ -399,8 +399,9 @@ impl App {
                     {
                         self.picker.open(Target::Message)
                     }
-                    let ready =
-                        enabled && (!self.draft.trim().is_empty() || self.files.pending.is_some());
+                    let ready = enabled
+                        && self.retry.is_none()
+                        && (!self.draft.trim().is_empty() || self.files.pending.is_some());
                     let (rect, r) = ui.allocate_exact_size(
                         eg::Vec2::splat(34.),
                         if ready {

@@ -47,6 +47,19 @@ fn adjacent(a: &Value, b: &Value) -> bool {
 }
 impl App {
     pub fn action(&mut self, ctx: &eg::Context, m: Value, a: Action) {
+        if self.retry.is_some()
+            && !matches!(
+                a,
+                Action::Copy
+                    | Action::Reply
+                    | Action::View(_)
+                    | Action::Profile(_, _)
+                    | Action::Parent(_)
+            )
+        {
+            self.status = "Reconnect to use this action.".into();
+            return;
+        }
         let id = &m["id"];
         match a {
             Action::File(file) => self.retrieve(file),
@@ -105,6 +118,10 @@ impl App {
         }
     }
     pub fn submit(&mut self) {
+        if self.retry.is_some() {
+            self.status = "Offline. Your draft is here to send when you reconnect.".into();
+            return;
+        }
         let content = self.draft.trim();
         if self.files.picture.open()
             || !self.can_post()

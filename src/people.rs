@@ -29,6 +29,11 @@ pub struct Profiles {
     upload: Option<mpsc::Receiver<Result<String, String>>>,
     note: String,
 }
+impl Profiles {
+    pub fn working(&self) -> bool {
+        self.upload.is_some()
+    }
+}
 #[derive(PartialEq, Eq, Copy, Clone, Debug)]
 pub enum Status {
     Online,
@@ -865,6 +870,10 @@ impl App {
     }
 
     fn edit_profile(&mut self, ui: &mut eg::Ui, p: Palette) {
+        if self.retry.is_some() {
+            ui.label("Reconnect to edit your profile.");
+            return;
+        }
         let q = &mut self.profiles;
         let w = ui.available_width();
         if q.upload.is_some() {

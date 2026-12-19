@@ -259,6 +259,12 @@ impl Feedback {
 }
 
 impl App {
+    pub fn refresh_mutes(&mut self) {
+        self.feedback
+            .mutes
+            .fetch(self.host.clone(), self.token.clone());
+        self.emit("get-preferences", serde_json::json!({}));
+    }
     pub fn notify_packet(&mut self, event: &str, data: &Value, here: bool) {
         let Some(own) = self.identity["id"].as_i64() else {
             return;
@@ -267,8 +273,7 @@ impl App {
         let feed = &mut self.feedback;
         match event {
             "channels-list" if !self.connected => {
-                feed.mutes.fetch(self.host.clone(), self.token.clone());
-                self.emit("get-preferences", serde_json::json!({}));
+                self.refresh_mutes();
             }
             "preferences" => feed.mutes.preferences(data),
             "dm-call-state" => {
