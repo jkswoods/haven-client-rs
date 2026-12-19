@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod bench;
+mod expiry;
 mod timeline;
 use crate::{
     chat::preview,
@@ -9,11 +10,14 @@ use crate::{
     theme::{bold, Palette},
     time_ui, title, widgets as w, App, C, R,
 };
+pub(crate) use expiry::{hidden as burn_hidden, temporary};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
 pub(crate) use timeline::{Place, Timeline};
 
 pub(crate) enum Action {
+    Reveal,
+    Vote(usize, bool),
     File(crate::files::Attachment),
     Audio(crate::files::Attachment, crate::notes::Button),
     View(crate::media::Viewer),
@@ -35,6 +39,11 @@ fn adjacent(a: &Value, b: &Value) -> bool {
         || a["username"] != b["username"]
         || b["replyContext"].is_object()
         || flag(b, "pinned")
+        || flag(b, "break_chain")
+        || expiry::temporary(a)
+        || expiry::temporary(b)
+        || b["highlight"].is_object()
+        || a["highlight"].is_object()
     {
         return false;
     }
@@ -63,7 +72,42 @@ impl App {
             return;
         }
         let id = &m["id"];
+        if burn_hidden(&m, &self.identity["id"])
+            && !matches!(
+                a,
+                Action::Reveal | Action::Profile(..) | Action::Unlock | Action::Jump
+            )
+        {
+            return;
+        }
+        if expiry::temporary(&m)
+            && matches!(a, Action::Reply | Action::Edit | Action::Pin | Action::Copy)
+        {
+            return;
+        }
         match a {
+            Action::Reveal => {
+                if flag(&self.active, "is_dm")
+                    && burn_hidden(&m, &self.identity["id"])
+                    && self.dm.cipher(&self.active).is_some()
+                {
+                    self.emit(
+                        "mark-burning",
+                        json!({"code":self.active["code"],"messageId":id}),
+                    );
+                }
+            }
+            Action::Vote(n, undo) => {
+                if self.can_post()
+                    && !flag(&self.active, "is_dm")
+                    && m["poll"]["options"].as_array().is_some_and(|a| n < a.len())
+                {
+                    self.emit(
+                        if undo { "unvote-poll" } else { "vote-poll" },
+                        json!({"messageId":id,"optionIndex":n}),
+                    );
+                }
+            }
             Action::File(file) => self.retrieve(file),
             Action::Audio(file, button) => self.play_audio(ctx, &m, file, button),
             Action::View(v) => self.media.viewer = Some(v),
@@ -134,10 +178,15 @@ impl App {
         {
             return;
         }
-        let mut payload = json!({"code":self.active["code"],"content":content});
-        if let Some(reply) = &self.nav.reply {
-            payload["replyTo"] = reply["id"].clone();
-        }
+        let prepared = match self.prepare_post() {
+            Ok(Some(post)) => post,
+            Ok(None) => return,
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        };
+        let mut payload = prepared.body;
         if let Some(path) = self.files.pending.take() {
             self.player.stop_key(&crate::notes::Key::Draft);
             self.files.picture = Default::default();
@@ -147,8 +196,20 @@ impl App {
                 self.status = e.into();
                 return;
             }
-            self.dispatch_post(payload, content.to_owned(), None);
+            if prepared.command {
+                if !self
+                    .tx
+                    .as_ref()
+                    .is_some_and(|tx| tx.send(("send-message", payload)).is_ok())
+                {
+                    self.status = "Reconnect before running a command.".into();
+                    return;
+                }
+            } else {
+                self.dispatch_post(payload, prepared.text, None);
+            }
         }
+        self.options.delivery = Default::default();
         self.nav.reply = None;
         self.nav.scroll_latest = true;
         self.draft.clear();
@@ -161,6 +222,7 @@ impl App {
     }
     fn compose(&mut self, ui: &mut eg::Ui, p: Palette) {
         self.audio_controls(ui, p);
+        self.composer_feedback(ui, p);
         self.unconfirmed(ui, p);
         if !self.status.is_empty() {
             ui.horizontal_wrapped(|ui| {
@@ -263,7 +325,8 @@ impl App {
         let mut chosen = None;
         let post = self.can_post();
         let own = self.identity["id"].is_number() && m["user_id"] == self.identity["id"];
-        let unlocked = !dm::protected(m);
+        let normal = !expiry::temporary(m);
+        let unlocked = !dm::protected(m) && normal;
         ui.set_min_width(176.);
         ui.spacing_mut().item_spacing.y = 1.;
         if post && self.active["reactions_enabled"] != 0 {
@@ -299,16 +362,16 @@ impl App {
         }
         for (show, g, label, a) in [
             (search, i::ARROW_RIGHT, "Jump to message", Action::Jump),
-            (post, i::REPLY, "Reply", Action::Reply),
+            (post && normal, i::REPLY, "Reply", Action::Reply),
             (unlocked, i::COPY, "Copy text", Action::Copy),
             (
-                post && own && unlocked,
+                post && own && unlocked && !m["poll"].is_object(),
                 i::PENCIL,
                 "Edit message",
                 Action::Edit,
             ),
             (
-                post,
+                post && normal,
                 i::PIN,
                 if flag(m, "pinned") {
                     "Unpin message"
@@ -557,9 +620,35 @@ impl App {
                         });
                     }
                     content_top = ui.cursor().top();
-                    if let Some(a) = self.message_content(ui, p, m, if compact { 14. } else { 15. })
+                    self.marker(ui, p, m);
+                    let hidden = burn_hidden(m, &self.identity["id"]);
+                    if hidden {
+                        let keys = self.dm.cipher(&self.active).is_some();
+                        if w::labeled(
+                            ui,
+                            p,
+                            i::TIMER,
+                            if keys {
+                                "Reveal message"
+                            } else {
+                                "Unlock first"
+                            },
+                            false,
+                            ui.available_width().min(182.),
+                            34.,
+                        )
+                        .clicked()
+                        {
+                            action = Some(if keys { Action::Reveal } else { Action::Unlock });
+                        }
+                    } else if m["poll"].is_object() && !flag(&self.active, "is_dm") {
+                        if let Some(a) = self.poll_card(ui, p, m, search) {
+                            action = Some(a);
+                        }
+                    } else if let Some(a) =
+                        self.message_content(ui, p, m, if compact { 14. } else { 15. })
                     {
-                        action = Some(a)
+                        action = Some(a);
                     }
                     if m["edited_at"].is_string() {
                         ui.label(R::new("Edited").size(11.).color(p.muted))
@@ -598,7 +687,7 @@ impl App {
                     p.muted,
                 );
             }
-            let post = self.can_post();
+            let post = self.can_post() && !expiry::temporary(m);
             let react = post && self.active["reactions_enabled"] != 0;
             let width = 30. * (1 + u8::from(post) + u8::from(react)) as f32 + 6.;
             let pos = r.rect.right_top() + eg::vec2(-width - 6., if grouped { -5. } else { -3. });

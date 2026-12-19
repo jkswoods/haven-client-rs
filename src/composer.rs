@@ -1,3 +1,10 @@
+mod commands;
+mod delivery;
+mod gallery;
+mod menu;
+mod polls;
+mod schedule;
+pub(crate) mod timestamps;
 use crate::{
     dm, eg,
     emoji::{self, Target},
@@ -8,7 +15,10 @@ use crate::{
     theme::Palette,
     title, widgets as w, App,
 };
+pub(crate) use delivery::Delivery;
 use eg::text::{CCursor, CCursorRange};
+pub(crate) use menu::Options;
+use menu::{Sheet, Tool};
 use serde_json::json;
 use std::{
     ops::Range,
@@ -114,16 +124,16 @@ impl App {
             }
         }
     }
-    fn complete(&mut self, ui: &mut eg::Ui, id: eg::Id, p: Palette) {
+    fn complete(&mut self, ui: &mut eg::Ui, id: eg::Id, p: Palette) -> bool {
         let range = cursor(ui.ctx(), id, &self.draft);
         let Some((token, replace)) = partial(&self.draft, range.end).filter(|_| range.is_empty())
         else {
             self.complete = Completion::default();
-            return;
+            return false;
         };
         let prefix = token[1..].to_lowercase();
         if self.complete.dismissed == token {
-            return;
+            return false;
         }
         if self.complete.prefix != token {
             self.complete = Completion {
@@ -152,7 +162,7 @@ impl App {
                 .collect()
         };
         if options.is_empty() {
-            return;
+            return false;
         }
         let n = options.len();
         let active = &mut self.complete.selected;
@@ -160,7 +170,7 @@ impl App {
         let key = |key| ui.input_mut(|k| k.consume_key(eg::Modifiers::NONE, key));
         if key(eg::Key::Escape) {
             self.complete.dismissed = token.to_owned();
-            return;
+            return false;
         }
         if key(eg::Key::ArrowDown) {
             *active = (*active + 1) % n;
@@ -228,30 +238,38 @@ impl App {
             self.complete = Completion::default();
             self.nav.composer_focus = true;
         }
+        !choose
     }
     pub fn input_bar(&mut self, ui: &mut eg::Ui, p: Palette) {
         let id = self.composer_id();
         let focus = ui.memory(|m| m.has_focus(id));
-        let available = ui.memory(|m| m.top_modal_layer().is_none())
+        let popup = id.with("message-options");
+        let available = ui.memory(|m| m.top_modal_layer().is_none() && !m.is_popup_open(popup))
+            && self.options.sheet.is_none()
             && !self.picker.visible()
             && self.note.is_none()
             && !self.files.picture.open()
             && !self.board.open
             && !self.addons.open;
-        if available && focus {
-            self.complete(ui, id, p);
-        }
+        // Pressing a suggestion temporarily removes focus from the editor.
+        // Keep it present until the matching pointer-up can select the row.
+        let selecting = std::mem::take(&mut self.options.slash.selecting);
+        let suggestions = available
+            && ((focus || selecting) && self.complete_slash(ui, id, p)
+                || focus && self.complete(ui, id, p));
         let key = |key| ui.input_mut(|k| k.consume_key(eg::Modifiers::NONE, key));
         let mut paste = false;
         if available {
-            if ui.input_mut(|k| k.consume_key(eg::Modifiers::COMMAND, eg::Key::E)) {
+            if self.text_post()
+                && ui.input_mut(|k| k.consume_key(eg::Modifiers::COMMAND, eg::Key::E))
+            {
                 self.picker.open(Target::Message);
             }
             if focus && key(eg::Key::Escape) {
                 self.nav.reply = None;
                 self.files.pending = None
             }
-            if focus && self.draft.is_empty() && key(eg::Key::ArrowUp) {
+            if focus && self.draft.is_empty() && !suggestions && key(eg::Key::ArrowUp) {
                 if let Some(m) = self
                     .messages
                     .iter()
@@ -261,7 +279,7 @@ impl App {
                     self.action(ui.ctx(), m.clone(), Action::Edit)
                 }
             }
-            if !self.files.busy() {
+            if !self.files.busy() && self.can_upload() {
                 paste = ui.input_mut(|s| {
                     s.consume_key(eg::Modifiers::COMMAND | eg::Modifiers::SHIFT, eg::Key::I)
                 });
@@ -277,7 +295,12 @@ impl App {
                 }
             }
         }
-        let submit = available && focus && key(eg::Key::Enter);
+        let mut schedule = available
+            && focus
+            && self.can_schedule()
+            && ui.input_mut(|i| i.consume_key(eg::Modifiers::COMMAND, eg::Key::Enter));
+        let submit = available && focus && !schedule && key(eg::Key::Enter);
+        self.delivery_chips(ui, p);
         let mut send = false;
         let enabled = !self.files.busy();
         let mut choose_file = false;
@@ -313,89 +336,83 @@ impl App {
                                     ui,
                                     p,
                                     i::CIRCLE_PLUS,
-                                    &format!(
-                                        "Attach a file  ·  Right-click for more\nPaste image  {}",
-                                        w::shortcut("Shift + I")
-                                    ),
-                                    false,
+                                    "More message options",
+                                    ui.memory(|m| m.is_popup_open(popup)),
                                     33.,
                                     22.,
                                     p.secondary,
                                 )
                             })
                             .inner;
-                        if clip.clicked() {
-                            choose_file = true
+                        self.options.anchor = Some(clip.rect);
+                        if clip.clicked() || clip.secondary_clicked() {
+                            ui.memory_mut(|m| m.toggle_popup(popup));
                         }
-                        clip.context_menu(|ui| {
-                            if ui
-                                .add_enabled(
-                                    self.files.pending.is_none(),
-                                    eg::Button::new("Record a voice note…"),
-                                )
-                                .clicked()
-                            {
-                                self.begin_note();
-                                ui.close_menu();
+                        if let Some(action) = self.message_menu_popup(ui, p, &clip, popup) {
+                            ui.memory_mut(|m| m.close_popup());
+                            match action {
+                                Tool::File => choose_file = true,
+                                Tool::Paste => paste = true,
+                                tool => self.show_option(tool, ui.ctx()),
                             }
-                            if ui.button("Attach file…").clicked() {
-                                choose_file = true;
-                                ui.close_menu()
-                            }
-                            if ui
-                                .button(format!("Paste image    {}", w::shortcut("Shift + I")))
-                                .clicked()
-                            {
-                                paste = true;
-                                ui.close_menu()
-                            }
-                        });
+                        }
                         let width = (ui.available_width() - 90.).max(48.);
-                        let editor = eg::ScrollArea::vertical()
-                            .id_salt(("input", id))
-                            .max_height(height)
-                            .min_scrolled_height(height)
-                            .max_width(width)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                let mut layout = |ui: &eg::Ui, text: &str, width: f32| {
-                                    if let Some(galley) =
-                                        measured.take().filter(|_| (width - wrap).abs() < 0.25)
-                                    {
-                                        return galley;
+                        let editor = if !self.text_post() {
+                            ui.add_sized([width, 34.], eg::Label::new("Media only").truncate())
+                        } else {
+                            eg::ScrollArea::vertical()
+                                .id_salt(("input", id))
+                                .max_height(height)
+                                .min_scrolled_height(height)
+                                .max_width(width)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    let mut layout = |ui: &eg::Ui, text: &str, width: f32| {
+                                        if let Some(galley) =
+                                            measured.take().filter(|_| (width - wrap).abs() < 0.25)
+                                        {
+                                            return galley;
+                                        }
+                                        let (g, d) = rich::layout(
+                                            ui,
+                                            &self.media,
+                                            text,
+                                            p,
+                                            15.,
+                                            width,
+                                            true,
+                                        );
+                                        decor = d;
+                                        g
+                                    };
+                                    let edit = eg::TextEdit::multiline(&mut self.draft)
+                                        .id(id)
+                                        .desired_rows(1)
+                                        .desired_width(width - 6.)
+                                        .frame(false)
+                                        .font(eg::FontId::proportional(15.))
+                                        .return_key(eg::KeyboardShortcut::new(
+                                            eg::Modifiers::SHIFT,
+                                            eg::Key::Enter,
+                                        ))
+                                        .hint_text(format!("Message {}", title(&self.active)))
+                                        .margin(eg::Margin::symmetric(3, 6))
+                                        .layouter(&mut layout)
+                                        .show(ui);
+                                    if !self.draft.is_empty() {
+                                        decor.paint(
+                                            ui,
+                                            &self.media,
+                                            &edit.galley,
+                                            edit.galley_pos,
+                                            edit.text_clip_rect,
+                                            false,
+                                        );
                                     }
-                                    let (g, d) =
-                                        rich::layout(ui, &self.media, text, p, 15., width, true);
-                                    decor = d;
-                                    g
-                                };
-                                let edit = eg::TextEdit::multiline(&mut self.draft)
-                                    .id(id)
-                                    .desired_rows(1)
-                                    .desired_width(width - 6.)
-                                    .frame(false)
-                                    .font(eg::FontId::proportional(15.))
-                                    .return_key(eg::KeyboardShortcut::new(
-                                        eg::Modifiers::SHIFT,
-                                        eg::Key::Enter,
-                                    ))
-                                    .hint_text(format!("Message {}", title(&self.active)))
-                                    .margin(eg::Margin::symmetric(3, 6))
-                                    .layouter(&mut layout)
-                                    .show(ui);
-                                if !self.draft.is_empty() {
-                                    decor.paint(
-                                        ui,
-                                        &self.media,
-                                        &edit.galley,
-                                        edit.galley_pos,
-                                        edit.text_clip_rect,
-                                        false,
-                                    );
-                                }
-                                edit.response
-                            })
-                            .inner;
+                                    edit.response
+                                })
+                                .inner
+                        };
                         if editor.changed()
                             && !self.draft.is_empty()
                             && self
@@ -410,22 +427,39 @@ impl App {
                             editor.request_focus();
                             self.nav.composer_focus = false
                         }
-                        if w::tool_at(
-                            ui,
-                            p,
-                            i::SMILE,
-                            &format!("Emoji   {}", w::shortcut("E")),
-                            self.picker.visible(),
-                            32.,
-                            21.,
-                            p.secondary,
-                        )
-                        .clicked()
+                        // egui normally drops focus before we can consume Escape
+                        // or Tab. Keep both keys in the draft while a list is open.
+                        if suggestions && editor.has_focus() {
+                            ui.memory_mut(|m| {
+                                m.set_focus_lock_filter(
+                                    id,
+                                    eg::EventFilter {
+                                        tab: true,
+                                        escape: true,
+                                        horizontal_arrows: true,
+                                        vertical_arrows: true,
+                                    },
+                                )
+                            });
+                        }
+                        if self.text_post()
+                            && w::tool_at(
+                                ui,
+                                p,
+                                i::SMILE,
+                                &format!("Emoji   {}", w::shortcut("E")),
+                                self.picker.visible(),
+                                32.,
+                                21.,
+                                p.secondary,
+                            )
+                            .clicked()
                         {
                             self.picker.open(Target::Message)
                         }
                         if enabled
                             && self.retry.is_none()
+                            && self.can_upload()
                             && self.draft.is_empty()
                             && self.files.pending.is_none()
                         {
@@ -477,9 +511,16 @@ impl App {
                             if ready { p.on_accent } else { p.muted },
                         );
                         if ready {
-                            send = w::hand(r)
-                                .on_hover_text("Send · Enter\nNew line · Shift + Enter")
-                                .clicked();
+                            let tip = if self.can_schedule() {
+                                schedule |= r.secondary_clicked();
+                                format!(
+                                    "Send · Enter\nNew line · Shift + Enter\nSchedule · {}",
+                                    w::shortcut("Enter")
+                                )
+                            } else {
+                                "Send · Enter\nNew line · Shift + Enter".into()
+                            };
+                            send = w::hand(r).on_hover_text(tip).clicked();
                         }
                     },
                 );
@@ -500,7 +541,9 @@ impl App {
         if paste {
             self.files.paste(ui.ctx().clone());
         }
-        if send || submit {
+        if schedule {
+            self.show_option(Tool::Schedule, ui.ctx());
+        } else if send || submit {
             self.submit();
             self.complete = Completion::default();
             self.nav.composer_focus = true;

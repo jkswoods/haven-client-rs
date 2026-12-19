@@ -143,11 +143,13 @@ pub struct Board {
     pub(super) selected: Option<usize>,
     pending_play: Option<PlayRequest>,
     pub(super) editor: editor::Editor,
+    pub(super) clipping: editor::call::Clipping,
     visible: Vec<usize>,
     pub(super) assigning: bool,
     pub(super) loading: Option<Receiver<Result<Vec<Clip>, String>>>,
     pub(super) hint: String,
     pub(super) shortcut_note: String,
+    pub(super) recorder: platform::Recorder,
     pub(super) cache: HashMap<String, Sample>,
     prepared: bool,
     resolved: [Option<usize>; COUNT],
@@ -160,6 +162,25 @@ pub struct Board {
     idle: Option<Instant>,
 }
 impl Board {
+    pub fn shortcut_label(&self) -> String {
+        self.prefs.shortcut.label()
+    }
+    pub fn enabled(&self) -> bool {
+        self.prefs.enabled
+    }
+    pub fn open_wheel_settings(&mut self) {
+        if !self.busy() {
+            self.open_list();
+            self.tab = Tab::Game;
+        }
+    }
+    pub fn capture_binding(&mut self, input: &mut eg::RawInput) {
+        if self.open && self.tab == Tab::Game {
+            self.recorder.input(input);
+        } else {
+            self.recorder = Default::default();
+        }
+    }
     pub fn playing(&self) -> bool {
         self.playback.is_some()
     }
@@ -191,7 +212,7 @@ impl Board {
         }
     }
     pub fn practice(&self) -> bool {
-        self.open && self.tab == Tab::Game && self.prefs.enabled
+        self.open && self.tab == Tab::Game && (self.prefs.enabled || self.recorder.active())
     }
     fn load(&mut self, host: &str, token: &str) {
         if self.loading.is_some() {
@@ -532,6 +553,7 @@ impl App {
     }
     pub fn pump_board(&mut self, ctx: &eg::Context) {
         let permitted = self.addons.wheel();
+        self.check_clips();
         let sharing = self
             .board
             .playback

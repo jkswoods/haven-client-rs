@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod effects;
 mod levels;
+mod replay;
 pub use levels::Level;
 mod peer;
 pub mod process;
@@ -81,9 +82,11 @@ impl Devices {
 }
 type Clip = Arc<Mutex<VecDeque<f32>>>;
 pub struct Voice {
+    pub panel: crate::game::Pin,
     pub code: String,
     pub name: String,
     pub roster: Vec<Value>,
+    speech: BTreeMap<i64, Instant>,
     pub screen: screen::Screens,
     pub audio: Arc<Controls>,
     levels_dirty: AtomicBool,
@@ -95,6 +98,7 @@ pub struct Voice {
 }
 impl Drop for Voice {
     fn drop(&mut self) {
+        self.audio.enable_clips(false);
         self.screen.stop();
         if !self.audio.stop.swap(true, Relaxed) {
             self.wire.send("voice-leave", json!({}));
@@ -146,6 +150,7 @@ impl Voice {
         let clip = Clip::default();
         let (incoming, rx) = mpsc::channel(512);
         let v = Self {
+            panel: Default::default(),
             code,
             name: crate::title(channel),
             wire: wire.clone(),
@@ -155,6 +160,7 @@ impl Voice {
             audio: audio.clone(),
             levels_dirty: AtomicBool::new(false),
             roster: vec![],
+            speech: BTreeMap::new(),
             screen,
             start: Instant::now(),
         };
@@ -253,21 +259,74 @@ impl Voice {
         *self.clip.lock().unwrap() = pcm.into();
         true
     }
+    pub fn speaking(&self, id: i64, snap: &Snapshot) -> bool {
+        if id == self.wire.local_id {
+            return !self.audio.silent() && self.audio.speaking.load(Relaxed);
+        }
+        // Real decoded audio sustains the ring. The short server hint covers
+        // the start of a phrase, even if the first packets arrive late.
+        snap.last_sound
+            .get(&id)
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(390))
+            || self
+                .speech
+                .get(&id)
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(900))
+    }
     pub fn receive(&mut self, event: &str, data: &Value) {
+        // Haven emits this to the joined voice room without a channel code.
+        if event == "voice-speaking" {
+            if data["channelCode"]
+                .as_str()
+                .is_some_and(|code| code != self.code)
+                || data["code"].as_str().is_some_and(|code| code != self.code)
+            {
+                return;
+            }
+            if let Some(id) = data["userId"]
+                .as_i64()
+                .filter(|&id| id != self.wire.local_id)
+            {
+                if data["speaking"] == true && self.roster.iter().any(|v| v["id"] == id) {
+                    self.speech.insert(id, Instant::now());
+                } else {
+                    self.speech.remove(&id);
+                }
+            }
+            return;
+        }
         if s(data, "channelCode") != self.code && s(data, "code") != self.code {
             return;
         }
         self.screen.receive(event, data);
         match event {
             "voice-users-update" | "voice-existing-users" => {
-                self.roster = data["users"].as_array().cloned().unwrap_or_default()
+                if data["users"].as_array().is_none_or(|users| {
+                    users.iter().any(|u| {
+                        u["id"] != self.wire.local_id
+                            && !self.roster.iter().any(|old| old["id"] == u["id"])
+                    })
+                }) {
+                    self.audio.enable_clips(false);
+                }
+                self.roster = data["users"].as_array().cloned().unwrap_or_default();
+                self.speech
+                    .retain(|id, _| self.roster.iter().any(|user| user["id"] == *id));
             }
-            "voice-user-joined"
-            | "voice-user-left"
-            | "voice-ice-candidate"
-            | "voice-offer"
-            | "voice-answer"
-            | "renegotiate-screen" => {}
+            "voice-user-joined" => {
+                let user = &data["user"];
+                if user["id"].is_i64() && !self.roster.iter().any(|v| v["id"] == user["id"]) {
+                    self.audio.enable_clips(false);
+                    self.roster.push(user.clone());
+                }
+            }
+            "voice-user-left" => {
+                if let Some(id) = data["user"]["id"].as_i64() {
+                    self.roster.retain(|v| v["id"] != id);
+                    self.speech.remove(&id);
+                }
+            }
+            "voice-ice-candidate" | "voice-offer" | "voice-answer" | "renegotiate-screen" => {}
             _ => return,
         }
         if event != "voice-users-update" {
@@ -425,7 +484,11 @@ impl Worker {
                         if activity.elapsed()>Duration::from_secs(10){self.wire.send("voice-activity",json!({}));activity=last_voice;}
                     }
                     let now=!self.audio.silent()&&last_voice.elapsed()<Duration::from_millis(320);
-                    if now!=speaking{speaking=now;self.wire.send("voice-speaking",json!({"speaking":now}));}
+                    if now!=speaking{
+                        speaking=now;
+                        self.audio.speaking.store(now, Relaxed);
+                        self.wire.send("voice-speaking",json!({"speaking":now}));
+                    }
                     let encoded=encoder.encode_vec_float(&frame,1500).map_err(|_|"Opus could not encode audio.")?;
                     let sample=Sample{data:bytes::Bytes::from(encoded),duration:Duration::from_millis(20),..Default::default()};
                     if !self.audio.stop.load(Relaxed){let _=track.write_sample(&sample).await;}

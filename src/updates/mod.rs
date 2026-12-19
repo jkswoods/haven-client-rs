@@ -160,26 +160,19 @@ impl Updater {
             }
         }
     }
-    pub fn show(&mut self, ctx: &eg::Context, p: Palette, has_work: bool) {
-        if !self.open && !self.installing() {
-            return;
-        }
-        let mut close = false;
+    pub fn page(&mut self, ui: &mut eg::Ui, p: Palette, has_work: bool) {
+        let ctx = ui.ctx().clone();
         let mut check = false;
         let mut download = None;
         let mut install = None;
         let before = self.policy;
-        let response=eg::Modal::new("updates".into()).frame(w::panel(p)).show(ctx,|ui|{
-            ui.set_width((ctx.screen_rect().width()-64.).clamp(295.,408.));
-            ui.horizontal(|ui|{
-                ui.label(bold("Updates",21.).color(p.text));
-                ui.with_layout(eg::Layout::right_to_left(eg::Align::Center),|ui|{
-                    if !self.installing(){close=w::tool(ui,p,i::X,"Close",false).clicked();}
-                });
-            });
-            ui.label(R::new(format!("Haven Native  ·  {VERSION}")).color(p.muted).size(13.));
-            ui.add_space(6.);
-            w::dim(p).show(ui,|ui|{
+        ui.label(
+            R::new(format!("Haven Native  ·  {VERSION}"))
+                .color(p.muted)
+                .size(13.),
+        );
+        ui.add_space(6.);
+        w::dim(p).show(ui,|ui|{
                 ui.set_width(ui.available_width());
                 match &self.state{
                     State::Idle=>{ui.label("Check GitHub Releases for a newer version.");}
@@ -208,17 +201,31 @@ impl Updater {
                     State::Installing=>{ui.horizontal(|ui|{ui.spinner();ui.label("Installing and restarting…");});}
                 }
             });
+        ui.add_space(4.);
+        ui.add_enabled_ui(self.rx.is_none(), |ui| {
+            check = w::labeled(
+                ui,
+                p,
+                i::REFRESH_CW,
+                "Check for updates",
+                !self.pending(),
+                ui.available_width(),
+                38.,
+            )
+            .clicked();
             ui.add_space(4.);
-            ui.add_enabled_ui(self.rx.is_none(),|ui|{
-                check=w::labeled(ui,p,i::REFRESH_CW,"Check for updates",!self.pending(),ui.available_width(),38.).clicked();
-                ui.add_space(4.);ui.separator();
-                w::hand(ui.checkbox(&mut self.policy.automatic,"Check automatically"));
-                w::hand(ui.checkbox(&mut self.policy.download,"Download verified releases automatically"));
-                w::hand(ui.checkbox(&mut self.policy.preview,"Include pre-releases"));
-            });
-            if self.prefs_error{ui.colored_label(p.danger,"Couldn’t save these settings.");}
-            w::hand(ui.hyperlink_to("View releases on GitHub",release::REPO));
+            ui.separator();
+            w::hand(ui.checkbox(&mut self.policy.automatic, "Check automatically"));
+            w::hand(ui.checkbox(
+                &mut self.policy.download,
+                "Download verified releases automatically",
+            ));
+            w::hand(ui.checkbox(&mut self.policy.preview, "Include pre-releases"));
         });
+        if self.prefs_error {
+            ui.colored_label(p.danger, "Couldn’t save these settings.");
+        }
+        w::hand(ui.hyperlink_to("View releases on GitHub", release::REPO));
         if before != self.policy {
             self.prefs_error = fs::create_dir_all(configuration())
                 .and_then(|_| {
@@ -234,13 +241,15 @@ impl Updater {
             }
         }
         if let Some(package) = install {
-            self.install(ctx, package)
+            self.install(&ctx, package)
         } else if let Some(asset) = download {
-            self.download(ctx, asset)
+            self.download(&ctx, asset)
         } else if check {
-            self.check(ctx)
+            self.check(&ctx)
         }
-        if (close || response.should_close()) && !self.installing() {
+    }
+    pub fn close(&mut self) {
+        if !self.installing() {
             self.open = false;
             self.confirm = false
         }

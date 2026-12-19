@@ -1,5 +1,6 @@
 //! Each server has its own App, including socket, encryption state, media,
 //! extension processes and drafts. The OS credential store handles saved sign-ins.
+mod settings;
 use crate::{
     chat::preview,
     configuration, eg, icons as i, protocol,
@@ -174,10 +175,13 @@ pub struct Desktop {
     jump: Jump,
     join: Join,
     settings: bool,
+    options: settings::Dialog,
     notifications: crate::notifications::Notifications,
     forget: Option<String>,
     updates: Updater,
     overlay: crate::sounds::Overlay,
+    tray: crate::tray::Tray,
+    game: crate::game::Overlay,
 }
 impl Desktop {
     pub fn new(art: eg::TextureHandle, badge: eg::TextureHandle) -> Self {
@@ -202,10 +206,13 @@ impl Desktop {
             jump: Default::default(),
             join: Default::default(),
             settings: false,
+            options: Default::default(),
             notifications: Default::default(),
             forget: None,
             updates: Default::default(),
             overlay: Default::default(),
+            tray: Default::default(),
+            game: Default::default(),
         }
     }
     fn save(&mut self) {
@@ -224,6 +231,7 @@ impl Desktop {
         if host == self.current {
             return;
         }
+        self.close_options();
         let next = self.parked.remove(&host).unwrap_or_else(|| App {
             host: host.clone(),
             host_fixed: !host.is_empty(),
@@ -1023,127 +1031,7 @@ impl Desktop {
     }
 
     fn settings(&mut self, ctx: &eg::Context, p: Palette) {
-        if std::mem::take(&mut self.active.nav.settings) {
-            self.settings = true
-        }
-        if self.settings {
-            let mut close = false;
-            let modal = eg::Modal::new("desktop-options".into())
-                .frame(w::panel(p))
-                .show(ctx, |ui| {
-                    let width = (ctx.screen_rect().width() - 70.).min(365.);
-                    ui.set_width(width);
-                    let row = if ctx.screen_rect().height() < 530. {
-                        33.
-                    } else {
-                        37.
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label(bold("Settings", 21.));
-                        ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                            close = w::tool(ui, p, i::X, "Close", false).clicked()
-                        });
-                    });
-                    if self.active.connected {
-                        w::caption(ui, p, &self.active.nav.server);
-                        if w::labeled(
-                            ui,
-                            p,
-                            i::USER_ROUND,
-                            "Profile and status",
-                            false,
-                            width,
-                            row,
-                        )
-                        .clicked()
-                        {
-                            if let Some(id) = self.active.identity["id"].as_i64() {
-                                self.active.open_profile(id);
-                            }
-                            close = true;
-                        }
-                        if w::labeled(ui, p, i::AUDIO_LINES, "Voice settings", false, width, row)
-                            .clicked()
-                        {
-                            self.active.open_voice();
-                            close = true;
-                        }
-                        if w::labeled(ui, p, i::BELL, "Notification sounds", false, width, row)
-                            .clicked()
-                        {
-                            self.notifications.open = true;
-                            close = true;
-                        }
-                        if w::labeled(ui, p, i::PALETTE, "Themes and plugins", false, width, row)
-                            .clicked()
-                        {
-                            self.active.addons.open = true;
-                            self.active.addons.search.clear();
-                            close = true;
-                        }
-                        if w::labeled(
-                            ui,
-                            p,
-                            i::LOCK_KEYHOLE,
-                            "Encrypted messages",
-                            false,
-                            width,
-                            row,
-                        )
-                        .clicked()
-                        {
-                            self.active.dm.show(&self.active.active);
-                            close = true;
-                        }
-                        ui.separator();
-                    }
-                    if w::labeled(ui, p, i::PLUS, "Add a server", false, width, row).clicked() {
-                        self.open_join();
-                        close = true;
-                    }
-                    if w::labeled(
-                        ui,
-                        p,
-                        i::DOWNLOAD,
-                        if self.updates.pending() {
-                            "Update available"
-                        } else {
-                            "Updates"
-                        },
-                        self.updates.pending(),
-                        width,
-                        row,
-                    )
-                    .clicked()
-                    {
-                        self.updates.open = true;
-                        close = true;
-                    }
-                    if self.active.connected
-                        && w::labeled(
-                            ui,
-                            p,
-                            i::LOG_OUT,
-                            "Sign out of this server",
-                            false,
-                            width,
-                            row,
-                        )
-                        .clicked()
-                    {
-                        self.active.nav.signout = true;
-                        close = true;
-                    }
-                    ui.label(
-                        R::new(format!("Haven Native  {}", env!("CARGO_PKG_VERSION")))
-                            .size(12.)
-                            .color(p.muted),
-                    );
-                });
-            if close || modal.should_close() {
-                self.settings = false;
-            }
-        }
+        self.show_options(ctx, p);
         if self.forget.is_some() || self.active.nav.signout {
             let mut finish = false;
             let mut close = false;
@@ -1228,11 +1116,25 @@ fn resize(ctx: &eg::Context) {
     }
 }
 impl eframe::App for Desktop {
+    fn raw_input_hook(&mut self, _: &eg::Context, input: &mut eg::RawInput) {
+        if input.viewport_id == eg::ViewportId::ROOT {
+            self.active.board.capture_binding(input);
+        }
+    }
     fn clear_color(&self, _: &eg::Visuals) -> [f32; 4] {
         [0.; 4]
     }
     fn update(&mut self, ctx: &eg::Context, frame: &mut eframe::Frame) {
         self.poll(ctx);
+        let call_owner = if self.active.call.is_some() {
+            &mut self.active
+        } else {
+            self.parked
+                .values_mut()
+                .find(|a| a.call.is_some())
+                .unwrap_or(&mut self.active)
+        };
+        self.tray.update(ctx, call_owner, self.updates.installing());
         let p = if self.active.connected {
             self.active.addons.palette
         } else {
@@ -1251,10 +1153,6 @@ impl eframe::App for Desktop {
         self.quick_switch(ctx, p);
         self.server_dialog(ctx, p);
         self.settings(ctx, p);
-        self.notifications
-            .show(ctx, p, &self.active.devices.devices.output);
-        self.updates
-            .show(ctx, p, busy(&self.active) || self.parked.values().any(busy));
         if self.updates.installing() && ctx.input(|s| s.viewport().close_requested()) {
             ctx.send_viewport_cmd(eg::ViewportCommand::CancelClose)
         }
@@ -1269,6 +1167,31 @@ impl eframe::App for Desktop {
                 .unwrap_or(&mut self.active)
         };
         self.overlay.update(ctx, owner, current_call);
+        let caller = std::iter::once(&mut self.active)
+            .chain(self.parked.values_mut())
+            .find(|a| a.call.is_some());
+        let host = caller.as_ref().map(|a| a.host.clone());
+        if let Some(action) = self.game.update(ctx, caller) {
+            if let Some(host) = host {
+                self.switch(host);
+            }
+            ctx.send_viewport_cmd(eg::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(eg::ViewportCommand::Focus);
+            if let Some(call) = &mut self.active.call {
+                match action {
+                    crate::game::Return::Share if call.screen.has_streams => {
+                        call.screen
+                            .choose(ctx, crate::voice::screen::ui::parent(frame));
+                    }
+                    crate::game::Return::Sounds if self.active.addons.wheel() => {
+                        self.active.board.open_list()
+                    }
+                    crate::game::Return::Clip => self.active.call_clip(),
+                    _ => {}
+                }
+            }
+        }
+        self.notifications.read_speech(ctx, &mut self.active);
         self.notifications
             .update(std::iter::once(&mut self.active).chain(self.parked.values_mut()));
     }

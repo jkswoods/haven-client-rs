@@ -1,4 +1,4 @@
-use super::{editor::Scope, platform::Modifier, *};
+use super::{editor::Scope, *};
 use crate::chat::preview;
 const DIGITS: [eg::Key; COUNT] = [
     eg::Key::Num1,
@@ -330,7 +330,7 @@ impl Board {
             }
         }
     }
-    fn game_panel(&mut self, ui: &mut eg::Ui, p: Palette, height: f32) {
+    fn game_panel(&mut self, ui: &mut eg::Ui, p: Palette, height: f32, talk: Option<u8>) {
         let width = ui.available_width();
         eg::ScrollArea::vertical().id_salt("game-controls").auto_shrink([false,false]).max_height(height).show(ui,|ui|{
             ui.set_width(width-12.);
@@ -340,21 +340,11 @@ impl Board {
                     ui.label(w::glyph(i::MONITOR,19.,p.accent));
                     w::hand(ui.checkbox(&mut self.prefs.enabled,bold("Enable in-game wheel",16.)));
                 });
-                ui.label(R::new("Reserve the shortcut during voice calls. Use a windowed or borderless game. Exclusive fullscreen can hide the wheel.").color(p.secondary).size(13.));
+                ui.label(R::new("Use a windowed or borderless game. Exclusive fullscreen can hide the wheel.").color(p.secondary).size(13.));
                 if cfg!(target_os="linux"){ui.colored_label(p.muted,"The desktop overlay requires X11.");}
                 ui.add_space(5.);
                 let binding=&mut self.prefs.shortcut;
-                ui.horizontal_wrapped(|ui|{
-                    ui.label("Hold");
-                    eg::ComboBox::from_id_salt("wheel_mod").width(138.).selected_text(binding.modifier.label()).show_ui(ui,|ui|{
-                        for m in [Modifier::Alt,Modifier::Ctrl,Modifier::AltShift,Modifier::Function]{
-                            if ui.selectable_value(&mut binding.modifier,m,m.label()).changed(){binding.validate()}
-                        }
-                    });
-                    eg::ComboBox::from_id_salt("wheel_key").width(69.).selected_text(&binding.key).show_ui(ui,|ui|{
-                        for key in binding.options(){ui.selectable_value(&mut binding.key,key.clone(),key);}
-                    });
-                });
+                self.recorder.ui(ui,p,binding,talk);
                 ui.horizontal_wrapped(|ui|{
                     ui.label("Wheel size");
                     ui.spacing_mut().slider_width=(ui.available_width()-95.).clamp(80.,230.);
@@ -363,8 +353,9 @@ impl Board {
                 w::hand(ui.checkbox(&mut self.prefs.numbers,"Enable number keys while holding the shortcut"));
                 ui.add_space(3.);
                 if !self.shortcut_note.is_empty(){ui.colored_label(p.danger,&self.shortcut_note);}
-                else if self.prefs.enabled{
-                    ui.label(bold(format!("Hold {} here to practise privately",binding.label()),14.).color(p.accent));
+                else if self.prefs.enabled&&!self.recorder.active()&&!binding.conflicts(talk){
+                    let where_to=if binding.ordinary_click(){"in another app"}else{"here"};
+                    ui.label(bold(format!("Hold {} {where_to} to practise privately",binding.label()),14.).color(p.accent));
                     ui.label(R::new("While this tab is open only you hear the sound. Close the soundboard to play to voice.").size(13.).color(p.secondary));
                 }
             });
@@ -638,6 +629,10 @@ impl Board {
 impl App {
     pub fn show_board(&mut self, ctx: &eg::Context, p: Palette) {
         let allowed = self.board_ready();
+        let talk = self
+            .devices
+            .global_key
+            .filter(|_| self.devices.global_talk());
         let scope = Scope {
             host: &self.host,
             token: &self.token,
@@ -743,7 +738,7 @@ impl App {
                     };
                 ui.allocate_ui(eg::vec2(width, height), |ui| {
                     if b.tab == Tab::Game {
-                        b.game_panel(ui, p, height);
+                        b.game_panel(ui, p, height, talk);
                     } else if b.tab == Tab::Add {
                         b.add_panel(ui, p, height, &scope);
                     } else if b.tab == Tab::Library {
@@ -784,6 +779,9 @@ impl App {
             } else {
                 b.open = false;
             }
+        }
+        if !b.open || b.tab != Tab::Game {
+            b.recorder = Default::default();
         }
         if !b.open || b.tab != Tab::Add {
             b.cancel_recording();

@@ -689,7 +689,9 @@ impl App {
                 .iter_mut()
                 .chain(self.nav.pins.iter_mut().flatten())
             {
-                reveal(m, k);
+                if !crate::messages::burn_hidden(m, &self.identity["id"]) {
+                    reveal(m, k);
+                }
             }
         }
     }

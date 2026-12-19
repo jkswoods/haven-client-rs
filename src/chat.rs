@@ -6,6 +6,7 @@ use std::{
 };
 #[derive(Default)]
 pub struct State {
+    pub expire_at: Option<i64>,
     pub server: String,
     pub icon: String,
     pub banner: String,
@@ -14,6 +15,9 @@ pub struct State {
     pub members: Option<bool>,
     pub narrow: bool,
     pub settings: bool,
+    pub manage: bool,
+    pub gif_search: Option<bool>,
+    pub max_poll_options: usize,
     pub signout: bool,
     pub other_voice: bool,
     pub reveal_room: bool,
@@ -76,9 +80,11 @@ impl App {
             } else {
                 !flag(ch, "is_group") && !flag(ch, "encrypted") && !flag(ch, "e2e_enabled")
             })
-            && !["read_only", "is_forum"].iter().any(|k| flag(ch, k))
-            && ch["text_enabled"] != 0
-            && ch["text_enabled"] != false
+            && (!flag(ch, "read_only")
+                || flag(ch, "canOverrideReadOnly")
+                || self.access_rights.owner)
+            && !["is_forum", "is_calendar"].iter().any(|k| flag(ch, k))
+            && (self.text_post() || self.can_upload() && flag(ch, "media_enabled"))
             && (!flag(ch, "is_nsfw") || self.nav.nsfw)
     }
     pub fn select(&mut self, c: Value) {
@@ -89,6 +95,11 @@ impl App {
         self.player.stop();
         self.note = None;
         self.files.leave_draft();
+        self.options.switch(
+            s(&self.active, "code"),
+            s(&c, "code"),
+            !self.draft.is_empty() || self.files.pending.is_some(),
+        );
         if self.active["code"].is_string() {
             let previous = s(&self.active, "code").to_owned();
             if let Some(place) = self
@@ -132,6 +143,7 @@ impl App {
         self.nav.delete = None;
         self.nav.lookup = None;
         self.nav.pins = None;
+        self.nav.expire_at = None;
         self.nav.nsfw = false;
         self.nav.typing.clear();
         self.nav.last_read = 0;
@@ -278,11 +290,18 @@ impl App {
             return;
         }
         let restored = event == "channels-list" && self.restore_connection();
+        self.admin_packet(event, data);
+        self.composer_packet(event, data);
         self.crypt_packet(event, data);
         self.presence(event, data);
         self.extension_event(event, data);
         self.process_voice(event, data);
         let here = data["channelCode"] == self.active["code"] && self.active["code"].is_string();
+        if (here && matches!(event, "message-history" | "pinned-messages"))
+            || event == "search-results"
+        {
+            self.nav.expire_at = Some(0);
+        }
         self.audio_changes(event, data);
         self.check_delivery(event, data);
         self.notify_packet(event, data, here);
@@ -330,11 +349,31 @@ impl App {
                 self.board.stop(self.call.as_ref());
                 self.board.invalidate();
             }
-            "server-setting-changed" if s(data, "key") == "max_sound_kb" => {
-                self.board.configure(&json!({"max_sound_kb":data["value"]}));
-            }
+            "server-setting-changed" => match s(data, "key") {
+                "max_sound_kb" => self.board.configure(&json!({"max_sound_kb":data["value"]})),
+                "server_name" | "server_name_effective" => {
+                    self.nav.server = preview(s(data, "value"), 52)
+                }
+                "server_icon" => self.nav.icon = s(data, "value").into(),
+                "server_banner" => self.nav.banner = s(data, "value").into(),
+                "max_poll_options" => {
+                    self.nav.max_poll_options =
+                        s(data, "value").parse::<usize>().unwrap_or(10).clamp(2, 25)
+                }
+                "gif_search_available" => {
+                    self.nav.gif_search = Some(s(data, "value") == "true" || flag(data, "value"))
+                }
+                _ => {}
+            },
             "server-settings" => {
                 self.board.configure(data);
+                self.nav.gif_search = data
+                    .get("gif_search_available")
+                    .map(|v| v == "true" || v == true);
+                self.nav.max_poll_options = s(data, "max_poll_options")
+                    .parse::<usize>()
+                    .unwrap_or(10)
+                    .clamp(2, 25);
                 self.nav.icon = s(data, "server_icon").into();
                 self.nav.banner = s(data, "server_banner").into();
                 self.nav.server = preview(
@@ -501,6 +540,7 @@ impl App {
                                 .saturating_add(1));
                         }
                     }
+                    self.note_deadline(&msg);
                     self.messages.push(msg);
                     if self.messages.len() > 1200 && self.feed.following() {
                         self.messages.drain(..300);
@@ -518,28 +558,9 @@ impl App {
                         json!(ch["unreadCount"].as_u64().unwrap_or(0).saturating_add(1));
                 }
             }
-            "message-deleted" | "message-burned" if here => {
-                self.messages.retain(|m| m["id"] != data["messageId"]);
-                if let Some(pins) = self.nav.pins.as_mut() {
-                    pins.retain(|m| m["id"] != data["messageId"])
-                }
-                if self
-                    .nav
-                    .reply
-                    .as_ref()
-                    .is_some_and(|m| m["id"] == data["messageId"])
-                {
-                    self.nav.reply = None
-                }
-                if self
-                    .nav
-                    .edit
-                    .as_ref()
-                    .is_some_and(|(m, _)| m["id"] == data["messageId"])
-                {
-                    self.nav.edit = None
-                }
-                self.addons.dirty = true;
+            "message-deleted" | "message-burned" if here => self.remove_message(&data["messageId"]),
+            "message-burning" | "poll-updated" | "message-highlighted" if here => {
+                self.apply_message_state(event, data)
             }
             "message-edited" | "message-pinned" | "message-unpinned" | "reactions-updated"
                 if here =>

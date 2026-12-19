@@ -218,7 +218,7 @@ pub(crate) fn read(file: &Path) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
-fn send_file(
+pub(crate) fn send_file(
     host: &str,
     token: &str,
     file: &Pending,
@@ -321,6 +321,7 @@ enum Done {
 }
 #[derive(Default)]
 pub struct Files {
+    delivery: crate::composer::Delivery,
     pub pending: Option<Pending>,
     pub picture: crate::picture::Workspace,
     pasting: Option<Receiver<Result<Pending, String>>>,
@@ -362,6 +363,7 @@ impl App {
             return;
         }
         self.files.backup = Some((s(&body, "code").into(), s(&body, "content").into()));
+        self.files.delivery = crate::composer::Delivery::from_payload(&body);
         let host = self.host.clone();
         let token = self.token.clone();
         let (tx, rx) = mpsc::channel();
@@ -456,7 +458,12 @@ impl App {
                     && self.can_post()
                     && self.dm.cipher(&self.active).map(Cipher::id) == expected
                 {
-                    match self.protect(&mut payload) {
+                    match self
+                        .files
+                        .delivery
+                        .check(self, true)
+                        .and_then(|_| self.protect(&mut payload).map_err(Into::into))
+                    {
                         Ok(()) => {
                             let file = self.files.uploading.take();
                             let content = self
@@ -468,7 +475,7 @@ impl App {
                             self.dispatch_post(payload, content, file);
                             return;
                         }
-                        Err(e) => e.into(),
+                        Err(e) => e,
                     }
                 } else {
                     "Conversation changed. Attachment returned to its draft.".into()
@@ -480,6 +487,7 @@ impl App {
     }
     pub fn return_upload(&mut self) {
         if let Some((code, content)) = self.files.backup.take() {
+            self.restore_delivery(&code, self.files.delivery);
             // Dropping the receiver prevents a late HTTP result from posting
             // the file after the socket has gone away.
             if self.files.active.take().is_some() {

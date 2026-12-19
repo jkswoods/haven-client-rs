@@ -12,11 +12,9 @@ const DENIED: &str = "You need Manage Soundboard permission on this server.";
 pub(super) fn allowed(user: &Value) -> bool {
     crate::flag(user, "isAdmin")
         || crate::flag(user, "is_admin")
-        || ["permissions", "globalPermissions"].iter().any(|field| {
-            user[*field]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|v| v == "*" || v == "manage_soundboard"))
-        })
+        || user["globalPermissions"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v == "*" || v == "manage_soundboard"))
 }
 pub(super) fn clean_name(raw: &str) -> String {
     static INVALID: LazyLock<Regex> = LazyLock::new(|| {
@@ -127,6 +125,7 @@ fn response(
         403 => Err(DENIED.into()),
         409 => Err("That name is already taken.".into()),
         413 => Err("This file exceeds the server limit. Choose a shorter clip.".into()),
+        507 => Err("The server is low on disk space. Ask an admin to free space, then try uploading again.".into()),
         _ if value["code"] == "LIMIT_FILE_SIZE" => {
             Err("This file exceeds the server limit. Choose a shorter clip.".into())
         }
@@ -348,7 +347,8 @@ mod tests {
         assert_eq!(clean_name("long".repeat(30).as_str()).chars().count(), 30);
         assert_eq!(clean_name("/.,:"), "");
         assert!(allowed(&json!({"isAdmin":true})));
-        assert!(allowed(&json!({"permissions":["manage_soundboard"]})));
+        assert!(allowed(&json!({"globalPermissions":["manage_soundboard"]})));
+        assert!(!allowed(&json!({"permissions":["manage_soundboard"]})));
         assert!(!allowed(&json!({"permissions":["use_soundboard"]})));
     }
     #[test]

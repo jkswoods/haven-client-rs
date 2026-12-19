@@ -4,6 +4,8 @@ An independent desktop client for self-hosted Haven. Rust and egui draw the nati
 
 **[Download Haven Native 0.0.2-alpha.3](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.3)** · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
 
+**Development preview** · The [native branch](https://github.com/jkswoods/haven-client-rs/tree/native) is at 0.0.2-alpha.5. It includes the new call controls, server settings, shortcut recorder and message tools. The alpha.3 download predates these changes.
+
 ![Haven Native showing the server sidebar, a channel with a shared photo, emoji and the member list](docs/preview.png)
 
 *Channel view on macOS using a local demonstration server and fictional accounts.*
@@ -30,6 +32,48 @@ On Windows, run **Setup** to add Haven Native to the Start menu and create an op
 
 Use **Ctrl** on Windows and Linux or **⌘** on macOS with **K** to jump, **F** to search, **E** for emoji and **Shift+I** to attach an image from the clipboard. Type `:` for emoji suggestions or `@` for mentions.
 
+## Settings in development builds
+
+Open the gear beside your name or press **Ctrl+,** (**⌘+,** on macOS). Search by task, such as “noise”, “mouse” or “roles”. On a small window, use the menu at the top to change pages.
+
+- **This device** groups your account, themes and plugins, voice, notifications, call overlays, shortcuts and updates.
+- The group named after your server follows your current permissions. Someone who can only invite people sees **Invite links**. Moderators and administrators may also see [members](docs/server-members.png), roles, media, AutoMod, integrations, audit logs and other server controls. Access and security, connectivity and server policies require the server’s administrator flag. Haven checks requests on the server.
+- Review pending settings before saving. If your permissions change, the client clears the affected controls and reloads your access. Keep the stock Haven admin interface available for tasks outside the native controls.
+
+The Haven icon in the system tray, or menu bar on macOS, restores a minimised window. In a call, its menu also offers mute, deafen, stop sharing and leave. Linux needs a desktop that displays StatusNotifier items.
+
+## In a call
+
+In the development preview, the **waveform** opens the soundboard. **⋯** beside it opens **More call actions**. Choose **Share screen** or **Clip last 30s** when available. The menu also lets you stop sharing, buffering or playback. Hover an icon for its name.
+
+<img src="docs/floating-call.png" alt="Floating controls with microphone, headphones, soundboard, more and leave icons" /> <img src="docs/floating-more.png" alt="More call actions showing Share screen, Clip last 30s and Stop buffering" />
+
+Use the pop-out button beside **Leave call** to pin the floating controls. Drag the top of the panel to move it. By default the panel appears when you switch apps and stays out of full-screen games unless pinned. Closing the panel leaves you connected.
+
+**Settings → Call overlays** previews a translucent list of callers. Speakers light up as they talk. Choose a corner, size, opacity and whether to show only speakers. **Full screen** uses window dimensions, so it can also appear over a full-screen video. Choose **Other apps** for windowed games. The list hides during screen sharing in Haven. Exclusive full-screen games can block overlays. The in-game list requires X11 on Linux.
+
+[Call menu](docs/call-menu.png) · [Overlay settings](docs/call-overlays.png)
+
+### Save a moment to the soundboard
+
+1. With **Manage Soundboard** permission, ask everyone in the call first. Other participants do not get an indicator. Select **⋯ → Clip last 30s → Enable for this call**. Buffering starts now. Earlier audio is unavailable.
+2. A dot on **⋯** shows buffering is on. Select **Clip last 30s** again to open the [trim editor](docs/call-clip.png). Adjust the selection and volume, listen privately and name your sound. Only **Upload sound** sends the selection to the server.
+3. **Stop buffering** clears the rolling buffer. Deafening, leaving, losing access or someone joining also stops buffering. Discard a clip already open in the editor separately.
+
+The buffer holds at most 30 seconds of incoming call audio in memory on this device. It respects local participant volumes and mutes. It excludes your microphone, desktop audio and local sound previews.
+
+## Message tools in development builds
+
+Click **+** beside the draft to open the [message menu](docs/message-menu.png). The options depend on the conversation and your permissions.
+
+- Attach a file, paste an image, record a voice note, find emoji, GIFs and stickers, start a poll, format text or insert a timestamp. GIF searches go through your server and its provider, including in a DM.
+- **Disappearing message** sets a channel timer of 1 second to 24 hours from sending. In DMs, **Burn after reading** starts a 1–300 second timer when a recipient reveals the message. Recipients can still copy content. The native client excludes timed messages from local plugin history and speech.
+- Choose **Send silently** or, where permitted, **Official message**. **Schedule message** opens Haven’s server queue. Schedule an eligible channel post 15 seconds to 30 days ahead, then edit or cancel it there. The app can be closed when it sends.
+
+Type `/` at the start of a draft to [browse commands](docs/commands.png). Use **↑** and **↓** to move, **Tab** to complete, **Esc** to dismiss and **Enter** to send a complete command. The list includes built-ins like `/roll`, `/me`, `/spoiler`, `/poll`, `/time` and `/schedule`, plus bot commands that Haven advertises for that channel. `/play` submits to Haven’s music queue. This client has no separate music player.
+
+Enable spoken `/tts` posts under **Settings → Notifications**. Playback uses the device’s speech engine for new messages in the channel you’re reading. It skips DMs, spoilers and silent posts. Type `/tts:stop` to stop playback locally. Linux needs `espeak-ng` or `espeak`.
+
 ## Reading longer conversations in development builds
 
 Scroll up to load earlier messages. Haven Native keeps your place while images load, messages change or you switch channels. A new-message count takes you to the first arrival while you were reading. **Latest** jumps back from older history. Your position and drafts stay in memory for the current session.
@@ -46,7 +90,7 @@ If a message was in flight when the network dropped, check the conversation befo
 
 ## Voice notes in development builds
 
-In an empty composer, choose the mic. With an existing caption, right-click **+** and choose **Record a voice note**. Select **Start recording** or **Mute & record** in a call. A take can be up to 30 seconds long. Choose **Stop & trim**, drag the handles and preview the result. **Attach** puts the selected WAV in your draft. You can add text, reply or remove the note before you send. An encrypted DM uses its usual file encryption.
+In an empty composer, choose the mic. With an existing caption, click **+** and choose **Record voice note**. Select **Start recording** or **Mute & record** in a call. A take can be up to 30 seconds long. Choose **Stop & trim**, drag the handles and preview the result. **Attach** puts the selected WAV in your draft. You can add text, reply or remove the note before you send. An encrypted DM uses its usual file encryption.
 
 Press **Play** on an audio attachment to load it, pause or seek along the waveform. In-app playback supports recordings up to five minutes and 32 MiB. The download button is still available for other files.
 
@@ -69,7 +113,7 @@ Editing supports still PNG, JPEG, WebP and BMP images up to 23 megapixels, 12,28
 
 The **native** branch adds screen sharing to direct WebRTC calls on servers that allow streams. The alpha.3 download above has voice only.
 
-1. Join a call, choose **Share screen** and pick a window or display in the system chooser. Check the private preview and the destination before choosing **Start sharing**. Everyone in the call, including people who join later, can see the share. The client sends video without system sound and leaves your microphone setting unchanged.
+1. Join a call, choose **⋯ → Share screen** and pick a window or display in the system chooser. Check the private preview and the destination before choosing **Start sharing**. Everyone in the call, including people who join later, can see the share. The client sends video without system sound and leaves your microphone setting unchanged.
 2. Use **Stop sharing** or press **Ctrl+Shift+S** (**⌘+Shift+S** on macOS) in Haven. Leaving voice, disconnecting or switching servers also stops capture.
 3. Choose **Watch** to view someone’s screen alongside chat. Double-click to expand it and press **Esc** to return. Closing the viewer keeps you in voice.
 
@@ -77,7 +121,7 @@ The sender targets up to 720p at 15 frames per second. Select **High detail** fo
 
 ## Voice changer in development builds
 
-Right-click the microphone beside your name for quick changes. Choose **Adjust and test** or open **Voice settings → Effects**. **Deep** and **Bright** shift pitch by one to eight semitones. **Robot** and **Radio** have a strength control. Choose **Off** for your normal voice. A highlighted effect name in the call takes you straight back here.
+Right-click the microphone beside your name for quick changes. Choose **Adjust and test** or open **Settings → Voice & audio → Effects**. **Deep** and **Bright** shift pitch by one to eight semitones. **Robot** and **Radio** have a strength control. Choose **Off** for your normal voice. A highlighted effect name in the call takes you straight back here.
 
 Choose **Test my voice** to record up to four seconds privately. In a call, **Mute and test my voice** mutes you first and leaves you muted. Play the same take through different effects or choose **Original** to compare without changing your selected preset. **New take** records again. The trash button, switching tabs and closing settings discard the recording.
 
@@ -89,11 +133,11 @@ Effects run on the microphone locally after noise suppression. They leave soundb
 
 Right-click a caller in the channel list to change their volume or mute them just for you. Click the speaker again to restore their level, or use the reset arrow for 100%. Haven remembers these choices locally for your account on this server.
 
-Open **Voice settings → In call** to adjust everyone’s volume and check incoming audio for each participant. Hover the status for recent packet gaps, reordering and jitter. A gap counts even when Opus repairs it. The indicator updates as packets arrive and clears after a pause. It measures the sound coming to your device. It can’t tell you how others hear your microphone.
+Open **Settings → Voice & audio → In call** to adjust everyone’s volume and check incoming audio for each participant. Hover the status for recent packet gaps, reordering and jitter. A gap counts even when Opus repairs it. The indicator updates as packets arrive and clears after a pause. It measures the sound coming to your device. It can’t tell you how others hear your microphone.
 
 ## Push to talk in games
 
-In development builds, select **Voice settings → Input mode → Push to talk** and enable **Use push to talk in other apps**. Choose an unused function key from **F1** to **F11**. Haven reserves it during a call on your active server. If the soundboard wheel or another app already uses the key, choose a different one. On Linux, global shortcuts require X11.
+In development builds, select **Settings → Voice & audio → Input mode → Push to talk** and enable **Use push to talk in other apps**. Choose an unused function key from **F1** to **F11**. Haven reserves it during a call on your active server. Push to talk takes priority over the same wheel shortcut. If another app already uses the key, choose a different one. On Linux, global shortcuts require X11.
 
 Hold to speak and release to stop. A single press lasts up to 60 seconds. Muting, deafening, opening a dialog or switching servers stops transmission. Press again when ready. Leave the option off for a key that works only while Haven has focus.
 
@@ -101,7 +145,7 @@ Hold to speak and release to stop. A single press lasts up to 60 seconds. Muting
 
 ## Notification sounds in development builds
 
-**Settings → Notification sounds** has a volume control, **Mute all** and nine categories. Pick any of the 24 cues and press Play to hear it locally, even when the category is off. Ordinary channel activity starts off. DMs, mentions, replies and calls are on. A send sound waits for the server to echo your message.
+**Settings → Notifications** has a volume control, **Mute all** and nine categories. Pick any of the 24 cues and press Play to hear it locally, even when the category is off. Ordinary channel activity starts off. DMs, mentions, replies and calls are on. A send sound waits for the server to echo your message.
 
 Incoming DM calls have **Answer**, **Decline** and a local dismiss button. Ringing never opens your microphone. Answering uses your existing voice settings. Do Not Disturb silences incoming alerts. Mutes and silent messages are respected, and bursts of activity are rate limited.
 
@@ -130,6 +174,8 @@ With **Manage Soundboard** permission, open **Add sound** and choose an audio fi
 <img src="docs/soundboard.png" width="420" alt="Haven Native practising the in-game wheel with eight numbered sounds" />
 
 Enable the optional overlay under **In game**. Hold **Alt+Q** (**Option+Q** on macOS), point towards a sound and release. Return to the centre to cancel. If the game captures the pointer, press **1–8** while holding the shortcut, repeat a number to cancel or press **0** to stop. Keep the **In game** tab open to practise privately. Close the soundboard and join voice to share while unmuted. You can change the shortcut and wheel size.
+
+In the preview, open **Settings → Shortcuts → Set wheel shortcut** or **Soundboard → In game**. Choose **Record shortcut**, hold any modifiers, press a key or mouse button, then choose **Use**. **Esc** cancels and **Reset** restores the default. The recorder accepts a single held combination, including [Ctrl + Mouse 4](docs/wheel-shortcut.png), either side button or modifiers alone. Operating systems reserve some keys. Mouse clicks also go to the game. Primary and secondary click bindings only activate outside Haven.
 
 Use a windowed or borderless game. Exclusive fullscreen and some games can hide the overlay. On Linux, global shortcuts require X11. You can still use the soundboard inside Haven on Wayland.
 
@@ -180,7 +226,7 @@ cargo test --locked
 cargo run --locked
 ```
 
-The [live tests](src/loopback.rs) are opt-in. Use only a disposable loopback Haven server with no external ICE servers, three disposable accounts in a shared voice-enabled channel, stock extensions, test images, custom emoji and soundboard clips. They create keys and a group, change presence, send and delete messages, upload files and join voice. Set `HAVEN_TEST_PORT`, `HAVEN_TEST_LOGIN`, `HAVEN_TEST_SECOND` and `HAVEN_TEST_THIRD`. The last three values are paths to private login JSON files outside this repository. For the interoperability test, install Node.js and set `HAVEN_E2E_JS` to an absolute trusted path to Haven’s `public/js/e2e.js` beside `e2e-group.js`. Run `cargo test --locked -- --ignored --test-threads=1` against an idle test server. The suite pauses between groups to respect Haven’s limit of 15 new connections per minute. Set `HAVEN_VERIFY_RELEASE` to a published version without its leading v to verify the download for the current platform.
+The [live tests](src/loopback.rs) are opt-in. Use only a disposable loopback Haven server with no external ICE servers, three disposable accounts in a shared voice-enabled channel, stock extensions, test images, custom emoji and soundboard clips. They create keys and a group, change presence, send and delete messages, upload files and join voice. The admin and composer cases require a full administrator as the first test account and `HAVEN_TEST_ADMIN=1`. They edit a server setting, roles, invites, custom emoji and stickers on the disposable server. Set `HAVEN_TEST_PORT`, `HAVEN_TEST_LOGIN`, `HAVEN_TEST_SECOND` and `HAVEN_TEST_THIRD`. The last three values are paths to private login JSON files outside this repository. For the interoperability test, install Node.js and set `HAVEN_E2E_JS` to an absolute trusted path to Haven’s `public/js/e2e.js` beside `e2e-group.js`. Run `cargo test --locked -- --ignored --test-threads=1` against an idle test server. The suite pauses between groups to respect Haven’s limit of 15 new connections per minute. Set `HAVEN_VERIFY_RELEASE` to a published version without its leading v to verify the download for the current platform.
 
 Pushing a `v` tag matching the package version builds and tests four targets. The workflow publishes eight packages, checksums, third-party notices, `updates.json` and its Ed25519 signature together on GitHub Releases. Only the signing step receives the repository secret `HAVEN_RELEASE_SIGNING_KEY`. Forks need their own signing key and public key, and their own release URLs in `src/updates/release.rs`. Prerelease versions are marked as such. A manual workflow run only creates build artifacts.
 

@@ -13,6 +13,7 @@ pub struct Outbox {
     pending: VecDeque<Post>,
 }
 struct Post {
+    delivery: crate::composer::Delivery,
     code: String,
     room: Option<i64>,
     partner: Option<i64>,
@@ -99,6 +100,7 @@ impl Outbox {
 impl App {
     pub fn dispatch_post(&mut self, payload: Value, content: String, file: Option<Arc<Pending>>) {
         let mut post = Post {
+            delivery: crate::composer::Delivery::from_payload(&payload),
             code: s(&payload, "code").into(),
             room: self.active["id"].as_i64(),
             partner: self.active["dm_target"]["id"].as_i64(),
@@ -162,6 +164,7 @@ impl App {
 
     fn can_restore(&self) -> bool {
         self.draft.is_empty()
+            && self.options.delivery.plain()
             && self.files.pending.is_none()
             && !self.files.busy()
             && self.nav.reply.is_none()
@@ -182,6 +185,7 @@ impl App {
             return;
         };
         self.draft = post.content;
+        self.options.delivery = post.delivery;
         self.files.pending = post.file.map(Arc::unwrap_or_clone);
         self.nav.reply = post
             .reply

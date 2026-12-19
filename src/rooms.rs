@@ -253,11 +253,12 @@ impl App {
             let muted =
                 peer.is_some_and(|(c, id)| c.audio.mixer.lock().unwrap().level(id).silent());
             let speaking = !muted
-                && id.is_some_and(|id| {
-                    snap.as_ref()
-                        .and_then(|s| s.last_sound.get(&id))
-                        .is_some_and(|v| v.elapsed().as_millis() < 390)
-                });
+                && !flag(user, "isMuted")
+                && !flag(user, "isDeafened")
+                && call
+                    .zip(snap.as_ref())
+                    .zip(id)
+                    .is_some_and(|((c, state), id)| c.speaking(id, state));
             let center = rect.left_center() + eg::vec2(40., 0.);
             let avatar = self.person(&user["id"]).unwrap_or(user);
             if r.hovered() {
@@ -495,6 +496,7 @@ impl App {
         let fault = c.audio.mic_fault.load(Relaxed) || c.audio.output_fault.load(Relaxed);
         let fg = if fault { p.danger } else { p.success };
         let mut leave = false;
+        let mut panel = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.;
             ui.label(w::glyph(i::AUDIO_LINES, 17., fg));
@@ -527,6 +529,23 @@ impl App {
                     p.danger,
                 )
                 .clicked();
+                if joined {
+                    panel = w::tool_at(
+                        ui,
+                        p,
+                        i::PANELS_TOP_LEFT,
+                        if c.panel.pinned() {
+                            "Hide floating controls"
+                        } else {
+                            "Pop out call controls"
+                        },
+                        c.panel.pinned(),
+                        26.,
+                        16.,
+                        p.secondary,
+                    )
+                    .clicked();
+                }
             });
         });
         let effect = self.devices.devices.input.effect.preset;
@@ -541,6 +560,12 @@ impl App {
                 show_effects = w::hand(action)
                     .on_hover_text("Change or turn off voice effect")
                     .clicked();
+            }
+            if c.audio.clipping() {
+                ui.label(bold("Clips on", 12.).color(p.accent))
+                    .on_hover_text(
+                    "Buffering incoming audio locally. Use More call actions to stop and clear it.",
+                );
             }
             let label = format!(
                 "{}  ·  {}:{:02}",
@@ -591,6 +616,11 @@ impl App {
         }
         if joined {
             self.call_actions(ui, p);
+        }
+        if panel {
+            if let Some(call) = &mut self.call {
+                call.panel.toggle();
+            }
         }
         if leave {
             self.call = None;
@@ -787,6 +817,10 @@ impl App {
                 self.addons.open = true;
                 self.nav.narrow = false;
             }
+            if self.can_admin() && w::hand(ui.button("Server settings")).clicked() {
+                self.nav.manage = true;
+                ui.close_menu();
+            }
             if ui.button("Voice settings").clicked() {
                 self.open_voice();
                 self.nav.narrow = false;
@@ -865,10 +899,11 @@ impl App {
             && self.active["voice_enabled"] != 0
             && self.active["voice_enabled"] != false;
         let voice = self.call.is_some();
-        let share = (narrow || self.nav.folded)
-            && self.call.as_ref().is_some_and(|call| {
-                call.joined() && call.screen.has_streams && !call.screen.live()
-            });
+        let compact_call = if narrow || self.nav.folded {
+            crate::call_ui::CallMenu::for_app(self)
+        } else {
+            None
+        };
         let sounds = self.addons.wheel() && (!voice || narrow || self.nav.folded);
         let mut find_key = false;
         if ui.memory(|m| m.top_modal_layer().is_none())
@@ -902,9 +937,10 @@ impl App {
             }
             let available = ui.available_width();
             let tight = available < 435.;
+            let more = compact_call.is_some_and(|menu| menu.available(tight));
             let controls = (if voice || voice_ok { 34. } else { 0. })
                 + (if dm { 34. } else { 0. })
-                + (if share { 34. } else { 0. })
+                + (if more { 34. } else { 0. })
                 + if !tight && sounds { 34. } else { 0. };
             let find_w = if show_find && !tight {
                 (available * 0.21).clamp(112., 180.)
@@ -1014,11 +1050,8 @@ impl App {
                 {
                     self.dm.show(&self.active)
                 }
-                if share && w::tool(ui, p, i::MONITOR, "Share a window or display", false).clicked()
-                {
-                    if let Some(c) = &mut self.call {
-                        c.screen.choose(ui.ctx(), self.window_handle);
-                    }
+                if more {
+                    self.header_call_menu(ui, p, tight);
                 }
                 if !tight
                     && sounds

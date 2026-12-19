@@ -27,6 +27,8 @@ pub struct Controls {
     pub mic_fault: AtomicBool,
     pub output_fault: AtomicBool,
     pub level: AtomicU32,
+    /// The same post-processing signal sent to Haven for the local talk ring.
+    pub speaking: AtomicBool,
     pub volume: AtomicU32,
     pub mixer: Mutex<Mixer>,
     pub input: Mutex<super::process::Input>,
@@ -129,6 +131,7 @@ impl LocalFile {
 }
 #[derive(Default)]
 pub struct Mixer {
+    pub(super) history: Option<super::replay::History>,
     pub local: Option<LocalFile>,
     pub preview: VecDeque<f32>,
     peers: HashMap<i64, Playout>,
@@ -142,6 +145,7 @@ impl Mixer {
     pub fn clear(&mut self) {
         // Only queued audio is discarded. Personal levels survive deafen.
         self.peers.clear();
+        self.history = None;
         self.local = None;
         self.preview.clear();
         self.prev = 0.;
@@ -201,18 +205,18 @@ impl Mixer {
     }
     /// Mix contiguous spans so the speaker callback only visits the peer
     /// map once per block. Handles a wrapped VecDeque without making a copy.
+    #[cfg(test)]
     fn mix_into(&mut self, pcm: &mut [f32]) {
+        self.mix_playout(pcm, true)
+    }
+    fn mix_playout(&mut self, pcm: &mut [f32], audible: bool) {
         if let Some(track) = &mut self.local {
             for x in pcm {
                 *x = track.sample()
             }
             return;
         }
-        let count = self.preview.len().min(pcm.len());
-        for (dest, sample) in pcm.iter_mut().zip(self.preview.drain(..count)) {
-            *dest = sample;
-        }
-        pcm[count..].fill(0.);
+        pcm.fill(0.);
         for peer in self.peers.values_mut().filter(|p| p.ready) {
             let n = pcm.len().min(peer.buf.len());
             let gain = peer.level.gain();
@@ -231,6 +235,13 @@ impl Mixer {
             }
             peer.buf.drain(..n);
             peer.ready = n == pcm.len();
+        }
+        if let Some(buffer) = &mut self.history {
+            buffer.push(pcm, audible);
+        }
+        let count = self.preview.len().min(pcm.len());
+        for (dest, sample) in pcm.iter_mut().zip(self.preview.drain(..count)) {
+            *dest += sample;
         }
     }
     fn render<T: SizedSample + FromSample<f32>>(
@@ -255,7 +266,7 @@ impl Mixer {
         for chunk in data.chunks_mut(frames * channels) {
             let count = chunk.len() / channels;
             if rate == RATE {
-                self.mix_into(&mut block[..count]);
+                self.mix_playout(&mut block[..count], gain > 0.);
                 for (frame, &x) in chunk.chunks_exact_mut(channels).zip(&block) {
                     frame.fill(convert(self.next));
                     self.next = x;
@@ -265,7 +276,7 @@ impl Mixer {
             // Use the exact ratio to avoid fractional drift across callbacks.
             // Pull only the input samples needed for this output buffer.
             let n = (self.phase + count as u64 * RATE as u64) / rate as u64;
-            self.mix_into(&mut block[..n as usize]);
+            self.mix_playout(&mut block[..n as usize], gain > 0.);
             let mut i = 0;
             let scale = (rate as f32).recip();
             for frame in chunk.chunks_exact_mut(channels) {
@@ -446,6 +457,39 @@ pub fn output(controls: Arc<Controls>, name: &str) -> Result<Stream, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn call_clip_is_only_audible_peers_after_personal_settings() {
+        let ctrl = Controls::default();
+        ctrl.enable_clips(true);
+        {
+            let mut m = ctrl.mixer.lock().unwrap();
+            m.set_level(
+                1,
+                Level {
+                    volume: 50,
+                    muted: false,
+                },
+            );
+            m.set_level(
+                2,
+                Level {
+                    volume: 100,
+                    muted: true,
+                },
+            );
+            m.push(1, &[0.4; FRAME * 4]);
+            m.push(2, &[0.8; FRAME * 4]);
+            m.preview.extend([0.5; FRAME * 4]);
+            let mut out = [0.; FRAME * 3];
+            m.render(&mut out, 1, RATE, 1.);
+            assert!((out[1] - 0.7_f32).abs() < 0.001);
+            m.render(&mut out[..FRAME], 1, RATE, 0.);
+        }
+        let cut = ctrl.recent_audio().unwrap();
+        assert_eq!(cut.len(), FRAME * 4);
+        assert!(cut[..FRAME * 3].iter().all(|x| (*x - 0.2).abs() < 0.001));
+        assert!(cut[FRAME * 3..].iter().all(|x| *x == 0.));
+    }
     #[test]
     fn resamples_and_mixes() {
         for rate in [16_000, 44_100, 48_000, 96_000] {

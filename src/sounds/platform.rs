@@ -1,6 +1,6 @@
-//! OS-registered shortcuts and the display under the pointer. No game
-//! process, frame buffer or input stream is opened. Selection shortcuts
-//! exist only for the lifetime of a held wheel.
+//! OS shortcuts and the display under the pointer. A mouse binding checks
+//! only the chosen trigger and modifiers. No global input hook or game access.
+//! Selection shortcuts exist only for the lifetime of a held wheel.
 use super::*;
 use global_hotkey::{
     hotkey::{Code, HotKey, Modifiers},
@@ -8,90 +8,10 @@ use global_hotkey::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) enum Modifier {
-    #[default]
-    Alt,
-    Ctrl,
-    AltShift,
-    Function,
-}
-impl Modifier {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Alt => {
-                if cfg!(target_os = "macos") {
-                    "Option"
-                } else {
-                    "Alt"
-                }
-            }
-            Self::AltShift => {
-                if cfg!(target_os = "macos") {
-                    "Option + Shift"
-                } else {
-                    "Alt + Shift"
-                }
-            }
-            Self::Ctrl => "Ctrl",
-            Self::Function => "Function key",
-        }
-    }
-}
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Binding {
-    pub modifier: Modifier,
-    pub key: String,
-}
-impl Default for Binding {
-    fn default() -> Self {
-        Self {
-            modifier: Modifier::Alt,
-            key: "Q".into(),
-        }
-    }
-}
-impl Binding {
-    pub fn options(&self) -> Vec<String> {
-        if self.modifier == Modifier::Function {
-            (1..=11).map(|v| format!("F{v}")).collect()
-        } else {
-            ('A'..='Z').map(|c| c.to_string()).collect()
-        }
-    }
-    pub fn validate(&mut self) {
-        if !self.options().contains(&self.key) {
-            self.key = if self.modifier == Modifier::Function {
-                "F9"
-            } else {
-                "Q"
-            }
-            .into();
-        }
-    }
-    pub fn label(&self) -> String {
-        if self.modifier == Modifier::Function {
-            self.key.clone()
-        } else {
-            format!("{} + {}", self.modifier.label(), self.key)
-        }
-    }
-    pub fn hotkey(&self) -> Option<HotKey> {
-        let mods = match self.modifier {
-            Modifier::Alt => Modifiers::ALT,
-            Modifier::AltShift => Modifiers::ALT | Modifiers::SHIFT,
-            Modifier::Ctrl => Modifiers::CONTROL,
-            Modifier::Function => Modifiers::empty(),
-        };
-        let raw = if self.modifier == Modifier::Function {
-            self.key.clone()
-        } else {
-            format!("Key{}", self.key)
-        };
-        let key = raw.parse::<Code>().ok()?;
-        Some(HotKey::new(Some(mods), key))
-    }
-}
+mod binding;
+use binding::Passive;
+pub(super) use binding::{Binding, Modifier, Recorder};
+
 pub(super) enum Gesture {
     Begin,
     Release,
@@ -104,6 +24,7 @@ pub(super) struct Shortcuts {
     manager: GlobalHotKeyManager,
     rx: Receiver<GlobalHotKeyEvent>,
     primary: Option<HotKey>,
+    passive: Option<Passive>,
     push: Option<HotKey>,
     gate: Arc<std::sync::Mutex<talk::Gate>>,
     extra: Vec<(HotKey, usize)>,
@@ -130,6 +51,7 @@ impl Shortcuts {
             manager,
             rx,
             primary: None,
+            passive: None,
             push: None,
             gate,
             extra: Vec::new(),
@@ -165,6 +87,7 @@ impl Shortcuts {
     }
     pub fn clear(&mut self) {
         self.release_numbers();
+        self.passive = None;
         if let Some(key) = self.primary.take() {
             let _ = self.manager.unregister(key);
         }
@@ -172,6 +95,10 @@ impl Shortcuts {
     }
     pub fn register(&mut self, key: &Binding) -> Result<(), String> {
         self.clear();
+        if key.passive() {
+            self.passive = Some(Passive::new(key, &self.pointer)?);
+            return Ok(());
+        }
         let hotkey = key.hotkey().ok_or("Choose a different shortcut.")?;
         self.manager.register(hotkey).map_err(|_| {
             format!(
@@ -182,10 +109,15 @@ impl Shortcuts {
         self.primary = Some(hotkey);
         Ok(())
     }
-    pub fn next(&self) -> Option<Gesture> {
-        let primary = self.primary?;
+    pub fn next(&mut self, ctx: &eg::Context) -> Option<Gesture> {
+        if let Some(passive) = &mut self.passive {
+            ctx.request_repaint_after(Duration::from_millis(33));
+            if let Some(event) = passive.poll(&self.pointer) {
+                return Some(event);
+            }
+        }
         while let Ok(e) = self.rx.try_recv() {
-            if e.id == primary.id() {
+            if self.primary.is_some_and(|primary| e.id == primary.id()) {
                 return Some(if e.state == HotKeyState::Pressed {
                     Gesture::Begin
                 } else {
@@ -205,7 +137,11 @@ impl Shortcuts {
         None
     }
     pub fn numbers(&mut self) -> bool {
-        let Some(primary) = self.primary else {
+        let Some(mods) = self
+            .primary
+            .map(|h| h.mods)
+            .or_else(|| self.passive.as_ref().map(|p| p.mods()))
+        else {
             return false;
         };
         let codes = [
@@ -220,7 +156,11 @@ impl Shortcuts {
             Code::Digit0,
             Code::Escape,
         ];
-        let all = codes.map(|code| HotKey::new(Some(primary.mods), code));
+        let all = codes.map(|code| HotKey::new(Some(mods), code));
+        // Number bindings must never unregister the wheel's own trigger.
+        if self.primary.is_some_and(|h| all.contains(&h)) {
+            return false;
+        }
         #[cfg(target_os = "linux")]
         {
             // Register the set in one X11 event-loop round trip.
@@ -234,7 +174,7 @@ impl Shortcuts {
         #[cfg(not(target_os = "linux"))]
         for (i, key) in all.into_iter().enumerate() {
             // Alt+Esc and Ctrl+Esc are system shortcuts on Windows.
-            if cfg!(target_os = "windows") && i == 9 && !primary.mods.is_empty() {
+            if cfg!(target_os = "windows") && i == 9 && !mods.is_empty() {
                 continue;
             }
             if self.manager.register(key).is_ok() {
@@ -267,18 +207,18 @@ impl Drop for Shortcuts {
 
 /// Coordinates within a desktop are queried only on press and while aiming.
 /// macOS uses logical points, the other targets use desktop pixels.
-pub(super) struct Screen {
+pub(crate) struct Screen {
     pub pointer: eg::Pos2,
     pub bounds: eg::Rect,
     pub scale: f32,
 }
-pub(super) struct Pointer {
+pub(crate) struct Pointer {
     #[cfg(target_os = "macos")]
     desktop_height: std::cell::Cell<f32>,
     #[cfg(target_os = "linux")]
-    conn: x11rb::rust_connection::RustConnection,
+    pub(crate) conn: x11rb::rust_connection::RustConnection,
     #[cfg(target_os = "linux")]
-    root: u32,
+    pub(crate) root: u32,
 }
 #[cfg(not(target_os = "linux"))]
 impl Pointer {
@@ -435,28 +375,5 @@ impl Pointer {
     }
     pub fn screen(&self) -> Option<Screen> {
         None
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn valid_bindings_only() {
-        let mut binding = Binding::default();
-        for modifier in [
-            Modifier::Alt,
-            Modifier::Ctrl,
-            Modifier::AltShift,
-            Modifier::Function,
-        ] {
-            binding.modifier = modifier;
-            for key in binding.options() {
-                binding.key = key;
-                assert!(binding.hotkey().is_some())
-            }
-        }
-        binding.key = "not a key".into();
-        binding.validate();
-        assert_eq!(binding.key, "F9");
     }
 }

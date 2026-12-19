@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod access;
+mod admin;
 mod call_ui;
 mod chat;
 mod composer;
@@ -9,6 +10,7 @@ mod dm;
 mod emoji;
 mod extensions;
 mod files;
+mod game;
 pub mod icons;
 mod media;
 mod media_ui;
@@ -24,6 +26,7 @@ mod rooms;
 mod sounds;
 mod terms;
 mod time_ui;
+mod tray;
 mod updates;
 pub mod widgets;
 use eframe::egui::{self as eg, Color32 as C, RichText as R};
@@ -70,9 +73,12 @@ impl Default for SessionId {
 #[derive(Default)]
 struct App {
     access: access::Access,
+    access_rights: admin::Access,
+    admin: admin::State,
     media: media::Media,
     picker: emoji::Picker,
     complete: composer::Completion,
+    options: composer::Options,
     session_id: SessionId,
     dm: dm::Identity,
     agreement: terms::Agreement,
@@ -163,10 +169,24 @@ impl App {
             let _ = tx.send((event, body));
         }
     }
+    fn request(&self, event: &'static str, body: Value) -> u64 {
+        let (id, command) = protocol::request(event, body);
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(command);
+        }
+        id
+    }
     fn receive(&mut self, e: Event) {
         match e {
             Event::Failure(reason) => self.failed(reason),
             Event::Rejected => self.auth_ended(),
+            Event::Reply(id, value) => {
+                if self.options.schedule.accepts(id) {
+                    self.schedule_reply(value);
+                } else {
+                    self.admin.response(&self.access_rights, id, value);
+                }
+            }
             Event::Login(v) => {
                 self.token = s(&v, "token").into();
                 self.identity = v["user"].clone();
@@ -417,6 +437,7 @@ impl App {
         }
         self.try_connection(ctx);
         self.poll_session(ctx);
+        self.expire_messages(ctx);
         self.unlock_messages();
         self.media.poll(ctx);
         self.poll_avatar();
@@ -454,7 +475,6 @@ impl App {
                 self.applied = Some(p)
             }
             self.connection_bar(ctx, p);
-            self.call_bar(ctx, p);
             self.chat(ctx);
             if !self.connected {
                 return;
@@ -465,9 +485,11 @@ impl App {
             self.profile_dialog(ctx, p);
             self.lightbox(ctx, p);
             self.show_picker(ctx, p);
+            self.composer_dialog(ctx, p);
             self.screen_modal(ctx, p);
             self.picture_dialog(ctx, p);
             self.note_dialog(ctx, p);
+            self.clip_dialog(ctx, p);
         } else {
             if self.applied.is_none() {
                 theme::Palette::default().apply(ctx);

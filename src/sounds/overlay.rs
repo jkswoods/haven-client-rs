@@ -21,6 +21,7 @@ impl Route {
         if !app.connected
             || !app.addons.wheel()
             || !b.prefs.enabled
+            || b.recorder.active()
             || (b.open && b.tab == Tab::Add)
         {
             return None;
@@ -339,11 +340,17 @@ impl Overlay {
             .bind_talk(&target.binding(), &call.audio)
     }
     pub fn update(&mut self, ctx: &eg::Context, app: &mut App, current_call: bool) {
-        let target = Route::new(app);
-        let talk = talk::Target::new(app, current_call);
+        let focused = ctx.input(|i| i.focused);
+        let conflict =
+            app.devices.global_talk() && app.board.prefs.shortcut.conflicts(app.devices.global_key);
+        let target = Route::new(app).filter(|r| {
+            !conflict && !(focused && (r.binding.ordinary_click() || ctx.wants_keyboard_input()))
+        });
+        let talk = talk::Target::new(app, current_call).filter(|_| !app.board.recorder.active());
         if target != self.route || talk != self.talk {
             // Release before registering so a slot edit or call change can
-            // never inherit an active press. The wheel wins a key conflict.
+            // never inherit an active press. Leave push to talk usable if
+            // an older soundboard preference conflicts with its shortcut.
             if let Some(keys) = &mut self.shortcuts {
                 keys.release_talk();
             }
@@ -383,7 +390,7 @@ impl Overlay {
         if let Some(hud) = &mut self.hud {
             hud.blocked |= blocked;
         }
-        while let Some(action) = keys.next() {
+        while let Some(action) = keys.next(ctx) {
             match action {
                 Gesture::Begin => {
                     if self.hud.as_ref().is_some_and(|h| h.toast.is_none()) {

@@ -21,6 +21,8 @@ enum Span<'a> {
     Strong(&'a str),
     Italic(&'a str),
     Strike(&'a str),
+    Spoiler(&'a str),
+    Timestamp(&'a str),
 }
 fn trim_link(t: &str) -> &str {
     let mut v = t;
@@ -76,7 +78,8 @@ fn parse<'a>(media: &Media, text: &'a str, editing: bool) -> Vec<Span<'a>> {
     let re = RE.get_or_init(|| {
         Regex::new(concat!(
             r"(?s:```.*?```)|`[^`\n]+`|(?i:https?://)[^\s<>`]+|",
-            r"<a?:[\w-]{1,64}:\d{15,25}>|:[a-zA-Z0-9_+\-]{1,64}:|",
+            r"(?s:\|\|.+?\|\|)|<t:\d{1,12}(?::[tTdDfFR])?>|",
+            r"<a?:[\w-]{1,64}:\d{15,25}>|:[\p{L}\p{Nd}\p{Mn}\p{Mc}_+\-]+:|_[^_\n]+_|",
             r"@[\pL\pN_\-.]{1,48}|\*\*[^*\n]+\*\*|\*[^*\n]+\*|~~[^~\n]+~~"
         ))
         .unwrap()
@@ -89,6 +92,20 @@ fn parse<'a>(media: &Media, text: &'a str, editing: bool) -> Vec<Span<'a>> {
         let value = mat.as_str();
         at = end;
         let span = match value.as_bytes()[0] {
+            b'<' if !editing && value.starts_with("<t:") => Span::Timestamp(value),
+            b'|' if !editing => Span::Spoiler(&value[2..value.len() - 2]),
+            b'_' if !editing
+                && text[..start]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_alphanumeric())
+                && text[end..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_alphanumeric()) =>
+            {
+                Span::Italic(&value[1..value.len() - 1])
+            }
             b':' | b'<' if emoji::known(media, value) => Span::Emoji(value),
             b'h' | b'H' => {
                 let url = trim_link(value);
@@ -128,6 +145,7 @@ fn parse<'a>(media: &Media, text: &'a str, editing: bool) -> Vec<Span<'a>> {
 
 enum Overlay {
     Emoji(String, f32),
+    Spoiler(eg::Id),
     Link(String),
 }
 #[derive(Default)]
@@ -184,6 +202,7 @@ pub fn layout(
     for span in spans {
         let mut fmt = normal.clone();
         let mut overlay = None;
+        let timestamp;
         let value = match span {
             Span::Emoji(code) => {
                 add_emoji(
@@ -229,6 +248,28 @@ pub fn layout(
             Span::Strike(s) => {
                 fmt.strikethrough = eg::Stroke::new(1_f32, p.text);
                 s
+            }
+            Span::Timestamp(token) => {
+                timestamp = crate::composer::timestamps::render(token);
+                fmt.background = p.active;
+                fmt.color = p.accent;
+                if token.ends_with(":R>") {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs(1));
+                }
+                timestamp.as_deref().unwrap_or(token)
+            }
+            Span::Spoiler(body) => {
+                let id = ui.id().with(("spoiler", text, decor.sections.len()));
+                let visible = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
+                overlay = Some(Overlay::Spoiler(id));
+                fmt.background = p.hover;
+                if visible {
+                    body
+                } else {
+                    fmt.color = p.secondary;
+                    "  Reveal spoiler  "
+                }
             }
             Span::Plain(s) => s,
         };
@@ -279,6 +320,15 @@ impl Decor {
                             );
                             if clip.intersects(rect) {
                                 emoji::paint(ui, media, code, rect);
+                            }
+                        }
+                        Overlay::Spoiler(id) if active && region.is_positive() => {
+                            let r = ui.interact(region, id.with((n, section)), eg::Sense::click());
+                            if w::hand(r).on_hover_text("Show or hide spoiler").clicked() {
+                                ui.data_mut(|d| {
+                                    let old = d.get_temp::<bool>(*id).unwrap_or_default();
+                                    d.insert_temp(*id, !old);
+                                });
                             }
                         }
                         Overlay::Link(url) if active && region.is_positive() => {

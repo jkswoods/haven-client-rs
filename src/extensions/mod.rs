@@ -337,6 +337,11 @@ fn visible(c: &Value) -> bool {
 fn message(m: &Value) -> Value {
     json!({"id":m["id"],"username":m["username"],"content":s(m,"content").chars().take(4000).collect::<String>(),"created_at":crate::time_ui::iso(s(m,"created_at"))})
 }
+// An extension can retain the payload after the server removes the post.
+// Never pass a timed post, including through an edit or history refresh.
+fn shareable(m: &Value) -> bool {
+    m["id"].is_i64() && !crate::messages::temporary(m) && !crate::dm::protected(m)
+}
 impl App {
     pub fn extension_event(&mut self, event: &str, data: &Value) {
         if !self.addons.enabled() {
@@ -358,8 +363,18 @@ impl App {
             return;
         }
         let body = match event {
-            "new-message" => json!({"message":message(&data["message"])}),
-            "message-edited" => json!({"messageId":data["messageId"],"content":data["content"]}),
+            "new-message" if shareable(&data["message"]) => {
+                json!({"message":message(&data["message"])})
+            }
+            "message-edited"
+                if self
+                    .messages
+                    .iter()
+                    .rev()
+                    .any(|m| m["id"] == data["messageId"] && shareable(m)) =>
+            {
+                json!({"messageId":data["messageId"],"content":data["content"]})
+            }
             "message-deleted" => json!({"messageId":data["messageId"]}),
             _ => return,
         };
@@ -375,6 +390,7 @@ impl App {
                 self.messages
                     .iter()
                     .skip(self.messages.len().saturating_sub(100))
+                    .filter(|m| shareable(m))
                     .map(message)
                     .collect::<Vec<_>>()
             } else {
@@ -409,4 +425,22 @@ fn snapshots_hide_private_fields() {
     assert!(visible(&ch));
     assert!(channel(&ch)["code"].is_null());
     assert!(message(&json!({"content":"hi","token":"secret"}))["token"].is_null());
+}
+
+#[test]
+fn plugins_see_neither_expiring_nor_burn_after_reading_text() {
+    let mut app = App {
+        active: json!({"code":"room","id":1}),
+        messages: vec![
+            json!({"id":1,"content":"ordinary","burn_seconds":0}),
+            json!({"id":2,"content":"timed","destruct_at":"2026-11-10T12:13:14Z"}),
+            json!({"id":3,"content":"private","burn_seconds":10}),
+        ],
+        ..Default::default()
+    };
+    app.addons.dirty = true;
+    app.sync_extensions();
+    let posts = app.addons.snapshot["messages"].as_array().unwrap();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0]["content"], "ordinary");
 }

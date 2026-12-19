@@ -1,9 +1,11 @@
+mod more;
 use crate::{
     configuration, eg, flag, icons as i, s,
     theme::{bold, Palette},
     voice::{audio, effects::Preset, process::Suppression, test_audio, Devices, Level, Voice},
     widgets as w, App, R,
 };
+pub(crate) use more::{CallAction, CallMenu};
 use serde::{Deserialize, Serialize};
 use std::{fs, sync::atomic::Ordering::Relaxed, time::Duration};
 
@@ -904,7 +906,16 @@ impl App {
             } else if event == "error-msg" && !call.snapshot().joined {
                 self.call = None
             } else {
-                call.receive(event, data)
+                let buffering = affected
+                    && matches!(
+                        event,
+                        "voice-user-joined" | "voice-users-update" | "voice-existing-users"
+                    )
+                    && call.audio.clipping();
+                call.receive(event, data);
+                if buffering && !call.audio.clipping() {
+                    self.status = "Call clips stopped because the audience changed.".into();
+                }
             }
         }
     }
@@ -967,15 +978,11 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(43));
         }
     }
-    pub fn call_bar(&mut self, ctx: &eg::Context, p: Palette) {
-        if !self.devices.open {
-            return;
-        }
+    pub fn voice_page(&mut self, ui: &mut eg::Ui, p: Palette) {
+        let ctx = ui.ctx().clone();
         let prefs = &mut self.devices;
         let call = self.call.as_ref();
         let before = prefs.value();
-        let mut close = false;
-        let mut refresh = false;
         if let Some(take) = prefs.test.as_ref().and_then(|t| t.take.try_recv().ok()) {
             prefs.take = Some(take);
         }
@@ -987,107 +994,77 @@ impl App {
             };
             prefs.test = None;
         }
-        let response = eg::Modal::new("audio-preferences".into())
-            .frame(w::panel(p))
-            .show(ctx, |ui| {
-                let width = (ctx.screen_rect().width() - 72.).clamp(295., 524.);
-                ui.set_width(width);
-                ui.horizontal(|ui| {
-                    ui.label(bold("Voice settings", 21.));
-                    ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                        close = w::tool(ui, p, i::X, "Close", false).clicked();
-                        refresh = w::tool(
-                            ui,
-                            p,
-                            i::REFRESH_CW,
-                            "Refresh and retry audio devices",
-                            false,
-                        )
-                        .clicked();
-                    });
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if prefs.tab == 3 && call.is_none() {
-                        prefs.tab = 0;
-                    }
-                    for (idx, label) in ["Devices", "Input mode", "Effects", "In call"]
-                        .iter()
-                        .enumerate()
-                        .take(if call.is_some() { 4 } else { 3 })
-                    {
-                        if w::hand(ui.selectable_value(&mut prefs.tab, idx as u8, *label)).changed()
-                        {
-                            prefs.binding = false;
-                            prefs.clear_test();
-                            prefs.note.clear();
-                        }
-                    }
-                });
-                if let Some(call) = call {
-                    if call.audio.mic_fault.load(Relaxed) {
-                        ui.colored_label(
-                            p.danger,
-                            "Microphone unavailable. Check permissions, then refresh.",
-                        );
-                    }
-                    if call.audio.output_fault.load(Relaxed) {
-                        ui.colored_label(
-                            p.danger,
-                            "Output disconnected. Choose another device or refresh.",
-                        );
+        let refresh = ui
+            .horizontal_wrapped(|ui| {
+                if prefs.tab == 3 && call.is_none() {
+                    prefs.tab = 0;
+                }
+                for (idx, label) in ["Devices", "Input mode", "Effects", "In call"]
+                    .iter()
+                    .enumerate()
+                    .take(if call.is_some() { 4 } else { 3 })
+                {
+                    if w::hand(ui.selectable_value(&mut prefs.tab, idx as u8, *label)).changed() {
+                        prefs.binding = false;
+                        prefs.clear_test();
+                        prefs.note.clear();
                     }
                 }
-                if !prefs.note.is_empty() {
-                    ui.colored_label(p.secondary, &prefs.note);
+                w::tool(
+                    ui,
+                    p,
+                    i::REFRESH_CW,
+                    "Refresh and retry audio devices",
+                    false,
+                )
+                .clicked()
+            })
+            .inner;
+        if let Some(call) = call {
+            if call.audio.mic_fault.load(Relaxed) {
+                ui.colored_label(
+                    p.danger,
+                    "Microphone unavailable. Check permissions, then refresh.",
+                );
+            }
+            if call.audio.output_fault.load(Relaxed) {
+                ui.colored_label(
+                    p.danger,
+                    "Output disconnected. Choose another device or refresh.",
+                );
+            }
+        }
+        if !prefs.note.is_empty() {
+            ui.colored_label(p.secondary, &prefs.note);
+        }
+        match prefs.tab {
+            0 => prefs.devices_tab(ui, p, call, self.nav.other_voice),
+            1 => prefs.mode_tab(ui, p, call),
+            2 => prefs.effects_tab(ui, p, call, self.nav.other_voice),
+            _ => {
+                if let Some(c) = call {
+                    participants(ui, p, c, &self.identity)
                 }
-                eg::ScrollArea::vertical()
-                    .id_salt(("voice-settings", prefs.tab))
-                    .max_height(
-                        (ctx.screen_rect().height()
-                            - if prefs.tab == 2 && prefs.note.is_empty() {
-                                201.
-                            } else {
-                                252.
-                            })
-                        .max(170.),
-                    )
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        match prefs.tab {
-                            0 => prefs.devices_tab(ui, p, call, self.nav.other_voice),
-                            1 => prefs.mode_tab(ui, p, call),
-                            2 => prefs.effects_tab(ui, p, call, self.nav.other_voice),
-                            _ => {
-                                if let Some(c) = call {
-                                    participants(ui, p, c, &self.identity)
-                                }
-                            }
-                        }
-                    });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    let reset = match prefs.tab {
-                        0 => Some("Reset devices"),
-                        1 => Some("Reset filters"),
-                        2 => Some("Reset effect"),
-                        _ => None, // Each participant has their own reset.
-                    };
-                    if reset.is_some_and(|label| {
-                        w::hand(ui.add_enabled(
-                            !prefs.test.as_ref().is_some_and(test_audio::Test::recording),
-                            eg::Button::new(label),
-                        ))
-                        .clicked()
-                    }) {
-                        prefs.reset_tab();
-                    }
-                    ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                        if w::labeled(ui, p, i::CHECK, "Done", true, 100., 35.).clicked() {
-                            close = true
-                        }
-                    });
-                });
-            });
+            }
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            let reset = match prefs.tab {
+                0 => Some("Reset devices"),
+                1 => Some("Reset filters"),
+                2 => Some("Reset effect"),
+                _ => None, // Each participant has their own reset.
+            };
+            if reset.is_some_and(|label| {
+                w::hand(ui.add_enabled(
+                    !prefs.test.as_ref().is_some_and(test_audio::Test::recording),
+                    eg::Button::new(label),
+                ))
+                .clicked()
+            }) {
+                prefs.reset_tab();
+            }
+        });
         if refresh {
             prefs.refresh();
             prefs.note.clear();
@@ -1116,9 +1093,6 @@ impl App {
         }
         if prefs.dirty && !ctx.input(|s| s.pointer.primary_down()) {
             prefs.save()
-        }
-        if close || response.should_close() {
-            prefs.close()
         }
     }
     pub fn open_input_mode(&mut self) {

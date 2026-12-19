@@ -186,6 +186,8 @@ fn native_voice_round_trip() {
             "First participant could not join"
         );
     }
+    assert!(!a.voice.audio.clipping());
+    a.voice.audio.enable_clips(true);
     let mut b = Endpoint::join("HAVEN_TEST_SECOND");
     assert_eq!(a.voice.code, b.voice.code);
     loop {
@@ -218,6 +220,11 @@ fn native_voice_round_trip() {
     }
     // Silencing this participant affects only local playout. Their incoming
     // packets continue and our own outgoing voice stays audible.
+    assert!(
+        !a.voice.audio.clipping(),
+        "a new participant must disarm clips"
+    );
+    assert!(a.voice.audio.recent_audio().is_err());
     let id = *a.voice.snapshot().quality.keys().next().unwrap();
     let before = (a.voice.snapshot().audible, b.voice.snapshot().audible);
     a.voice.set_level(
@@ -504,7 +511,7 @@ pub(crate) fn account(host: &str, name: &str) -> Value {
 
 // Drive the application state machines with actual Socket.IO packets. Test
 // builds use their own temporary preferences and never reach an installed app.
-fn desktop_fixture(account_var: &str) -> super::App {
+pub(crate) fn desktop_fixture(account_var: &str) -> super::App {
     let host = format!(
         "http://127.0.0.1:{}",
         std::env::var("HAVEN_TEST_PORT")
@@ -532,7 +539,7 @@ fn desktop_fixture(account_var: &str) -> super::App {
     std::thread::spawn(move || session(&host, token, tx, commands));
     app
 }
-fn until(a: &mut super::App, label: &str, condition: impl Fn(&mut super::App) -> bool) {
+pub(crate) fn until(a: &mut super::App, label: &str, condition: impl Fn(&mut super::App) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         for _ in 0..60 {
@@ -1212,4 +1219,141 @@ fn native_reconnects_with_the_same_session_and_draft() {
     assert_eq!(app.draft, "do not send while offline");
     assert!(!app.messages.iter().any(|m| m["content"] == app.draft));
     assert!(app.call.is_none() && app.tx.is_some());
+}
+#[test]
+#[ignore = "requires two disposable accounts, the first an admin, on a loopback Haven server"]
+fn alpha5_composer_round_trip() {
+    use super::{composer::Delivery, dm, flag, messages::Action, s};
+    assert_eq!(std::env::var("HAVEN_TEST_ADMIN").as_deref(), Ok("1"));
+    reserve_sockets(2);
+    let mut a = desktop_fixture("HAVEN_TEST_LOGIN");
+    let mut b = desktop_fixture("HAVEN_TEST_SECOND");
+    for client in [&mut a, &mut b] {
+        until(client, "fixture channel", |c| {
+            c.connected
+                && c.can_post()
+                && !flag(&c.active, "is_dm")
+                && !c.nav.loading
+                && c.dm.fixture_key()
+        });
+    }
+    assert!(a.can_admin() && a.access_rights.owner);
+    assert!(!b.can_admin());
+    assert_eq!(a.active["code"], b.active["code"]);
+    let ctx = crate::eg::Context::default();
+    let tag = format!("Haven test {}", std::process::id());
+    let first = format!("{tag} limited");
+    b.draft = first.clone();
+    b.options.delivery = Delivery {
+        silent: true,
+        disappear: 4,
+        ..Default::default()
+    };
+    b.submit();
+    assert!(b.draft.is_empty(), "{}", b.status);
+    until(&mut a, "silent timed message", |c| {
+        c.messages
+            .iter()
+            .any(|m| m["content"] == first && m["destruct_at"].is_string() && flag(m, "silent"))
+    });
+    until(&mut b, "timed delivery", |c| !c.outbox.has_work());
+    let second = format!("{tag} official");
+    a.draft = second.clone();
+    a.options.delivery.highlight = true;
+    a.submit();
+    until(&mut b, "official message", |c| {
+        c.messages
+            .iter()
+            .any(|m| m["content"] == second && m["highlight"].is_object())
+    });
+    let question = format!("Which option? {tag}");
+    a.emit(
+        "create-poll",
+        json!({"question":question,"options":["First","Second"],"anonymous":true,"multiVote":true}),
+    );
+    until(&mut b, "poll", |b| {
+        b.messages.iter().any(|m| m["poll"]["question"] == question)
+    });
+    let poll = b
+        .messages
+        .iter()
+        .find(|m| m["poll"]["question"] == question)
+        .unwrap()
+        .clone();
+    b.action(&ctx, poll.clone(), Action::Vote(1, false));
+    until(&mut b, "vote", |c| {
+        c.messages.iter().any(|m| {
+            m["id"] == poll["id"] && m["poll"]["votes"]["1"][0]["user_id"] == c.identity["id"]
+        })
+    });
+    until(&mut a, "anonymous tally", |c| {
+        c.messages
+            .iter()
+            .any(|m| m["id"] == poll["id"] && m["poll"]["votes"]["1"][0]["user_id"] == 0)
+    });
+    b.action(&ctx, poll.clone(), Action::Vote(1, true));
+    until(&mut a, "remove vote", |c| {
+        c.messages
+            .iter()
+            .any(|m| m["id"] == poll["id"] && m["poll"]["totalVotes"] == 0)
+    });
+    a.draft = format!("/me waves {tag}");
+    a.submit();
+    until(&mut b, "public slash command", |c| {
+        c.messages
+            .iter()
+            .any(|m| s(m, "content").contains(&format!("waves {tag}_")))
+    });
+    a.draft = format!("/tts {tag}");
+    a.submit();
+    until(&mut b, "text to speech flag", |c| {
+        c.messages
+            .iter()
+            .any(|m| m["content"] == tag && flag(m, "tts"))
+    });
+    until(&mut a, "server expiry", |c| {
+        !c.messages.iter().any(|m| m["content"] == first)
+    });
+    let aid = a.identity["id"].as_i64().unwrap();
+    let bid = b.identity["id"].as_i64().unwrap();
+    a.start_dm(bid);
+    until(&mut a, "DM ready", |c| {
+        c.active["dm_target"]["id"] == bid && c.can_post() && !c.nav.loading
+    });
+    b.start_dm(aid);
+    until(&mut b, "second DM", |c| {
+        c.active["dm_target"]["id"] == aid && c.can_post() && !c.nav.loading
+    });
+    a.draft = format!("/spoiler {tag}");
+    a.options.delivery = Delivery {
+        burn: 2,
+        silent: true,
+        ..Default::default()
+    };
+    a.submit();
+    until(&mut b, "burn envelope", |b| {
+        b.messages.iter().any(|m| {
+            m["burn_seconds"] == 2 && !m["burning_started_at"].is_string() && m["user_id"] == aid
+        })
+    });
+    let msg = b
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m["burn_seconds"] == 2 && m["user_id"] == aid)
+        .unwrap()
+        .clone();
+    assert!(dm::protected(&msg) && !s(&msg, "content").contains(&tag) && flag(&msg, "silent"));
+    b.action(&ctx, msg.clone(), Action::Reveal);
+    until(&mut b, "authenticated reveal", |c| {
+        c.messages.iter().any(|m| {
+            m["id"] == msg["id"]
+                && dm::readable(m) == format!("||{tag}||")
+                && m["burning_started_at"].is_string()
+        })
+    });
+    until(&mut b, "local burn deadline", |b| {
+        b.expire_messages(&ctx);
+        !b.messages.iter().any(|m| m["id"] == msg["id"])
+    });
 }

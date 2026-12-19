@@ -8,9 +8,18 @@ pub type Command = (&'static str, Value);
 pub enum Event {
     Login(Value),
     Packet(Value),
+    Reply(u64, Value),
     ScreenAck(ScreenAck),
     Failure(String),
     Rejected,
+}
+/// App-local correlation does not cross the wire. Each socket adds its own
+/// sequence and matches replies before dispatching to the initiating UI.
+pub fn request(name: &'static str, body: Value) -> (u64, Command) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    (id, ("__request", json!([id, name, body])))
 }
 /// Acknowledgements are separate from ordinary events. A stale reply must
 /// never grant permission to a new capture or to a different voice room.
@@ -24,21 +33,31 @@ pub struct ScreenAck {
 #[derive(Default)]
 struct Acknowledgements {
     sequence: u64,
-    pending: Option<(String, String)>,
+    pending: Option<(u64, String, String)>,
+    requests: std::collections::BTreeMap<u64, u64>,
 }
 impl Acknowledgements {
     fn encode(&mut self, event: &str, data: Value) -> String {
-        if event == "screen-share-started" {
+        if event == "__request" {
+            if let (Some(id), Some(name)) = (data[0].as_u64(), data[1].as_str()) {
+                self.sequence += 1;
+                if self.requests.len() >= 64 {
+                    self.requests.pop_first();
+                }
+                self.requests.insert(self.sequence, id);
+                return format!("42{}{}", self.sequence, json!([name, data[2]]));
+            }
+        } else if event == "screen-share-started" {
             if let (Some(code), Some(stream)) = (data["code"].as_str(), data["streamId"].as_str()) {
                 self.sequence += 1;
-                self.pending = Some((code.into(), stream.into()));
+                self.pending = Some((self.sequence, code.into(), stream.into()));
                 return format!("42{}{}", self.sequence, json!([event, data]));
             }
         } else if matches!(event, "screen-share-stopped" | "voice-leave")
             && self
                 .pending
                 .as_ref()
-                .is_some_and(|(code, _)| data["code"] == *code)
+                .is_some_and(|(_, code, _)| data["code"] == *code)
         {
             self.pending = None;
         }
@@ -49,11 +68,11 @@ impl Acknowledgements {
         let (id, _) = data.split_once('[')?;
         if id.len() > 16
             || !id.bytes().all(|c| c.is_ascii_digit())
-            || id.parse::<u64>().ok()? != self.sequence
+            || id.parse::<u64>().ok()? != self.pending.as_ref()?.0
         {
             return None;
         }
-        let (code, stream) = self.pending.take()?;
+        let (_, code, stream) = self.pending.take()?;
         let response: [Value; 1] = serde_json::from_str(&data[id.len()..]).ok()?;
         let reply = &response[0];
         let decision = if reply["ok"] == true {
@@ -71,6 +90,19 @@ impl Acknowledgements {
             stream,
             decision,
         })
+    }
+
+    fn response(&mut self, data: &str) -> Option<Event> {
+        let (id, _) = data.split_once('[')?;
+        if id.len() > 16 || !id.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let wire = id.parse::<u64>().ok()?;
+        if let Some(local) = self.requests.remove(&wire) {
+            let [value]: [Value; 1] = serde_json::from_str(&data[id.len()..]).ok()?;
+            return Some(Event::Reply(local, value));
+        }
+        self.screen(data).map(Event::ScreenAck)
     }
 }
 
@@ -258,8 +290,8 @@ pub fn session_ui(
             wake.request();
             return Ok(());
         } else if let Some(data) = s.strip_prefix("43") {
-            if let Some(ack) = acks.screen(data) {
-                if tx.send(Event::ScreenAck(ack)).is_err() {
+            if let Some(reply) = acks.response(data) {
+                if tx.send(reply).is_err() {
                     return Ok(());
                 }
                 wake.request();
@@ -294,6 +326,23 @@ mod tests {
         }
     }
     use super::*;
+    #[test]
+    fn screen_and_multiple_requests_can_finish_in_any_order() {
+        let mut a = Acknowledgements::default();
+        a.encode("screen-share-started", json!({"code":"a","streamId":"b"}));
+        let (id, (name, data)) = request("get-roles", json!({}));
+        assert_eq!(a.encode(name, data), r#"422["get-roles",{}]"#);
+        let (log, (name, data)) = request("get-audit-log", json!({"limit":20}));
+        a.encode(name, data);
+        assert!(matches!(a.response("3[{}]"),Some(Event::Reply(key,_)) if key==log));
+        assert!(matches!(
+            a.response(r#"1[{"ok":true}]"#),
+            Some(Event::ScreenAck(_))
+        ));
+        assert!(matches!(a.response("2[{}]"),Some(Event::Reply(key,_)) if key==id));
+        assert!(a.response("2[{}]").is_none());
+        assert!(a.response("3[{}]").is_none());
+    }
     #[test]
     fn only_the_live_screen_request_can_be_acknowledged() {
         let mut a = Acknowledgements::default();

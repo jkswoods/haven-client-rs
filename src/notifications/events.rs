@@ -135,6 +135,8 @@ pub struct Feedback {
     last_call: Option<Call>,
     rings: VecDeque<Ring>,
     pub focused: bool,
+    pub(super) speech: Option<i64>,
+    pub(crate) stop_speech: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -279,7 +281,8 @@ impl App {
                 feed.queue(Cue::Error);
             }
             "new-message" if feed.message(data, own) => {
-                if quiet || here && feed.focused && !self.nav.current_slice {
+                let viewed = here && feed.focused && !self.nav.current_slice;
+                if quiet || viewed && !flag(&data["message"], "tts") {
                     return;
                 }
                 let Some(ch) = self
@@ -301,6 +304,12 @@ impl App {
                     mention,
                     reply,
                 ) {
+                    return;
+                }
+                if viewed {
+                    if !direct {
+                        feed.speech = msg["id"].as_i64();
+                    }
                     return;
                 }
                 feed.queue(if mention {
@@ -424,6 +433,24 @@ mod tests {
         assert_eq!(event(&mut app, own(8)), None);
         app.dispatch_post(json!({"code":"main","content":"ok"}), "ok".into(), None);
         assert_eq!(event(&mut app, own(9)), Some(Cue::Sent));
+    }
+    #[test]
+    fn only_live_focused_tts_from_another_unmuted_member_requests_speech() {
+        let mut app = session();
+        app.feedback.focused = true;
+        let spoken = |id| json!({"channelCode":"main","message":{"id":id,"user_id":3,"content":"Hi there","tts":true}});
+        assert_eq!(event(&mut app, spoken(1)), None);
+        assert_eq!(app.feedback.speech.take(), Some(1));
+        assert_eq!(event(&mut app, spoken(1)), None);
+        let mut silent = spoken(2);
+        silent["message"]["silent"] = json!(true);
+        assert_eq!(event(&mut app, silent), None);
+        let mut own = spoken(3);
+        own["message"]["user_id"] = json!(1);
+        assert_eq!(event(&mut app, own), None);
+        app.packet("preferences", &json!({"muted_users":"[\"3\"]"}));
+        assert_eq!(event(&mut app, spoken(4)), None);
+        assert_eq!(app.feedback.speech.take(), None);
     }
     #[test]
     fn focused_history_silent_muted_and_duplicate_posts_stay_quiet() {

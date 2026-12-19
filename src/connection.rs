@@ -2,7 +2,7 @@
 //! Hold back the new command sender until authenticated channel membership
 //! arrives. Never replay commands, reopen a microphone or restart a capture.
 use crate::{
-    access, eg, notifications::Cue, protocol, theme::Palette, widgets, App, Command, Event,
+    access, eg, notifications::Cue, protocol, s, theme::Palette, widgets, App, Command, Event,
 };
 use std::{
     sync::{
@@ -60,6 +60,22 @@ impl App {
         }
         self.tx = None;
         self.rx = None;
+        self.access_rights = Default::default();
+        self.options
+            .switch(s(&self.active, "code"), s(&self.active, "code"), true);
+        self.admin = Default::default();
+        if let Some(session) = self.identity.as_object_mut() {
+            for k in [
+                "isAdmin",
+                "is_admin",
+                "permissions",
+                "globalPermissions",
+                "effectiveLevel",
+                "roles",
+            ] {
+                session.remove(k);
+            }
+        }
         if let Some(retry) = self.retry.take() {
             self.retry = Some(Retry::after_failure(retry.tries));
             return;

@@ -9,7 +9,7 @@ mod editor;
 pub use editor::Note;
 mod overlay;
 mod panel;
-mod platform;
+pub(crate) mod platform;
 mod radial;
 mod talk;
 mod upload;

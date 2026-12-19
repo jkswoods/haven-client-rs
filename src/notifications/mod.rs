@@ -2,6 +2,7 @@
 mod cues;
 mod events;
 mod output;
+mod speech;
 mod ui;
 use crate::{configuration, App};
 pub use cues::Cue;
@@ -18,6 +19,7 @@ use std::{
 #[serde(default)]
 struct Options {
     enabled: bool,
+    speech: bool,
     volume: u8,
     disabled: BTreeSet<Group>,
 }
@@ -25,6 +27,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             enabled: true,
+            speech: false,
             volume: 55,
             disabled: BTreeSet::from([Group::Channels]),
         }
@@ -91,8 +94,8 @@ impl Timing {
     }
 }
 pub struct Notifications {
-    pub open: bool,
     prefs: Options,
+    speech: speech::Speech,
     selected: HashMap<Group, Cue>,
     player: output::Player,
     timing: Timing,
@@ -102,8 +105,8 @@ pub struct Notifications {
 impl Default for Notifications {
     fn default() -> Self {
         Self {
-            open: false,
             prefs: Options::load(),
+            speech: Default::default(),
             selected: Default::default(),
             player: Default::default(),
             timing: Default::default(),

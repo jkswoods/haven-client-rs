@@ -512,7 +512,9 @@ impl App {
             .iter_mut()
             .chain(self.nav.pins.iter_mut().flatten())
         {
-            r.read(m)
+            if !crate::messages::burn_hidden(m, &self.identity["id"]) {
+                r.read(m);
+            }
         }
     }
     #[cfg(test)]
