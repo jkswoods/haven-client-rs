@@ -2,9 +2,9 @@
 
 An independent desktop client for self-hosted Haven. Rust and egui draw the native interface. The client connects directly to Haven over HTTPS and Socket.IO. It uses WebRTC and Opus for voice. No Electron, browser or system WebView is required.
 
-**[Download Haven Native 0.0.2-alpha.3](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.3)** · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
+**[Download Haven Native 0.0.2-alpha.5](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.5)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
 
-**Development preview** · The [native branch](https://github.com/jkswoods/haven-client-rs/tree/native) is at 0.0.2-alpha.5. It includes the new call controls, server settings, shortcut recorder and message tools. The alpha.3 download predates these changes.
+**New in alpha.5** · Share your screen, keep [call controls](#in-a-call) visible while playing, or enable [30-second call clips](#save-a-moment-to-the-soundboard) with everyone’s permission. In chat, try **+** for [message tools](#message-tools) and **/** for commands. [Settings](#settings) now includes the server controls your role allows.
 
 ![Haven Native showing the server sidebar, a channel with a shared photo, emoji and the member list](docs/preview.png)
 
@@ -12,14 +12,14 @@ An independent desktop client for self-hosted Haven. Rust and egui draw the nati
 
 ## Choose a build
 
-| System | File to download |
-| --- | --- |
-| macOS on Apple silicon | `Haven-Native-macOS-arm64.dmg` or the matching ZIP |
-| macOS on Intel | `Haven-Native-macOS-x86_64.dmg` or the matching ZIP |
-| Windows x64 | `Haven-Native-Windows-x64-Setup.exe` (per-user installer) or `Haven-Native-Windows-x64.exe` (portable) |
-| Linux x86_64 | `Haven-Native-Linux-x86_64.deb` or the matching `.tar.gz` |
+| System | Installer or disk image | Portable or unpacked build |
+| --- | --- | --- |
+| Windows x64 | [Setup](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-Windows-x64-Setup.exe) | [Portable EXE](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-Windows-x64.exe) |
+| Mac with Apple silicon | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-macOS-arm64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-macOS-arm64.zip) |
+| Mac with Intel | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-macOS-x86_64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-macOS-x86_64.zip) |
+| Linux x86-64 | [Debian package](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-Linux-x86_64.deb) | [Tarball](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-Linux-x86_64.tar.gz) |
 
-The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare its SHA-256 digest with `SHA256SUMS.txt` on the same release. Linux builds target Ubuntu 24.04 and compatible distributions.
+The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare the file’s SHA-256 digest with the [published checksums](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/SHA256SUMS.txt). Linux builds target Ubuntu 24.04 and compatible distributions.
 
 On Windows, run **Setup** to add Haven Native to the Start menu and create an optional desktop shortcut. The portable EXE runs directly from a writable folder. On macOS, drag the app out of the disk image before opening it.
 
@@ -27,12 +27,12 @@ On Windows, run **Setup** to add Haven Native to the Start menu and create an op
 
 1. Enter the HTTPS address of your Haven server and sign in with an existing account. Enter your authenticator code if prompted. The **+** in the left rail adds another server. Click a server icon to switch. Leave **Keep me signed in on this device** checked to restore your session after restarting.
 2. Open a channel and use **Enter** to send or **Shift+Enter** for a new line. Use the **+** beside the composer to attach a file, or drop a file into the chat. Click a photo to enlarge it. Hover a message to reply or react. Photos and link cards reserve space as they load. Click an avatar to open a profile beside it.
-3. In **Voice settings**, choose devices, test your mic and speakers, adjust gain and sensitivity, or set up push-to-talk. **Input mode** includes on-device noise suppression. Try **Balanced** first, **Strong** for more noise reduction or **Off** for the original signal. Choose **Join voice** and allow microphone access when prompted. On alpha.3, push-to-talk uses a key while Haven has focus. Headphones help reduce echo. Direct calls can reveal your IP address to participants. Haven Native honours the server’s relay policy.
-4. During a call, open **Sounds** to browse sounds. On alpha.3 choose **Private preview** to listen or **Play to voice** to share in a channel that allows it.
+3. In **Settings → Voice & audio**, choose devices, test your mic and speakers, adjust gain and sensitivity, or set up push-to-talk. **Input mode** includes on-device noise suppression. Try **Balanced** first, **Strong** for more noise reduction or **Off** for the original signal. Choose **Join voice** and allow microphone access when prompted. Headphones help reduce echo. Direct calls can reveal your IP address to participants. Haven Native honours the server’s relay policy.
+4. In a call, use the **waveform** icon to open the [soundboard](#soundboard-in-calls-and-games). Use **⋯** beside it to [share your screen](#screen-sharing) or [enable call clips](#save-a-moment-to-the-soundboard).
 
 Use **Ctrl** on Windows and Linux or **⌘** on macOS with **K** to jump, **F** to search, **E** for emoji and **Shift+I** to attach an image from the clipboard. Type `:` for emoji suggestions or `@` for mentions.
 
-## Settings in development builds
+## Settings
 
 Open the gear beside your name or press **Ctrl+,** (**⌘+,** on macOS). Search by task, such as “noise”, “mouse” or “roles”. On a small window, use the menu at the top to change pages.
 
@@ -44,7 +44,7 @@ The Haven icon in the system tray, or menu bar on macOS, restores a minimised wi
 
 ## In a call
 
-In the development preview, the **waveform** opens the soundboard. **⋯** beside it opens **More call actions**. Choose **Share screen** or **Clip last 30s** when available. The menu also lets you stop sharing, buffering or playback. Hover an icon for its name.
+The **waveform** opens the soundboard. **⋯** beside it opens **More call actions**. The same two icons appear in the compact header and the floating panel. Choose **Share screen** or **Clip last 30s** when available. The menu also lets you stop sharing, buffering or playback. Hover an icon for its name.
 
 <img src="docs/floating-call.png" alt="Floating controls with microphone, headphones, soundboard, more and leave icons" /> <img src="docs/floating-more.png" alt="More call actions showing Share screen, Clip last 30s and Stop buffering" />
 
@@ -62,7 +62,7 @@ Use the pop-out button beside **Leave call** to pin the floating controls. Drag 
 
 The buffer holds at most 30 seconds of incoming call audio in memory on this device. It respects local participant volumes and mutes. It excludes your microphone, desktop audio and local sound previews.
 
-## Message tools in development builds
+## Message tools
 
 Click **+** beside the draft to open the [message menu](docs/message-menu.png). The options depend on the conversation and your permissions.
 
@@ -74,7 +74,7 @@ Type `/` at the start of a draft to [browse commands](docs/commands.png). Use **
 
 Enable spoken `/tts` posts under **Settings → Notifications**. Playback uses the device’s speech engine for new messages in the channel you’re reading. It skips DMs, spoilers and silent posts. Type `/tts:stop` to stop playback locally. Linux needs `espeak-ng` or `espeak`.
 
-## Reading longer conversations in development builds
+## Reading longer conversations
 
 Scroll up to load earlier messages. Haven Native keeps your place while images load, messages change or you switch channels. A new-message count takes you to the first arrival while you were reading. **Latest** jumps back from older history. Your position and drafts stay in memory for the current session.
 
@@ -88,7 +88,7 @@ Haven Native keeps your current view and unsent drafts in memory while it reconn
 
 If a message was in flight when the network dropped, check the conversation before sending it again. **Delivery unconfirmed** offers **Restore draft** once your composer is clear, or **Dismiss**. Haven Native keeps a limited number of recent unconfirmed messages in memory. It checks matching replies from the server, including encrypted messages, without automatically resending anything.
 
-## Voice notes in development builds
+## Voice notes
 
 In an empty composer, choose the mic. With an existing caption, click **+** and choose **Record voice note**. Select **Start recording** or **Mute & record** in a call. A take can be up to 30 seconds long. Choose **Stop & trim**, drag the handles and preview the result. **Attach** puts the selected WAV in your draft. You can add text, reply or remove the note before you send. An encrypted DM uses its usual file encryption.
 
@@ -98,7 +98,7 @@ Press **Play** on an audio attachment to load it, pause or seek along the wavefo
 
 ## Edit an image before sending
 
-In development builds, attach or drop a picture, or use **Ctrl+Shift+I** (**⌘+Shift+I** on macOS) to paste one. Click the thumbnail or **Edit**.
+Attach or drop a picture, or use **Ctrl+Shift+I** (**⌘+Shift+I** on macOS) to paste one. Click the thumbnail or **Edit**.
 
 - **Crop** by dragging a frame. Move or resize it, or double-click to restore the whole picture.
 - Drag **Cover** over details to remove them from the copy. **Arrow** points out a detail. Rotate, undo, redo or reset from the toolbar.
@@ -109,17 +109,17 @@ Editing supports still PNG, JPEG, WebP and BMP images up to 23 megapixels, 12,28
 
 <img src="docs/edit-image.png" width="760" alt="Local image editor showing an arrow over the harbour artwork" />
 
-## Screen sharing in development builds
+## Screen sharing
 
-The **native** branch adds screen sharing to direct WebRTC calls on servers that allow streams. The alpha.3 download above has voice only.
+Screen sharing works in direct WebRTC calls on servers that allow streams.
 
 1. Join a call, choose **⋯ → Share screen** and pick a window or display in the system chooser. Check the private preview and the destination before choosing **Start sharing**. Everyone in the call, including people who join later, can see the share. The client sends video without system sound and leaves your microphone setting unchanged.
-2. Use **Stop sharing** or press **Ctrl+Shift+S** (**⌘+Shift+S** on macOS) in Haven. Leaving voice, disconnecting or switching servers also stops capture.
+2. Choose **⋯ → Stop sharing** or press **Ctrl+Shift+S** (**⌘+Shift+S** on macOS) in Haven. Leaving voice, disconnecting or switching servers also stops capture.
 3. Choose **Watch** to view someone’s screen alongside chat. Double-click to expand it and press **Esc** to return. Closing the viewer keeps you in voice.
 
 The sender targets up to 720p at 15 frames per second. Select **High detail** for up to 1080p. Capture uses the Windows system picker, the macOS 14+ sharing picker or the Linux desktop portal with PipeWire. [See the viewer in a native call](docs/screen.png).
 
-## Voice changer in development builds
+## Voice changer
 
 Right-click the microphone beside your name for quick changes. Choose **Adjust and test** or open **Settings → Voice & audio → Effects**. **Deep** and **Bright** shift pitch by one to eight semitones. **Robot** and **Radio** have a strength control. Choose **Off** for your normal voice. A highlighted effect name in the call takes you straight back here.
 
@@ -129,7 +129,7 @@ Effects run on the microphone locally after noise suppression. They leave soundb
 
 <img src="docs/effects.png" width="440" alt="Voice changer with the Bright preset and the private microphone test" />
 
-## Call quality in development builds
+## Call quality
 
 Right-click a caller in the channel list to change their volume or mute them just for you. Click the speaker again to restore their level, or use the reset arrow for 100%. Haven remembers these choices locally for your account on this server.
 
@@ -137,13 +137,13 @@ Open **Settings → Voice & audio → In call** to adjust everyone’s volume an
 
 ## Push to talk in games
 
-In development builds, select **Settings → Voice & audio → Input mode → Push to talk** and enable **Use push to talk in other apps**. Choose an unused function key from **F1** to **F11**. Haven reserves it during a call on your active server. Push to talk takes priority over the same wheel shortcut. If another app already uses the key, choose a different one. On Linux, global shortcuts require X11.
+Select **Settings → Voice & audio → Input mode → Push to talk** and enable **Use push to talk in other apps**. Choose an unused function key from **F1** to **F11**. Haven reserves it during a call on your active server. Push to talk takes priority over the same wheel shortcut. If another app already uses the key, choose a different one. On Linux, global shortcuts require X11.
 
 Hold to speak and release to stop. A single press lasts up to 60 seconds. Muting, deafening, opening a dialog or switching servers stops transmission. Press again when ready. Leave the option off for a key that works only while Haven has focus.
 
 [Input mode and noise suppression](docs/push-to-talk.png)
 
-## Notification sounds in development builds
+## Notification sounds
 
 **Settings → Notifications** has a volume control, **Mute all** and nine categories. Pick any of the 24 cues and press Play to hear it locally, even when the category is off. Ordinary channel activity starts off. DMs, mentions, replies and calls are on. A send sound waits for the server to echo your message.
 
@@ -155,11 +155,11 @@ The sounds were made with [ElevenLabs](https://elevenlabs.io). They are embedded
 
 ## Soundboard in calls and games
 
-In development builds, **Play** is on each sound. Check the destination above the list. While you’re unmuted in a call that allows sounds, Play sends to the call and the headphones button previews privately. Outside a call or while muted, Play is private. WebM and Ogg recordings with Opus audio are supported. Only the first 30 seconds of longer recordings play.
+Each sound has a **Play** button. Check the destination above the list. While you’re unmuted in a call that allows sounds, Play sends to the call and the headphones button previews privately. Outside a call or while muted, Play is private. WebM and Ogg recordings with Opus audio are supported. Only the first 30 seconds of longer recordings play.
 
 Choose **Edit** (the pencil in a narrow window) to trim a sound and adjust its volume on **This device**. Reset and save to restore playback. With Manage Soundboard permission, **Server** changes the name or volume for everyone. To replace uploaded audio, trim it or choose another file, then confirm **Replace**. **New copy** preserves the original. Built-in recordings can be copied or adjusted in volume.
 
-In development builds, **Add sound** also offers **Record mic**. In a call, choose **Mute & record**. The recording uses your input settings and active voice effect. It captures up to 30 seconds from your microphone, with a live waveform. Choose **Stop & trim** or **Cancel**. Your mic stays muted in the call until you unmute.
+Choose **Add sound → Record mic** to record a new clip. In a call, choose **Mute & record**. The recording uses your input settings and active voice effect. It captures up to 30 seconds from your microphone, with a live waveform. Choose **Stop & trim** or **Cancel**. Your mic stays muted in the call until you unmute.
 
 Haven Native selects the audible part of the take. Drag either handle to bring back quiet edges. **Trim silence** also works on a selected section of an imported file. Give the clip a name and preview it before choosing **Upload sound**. The raw take stays in memory. Closing the recorder or switching servers during capture cancels it.
 
@@ -169,13 +169,13 @@ Haven Native selects the audible part of the take. Drag either handle to bring b
 
 ![Haven Native showing a waveform with a selected region, start and end times, volume and a private preview](docs/editor.png)
 
-With **Manage Soundboard** permission, open **Add sound** and choose an audio file up to 5 minutes and 32 MiB. Drag the handles or type start and end times, set the clip volume and preview the selection. The editor fits the selection to the server’s file size limit and the client’s 30-second playback limit. **Upload sound** shares the selected audio with the server. On alpha.3, select a sound and open its slider icon to change its volume for everyone.
+With **Manage Soundboard** permission, open **Add sound** and choose an audio file up to 5 minutes and 32 MiB. Drag the handles or type start and end times, set the clip volume and preview the selection. The editor fits the selection to the server’s file size limit and the client’s 30-second playback limit. **Upload sound** shares the selected audio with the server.
 
 <img src="docs/soundboard.png" width="420" alt="Haven Native practising the in-game wheel with eight numbered sounds" />
 
 Enable the optional overlay under **In game**. Hold **Alt+Q** (**Option+Q** on macOS), point towards a sound and release. Return to the centre to cancel. If the game captures the pointer, press **1–8** while holding the shortcut, repeat a number to cancel or press **0** to stop. Keep the **In game** tab open to practise privately. Close the soundboard and join voice to share while unmuted. You can change the shortcut and wheel size.
 
-In the preview, open **Settings → Shortcuts → Set wheel shortcut** or **Soundboard → In game**. Choose **Record shortcut**, hold any modifiers, press a key or mouse button, then choose **Use**. **Esc** cancels and **Reset** restores the default. The recorder accepts a single held combination, including [Ctrl + Mouse 4](docs/wheel-shortcut.png), either side button or modifiers alone. Operating systems reserve some keys. Mouse clicks also go to the game. Primary and secondary click bindings only activate outside Haven.
+Open **Settings → Shortcuts → Set wheel shortcut** or **Soundboard → In game**. Choose **Record shortcut**, hold any modifiers, press a key or mouse button, then choose **Use**. **Esc** cancels and **Reset** restores the default. The recorder accepts a single held combination, including [Ctrl + Mouse 4](docs/wheel-shortcut.png), either side button or modifiers alone. Operating systems reserve some keys. Mouse clicks also go to the game. Primary and secondary click bindings only activate outside Haven.
 
 Use a windowed or borderless game. Exclusive fullscreen and some games can hide the overlay. On Linux, global shortcuts require X11. You can still use the soundboard inside Haven on Wayland.
 
@@ -193,7 +193,9 @@ Private conversations use local search over loaded messages. Public link cards a
 
 ## Updating
 
-If you’re running a build older than 0.0.2-alpha.2, install manually once. Open **Updates** to **Check for updates** or change automatic checks and downloads. Automatic checks contact GitHub at startup and every six hours. Prerelease builds include prereleases by default.
+On alpha.2 or later, open **Updates**, keep **Include pre-releases** enabled and choose **Check for updates**. In alpha.5, find Updates under **Settings**. If automatic downloads are off, choose **Download update**. Automatic checks contact GitHub at startup and every six hours.
+
+For older versions, [download the build for your system](#choose-a-build) and install it manually once. If you already run the alpha.5 preview from GitHub Actions, the updater skips equal versions. Use the release download to replace that preview.
 
 **Install and restart** verifies the signed manifest, version, platform, size and SHA-256 digest, then tests the new executable before replacing the old one. Finish any calls and save drafts before restarting. Use a writable app folder on macOS, the per-user installation or portable executable on Windows, or a writable binary on Linux. For managed Linux installations, download and install the new package from Releases.
 
