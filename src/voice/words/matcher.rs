@@ -180,27 +180,52 @@ impl Take {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Pattern {
+    // The original on-disk array is still a recording-based trigger.
+    Examples([Take; TAKES]),
+    Phrase(String),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Word {
-    // Keep the original three-example array in the same on-disk field so
-    // upgrading never requires recording existing triggers again.
     #[serde(rename = "word")]
-    examples: [Take; TAKES],
+    pattern: Pattern,
     #[serde(default)]
     pub sensitivity: Sensitivity,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     variations: Vec<Take>,
 }
 impl Word {
+    pub fn typed(phrase: &str, sensitivity: Sensitivity) -> Result<Self, &'static str> {
+        Ok(Self {
+            pattern: Pattern::Phrase(super::normalize(phrase)?),
+            sensitivity,
+            variations: Vec::new(),
+        })
+    }
+    pub fn phrase(&self) -> Option<&str> {
+        match &self.pattern {
+            Pattern::Phrase(text) => Some(text),
+            Pattern::Examples(_) => None,
+        }
+    }
+    fn examples(&self) -> &[Take] {
+        match &self.pattern {
+            Pattern::Examples(examples) => examples,
+            Pattern::Phrase(_) => &[],
+        }
+    }
     pub fn trained(takes: &[Take], sensitivity: Sensitivity) -> Option<Self> {
         let (examples, variations) = takes.split_first_chunk::<TAKES>()?;
         (takes.len() <= MAX_TAKES).then(|| Self {
-            examples: examples.clone(),
+            pattern: Pattern::Examples(examples.clone()),
             sensitivity,
             variations: variations.to_vec(),
         })
     }
     pub fn takes(&self) -> impl Iterator<Item = &Take> {
-        self.examples.iter().chain(&self.variations)
+        self.examples().iter().chain(&self.variations)
     }
     pub fn can_learn(&self, take: &Take) -> bool {
         self.variations.len() < MAX_TAKES - TAKES && self.related(take)
@@ -208,11 +233,16 @@ impl Word {
     fn related(&self, take: &Take) -> bool {
         // An additional example must agree with the original phrase.
         // Never let a chain of corrections drift to a different word.
-        take.valid() && self.examples.iter().any(|old| old.consistent(take))
+        take.valid() && self.examples().iter().any(|old| old.consistent(take))
     }
     pub fn valid(&self) -> bool {
-        let [a, b, c] = &self.examples;
-        self.examples.iter().all(Take::valid)
+        let Pattern::Examples([a, b, c]) = &self.pattern else {
+            return self.variations.is_empty()
+                && self
+                    .phrase()
+                    .is_some_and(|s| super::normalize(s).is_ok_and(|t| t == s));
+        };
+        self.examples().iter().all(Take::valid)
             && a.consistent(b)
             && a.consistent(c)
             && b.consistent(c)
@@ -220,18 +250,23 @@ impl Word {
             && self.variations.iter().all(|take| self.related(take))
     }
     fn threshold(&self) -> f32 {
-        let [a, b, c] = &self.examples;
+        let Pattern::Examples([a, b, c]) = &self.pattern else {
+            return 0.;
+        };
         let typical = (a.compare(b) + b.compare(c) + a.compare(c)) / 3.;
         // Allow some natural variation, with a ceiling on how permissive
         // three inconsistent examples can make the live recognizer.
-        let balanced = (typical * 1.15 + 0.047).clamp(0.135, 0.236);
+        let balanced = (typical * 1.15 + 0.047).clamp(0.135, 0.224);
         match self.sensitivity {
             Sensitivity::Strict => balanced * 0.88,
             Sensitivity::Balanced => balanced,
-            Sensitivity::More => (balanced * 1.13).min(0.27),
+            Sensitivity::More => (balanced * 1.11).min(0.248),
         }
     }
     pub fn matches(&self, take: &Take) -> bool {
+        if self.phrase().is_some() {
+            return false;
+        }
         // Private testing follows exactly the same sliding alignment as a call.
         let mut tracker = Tracker::new(self);
         take.0
@@ -240,6 +275,17 @@ impl Word {
             .any(|frame| tracker.step(frame) <= 1.)
     }
     pub fn overlaps(&self, other: &Self) -> bool {
+        match (self.phrase(), other.phrase()) {
+            (Some(a), Some(b)) => {
+                // A shorter phrase inside a longer one can claim the clip
+                // before the rest of the words arrive. Compare whole words.
+                let key = |s: &str| format!(" {} ", s.replace('\'', ""));
+                let (a, b) = (key(a), key(b));
+                return a.contains(&b) || b.contains(&a);
+            }
+            (Some(_), None) | (None, Some(_)) => return false,
+            _ => {}
+        }
         // Test both directions. A shorter trigger can be a prefix of a
         // longer one even when the longer one was taught first.
         let recognizes = |word: &Self, examples: &Self| {
@@ -276,6 +322,7 @@ struct Walk {
     reference: Vec<Feature>,
     center: [f32; DIM],
     previous_score: f32,
+    context_gain: f32,
 }
 // Partially remove the constant coloration of the owner's mic. Use the
 // same fixed reference for live speech so there is no running voice profile.
@@ -307,6 +354,7 @@ impl Walk {
             reference,
             center,
             previous_score: f32::INFINITY,
+            context_gain: 1.,
         }
     }
     fn step(&mut self, input: &Feature, spoken: Option<usize>) -> f32 {
@@ -330,7 +378,8 @@ impl Walk {
             // In connected speech the next word can change the last 100 ms.
             // Limit that penalty only for longer phrases with prior speech.
             // Keep the onset strict so a shared last word isn't enough.
-            if n >= 24
+            if self.context_gain > 1.
+                && n >= 24
                 && n - i <= 5
                 && spoken.is_some_and(|frames| frames > i + 12)
                 && input != QUIET
@@ -372,7 +421,11 @@ impl Walk {
         }
         // Speech in a sentence is often faster than an isolated recording.
         // Keep the original consistency test for enrollment and old profiles.
-        let (low, high) = if sliding { (3, 5) } else { (2, 3) };
+        let (low, high) = if sliding && (n < 30 || self.context_gain > 1.) {
+            (3, 5)
+        } else {
+            (2, 3)
+        };
         if left.span * high < n * low || left.span * low > n * high {
             return f32::INFINITY;
         }
@@ -380,8 +433,11 @@ impl Walk {
         // Words run together in a sentence. Allow more variation only after
         // another 240 ms of speech and a convincing first third. A common
         // ending alone (e.g. two phrases ending in "game") cannot qualify.
-        if n > 24 && left.onset < 0.17 && spoken.is_some_and(|frames| frames >= left.span + 12) {
-            score /= 1.30;
+        if n > 24
+            && (self.context_gain < 1. || left.onset < 0.17)
+            && spoken.is_some_and(|frames| frames >= left.span + 12)
+        {
+            score /= self.context_gain;
         }
         // Sliding a partly matched ending into silence needs stronger evidence.
         if sliding && input == QUIET {
@@ -400,10 +456,20 @@ struct Tracker {
 }
 impl Tracker {
     fn new(word: &Word) -> Self {
-        let rows = word.takes().map(Walk::new).collect();
+        let threshold = word.threshold();
+        // An inconsistent set of recordings already has a wider tolerance.
+        // Avoid increasing that tolerance a second time in connected speech.
+        let context_gain = (0.1755 / threshold).clamp(0.96, 1.30);
+        let rows = word
+            .takes()
+            .map(|take| Walk {
+                context_gain,
+                ..Walk::new(take)
+            })
+            .collect();
         Self {
             rows,
-            threshold: word.threshold(),
+            threshold,
             best: f32::INFINITY,
             spoken: 0,
         }

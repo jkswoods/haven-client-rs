@@ -25,6 +25,8 @@ jobs:
           sudo apt-get install -y libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev clang libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake pulseaudio pulseaudio-utils
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
           rustup default stable
+      - name: Verify offline speech libraries
+        run: python packaging/speech-libs.py
       - name: Check formatting, lints and tests
         run: |
           cargo fmt --check

@@ -17,6 +17,7 @@ fn clip(path: &str) -> Clip {
 fn setup() -> Triggers {
     let mut t = Triggers::load("trigger-setup");
     t.edit(None, Some(&clip("first")));
+    t.draft.as_mut().unwrap().typed = false;
     t.draft.as_mut().unwrap().name = "Drum roll".into();
     for n in [6, 7, 8] {
         assert!(!t.finish_take(Ok(phrase(n, false))));
@@ -49,6 +50,7 @@ fn private_training_is_explicit_and_saved_patterns_can_be_removed() {
     saved.edit(None, Some(&clip("second")));
     let d = saved.draft.as_mut().unwrap();
     d.name = "Also drum roll".into();
+    d.typed = false;
     d.takes = word(false).takes().cloned().collect();
     assert!(saved.commit(&[clip("second")]).is_err());
     saved.edit(Some(0), None);
@@ -165,6 +167,7 @@ fn wrong_server_account_order_or_removed_clip_cannot_retarget_a_rule() {
 fn incomplete_or_corrupt_training_never_arms() {
     let mut t = Triggers::load("trigger-corrupt");
     t.edit(None, Some(&clip("first")));
+    t.draft.as_mut().unwrap().typed = false;
     t.draft.as_mut().unwrap().name = "Victory".into();
     assert!(!t.finish_take(Ok(phrase(6, false))));
     assert!(!t.finish_take(Ok(phrase(6, true))));
@@ -411,6 +414,9 @@ fn compact_soundboard_can_save_pause_resume_and_remove_without_manage_rights() {
         app.board.triggers.draft.as_ref().unwrap().path,
         clip("win").path
     );
+    assert!(app.board.triggers.draft.as_ref().unwrap().typed);
+    click(&mut app, "Use recordings");
+    assert!(!app.board.triggers.draft.as_ref().unwrap().typed);
     click(&mut app, "Victory");
     click(&mut app, "Find a sound");
     frame(&mut app, vec![eg::Event::Text("119".into())]);
@@ -439,5 +445,71 @@ fn compact_soundboard_can_save_pause_resume_and_remove_without_manage_rights() {
     app.board.triggers.remove = Some(0);
     click(&mut app, "Delete");
     assert!(!app.board.triggers.enabled());
-    assert!(!app.board.triggers.file.unwrap().exists());
+    assert!(!app.board.triggers.file.as_ref().unwrap().exists());
+    click(&mut app, "Add trigger");
+    let draft = app.board.triggers.draft.as_mut().unwrap();
+    assert!(draft.typed);
+    draft.name = "good game".into();
+    draft.path = clip("win").path;
+    click(&mut app, "Save & enable");
+    let saved = Triggers::load("trigger-compact");
+    assert_eq!(saved.book.rules[0].word.phrase(), Some("GOOD GAME"));
+    app.board.triggers.save(Book::default());
+}
+
+#[test]
+fn typed_phrases_save_without_training_and_reject_ambiguous_or_invalid_rules() {
+    let mut t = Triggers::load("trigger-typed");
+    let clips = [clip("one"), clip("two")];
+    t.edit(None, Some(&clips[0]));
+    let draft = t.draft.as_mut().unwrap();
+    assert!(draft.typed && !draft.ready());
+    draft.name = "  Good-game! ".into();
+    assert!(draft.ready());
+    t.commit(&clips).unwrap();
+    let mut t = Triggers::load("trigger-typed");
+    assert!(t.enabled());
+    let saved = &t.book.rules[0];
+    assert_eq!(saved.word.phrase(), Some("GOOD GAME"));
+    assert_eq!(saved.word.takes().count(), 0);
+    t.edit(None, Some(&clips[1]));
+    for invalid in [
+        "Good GAME",
+        "game",
+        "that was a good game",
+        "hey @play",
+        "go / pause",
+        "123",
+    ] {
+        t.draft.as_mut().unwrap().name = invalid.into();
+        assert!(t.commit(&clips).is_err(), "{invalid}");
+    }
+    t.draft.as_mut().unwrap().name = "gameplay".into();
+    t.commit(&clips).unwrap();
+    t.edit(Some(0), None);
+    let draft = t.draft.as_mut().unwrap();
+    assert!(draft.typed);
+    draft.name = "let’s go".into();
+    draft.sensitivity = Sensitivity::Strict;
+    t.commit(&clips).unwrap();
+    let mut t = Triggers::load("trigger-typed");
+    assert_eq!(t.book.rules[0].word.phrase(), Some("LET'S GO"));
+    assert_eq!(t.book.rules[0].word.sensitivity, Sensitivity::Strict);
+    let mut corrupt = t.book.clone();
+    corrupt.rules[0].name = "something else".into();
+    corrupt.write(t.file.as_ref().unwrap()).unwrap();
+    assert!(Triggers::load("trigger-typed").problem.is_some());
+    assert!(t.save(Book::default()));
+}
+
+#[test]
+fn cancelling_a_private_check_discards_a_queued_success() {
+    let mut t = Triggers::default();
+    t.edit(None, Some(&clip("one")));
+    let (send, recv) = std::sync::mpsc::channel();
+    t.checking = Some(recv);
+    send.send(Ok(true)).unwrap();
+    t.cancel();
+    assert!(!t.recording());
+    assert_eq!(t.poll_test(), None);
 }

@@ -1,4 +1,4 @@
-Haven Native 0.0.2-alpha.5 · Third-party notices
+Haven Native 0.0.2-alpha.7 · Third-party notices
 
 Runtime dependencies for macOS, Linux and Windows are listed below.
 The versioned sources are available at https://crates.io/crates/<name>/<version>.
@@ -13,6 +13,9 @@ Emoji data by Cal Henderson, adapted for lookup    MIT    2a0579a721312e
 Opus    BSD-3-Clause    5ba7a10bc91e31, 5d40af12d98ead
 QuickJS    MIT    0fabff0e4917db
 AWS-LC and Fiat    See terms    49f5cc2a2e4db6, c86c0f590ac954
+sherpa-onnx and sherpa-onnx-sys 2.0.4, including native sherpa-onnx    Apache-2.0    4bf96504d6e83c
+English Zipformer GigaSpeech 3.3M keyword model, vocabulary and test sentence (2024-01-01)    Apache-2.0    4bf96504d6e83c
+ONNX Runtime (https://github.com/microsoft/onnxruntime)    MIT    See offline speech notices below
 ab_glyph 0.2.33    Apache-2.0    4bf96504d6e83c
 ab_glyph_rasterizer 0.1.10    Apache-2.0    4bf96504d6e83c
 adler2 2.0.1    0BSD OR MIT OR Apache-2.0    1bc86297d03201, 30fefc3a7d6a00, a21c914647d33e
@@ -19572,3 +19575,34 @@ MIT License
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE
+
+========================================================================
+Offline speech notices
+
+sherpa-onnx v2.0.4 https://github.com/k2-fsa/sherpa-onnx
+The English keyword model uses renamed INT8 weights and UTF-8 token data.
+Haven Native extracts the original unigram scores into a text table.
+See assets/CREDITS.md in the source tree for the model archive and checksum.
+
+ONNX Runtime
+MIT License
+
+Copyright (c) Microsoft Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

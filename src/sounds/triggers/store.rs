@@ -61,7 +61,16 @@ impl Book {
         let saved: Self = serde_json::from_slice(&fs::read(path)?)?;
         if saved.rules.len() > LIMIT
             || saved.rules.iter().enumerate().any(|(i, r)| {
-                saved.validate_name(&r.name, Some(i)).is_err() || !valid(&r.path) || !r.word.valid()
+                saved.validate_name(&r.name, Some(i)).is_err()
+                    || !valid(&r.path)
+                    || !r.word.valid()
+                    || r.word
+                        .phrase()
+                        .is_some_and(|s| normalize(&r.name).as_deref() != Ok(s))
+                    || r.word.phrase().is_some()
+                        && saved.rules[..i]
+                            .iter()
+                            .any(|prev| prev.word.overlaps(&r.word))
             })
         {
             return Err(io::ErrorKind::InvalidData.into());

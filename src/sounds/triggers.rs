@@ -3,7 +3,7 @@
 use super::{editor::Scope, *};
 use crate::voice::{
     recording::Recording,
-    words::{Listener, Sensitivity, Take, Word, MAX_TAKES, TAKES},
+    words::{normalize, Listener, Model, Sensitivity, Take, Word, MAX_TAKES, TAKES},
 };
 use std::path::PathBuf;
 mod panel;
@@ -20,12 +20,23 @@ const ECHO_TAIL: Duration = Duration::from_millis(450);
 #[derive(Default)]
 struct Draft {
     editing: Option<usize>,
+    typed: bool,
     name: String,
     path: String,
     filter: String,
     takes: Vec<Take>,
     sensitivity: Sensitivity,
     candidate: Option<Take>,
+}
+
+impl Draft {
+    fn ready(&self) -> bool {
+        if self.typed {
+            normalize(&self.name).is_ok()
+        } else {
+            self.takes.len() >= TAKES && !self.name.trim().is_empty()
+        }
+    }
 }
 
 struct Live {
@@ -39,6 +50,8 @@ pub(super) struct Triggers {
     book: Book,
     file: Option<PathBuf>,
     live: Option<Live>,
+    model: Option<Model>,
+    checking: Option<std::sync::mpsc::Receiver<Result<bool, &'static str>>>,
     until: Option<Instant>,
     pub(super) automatic: Option<usize>,
     preload: bool,
@@ -68,6 +81,7 @@ impl Triggers {
     }
     fn save(&mut self, book: Book) -> bool {
         self.live = None;
+        self.model = None;
         let Some(path) = self.file.as_ref() else {
             return false;
         };
@@ -83,10 +97,11 @@ impl Triggers {
         true
     }
     pub(super) fn recording(&self) -> bool {
-        self.recording.is_some()
+        self.recording.is_some() || self.checking.is_some()
     }
     pub(super) fn cancel(&mut self) {
         self.recording = None;
+        self.checking = None;
         self.testing = false;
     }
     pub(super) fn close(&mut self) {
@@ -97,6 +112,7 @@ impl Triggers {
     }
     pub(super) fn detach(&mut self) {
         self.live = None;
+        self.model = None;
         self.automatic = None;
         self.preload = false;
     }
@@ -126,9 +142,13 @@ impl Triggers {
     fn edit(&mut self, index: Option<usize>, selected: Option<&Clip>) {
         self.live = None;
         self.close();
-        let mut draft = Draft::default();
+        let mut draft = Draft {
+            typed: true,
+            ..Default::default()
+        };
         if let Some(rule) = index.and_then(|n| self.book.rules.get(n)) {
             draft.editing = index;
+            draft.typed = rule.word.phrase().is_some();
             draft.name = rule.name.clone();
             draft.path = rule.path.clone();
             draft.takes = rule.word.takes().cloned().collect();
@@ -145,6 +165,34 @@ impl Triggers {
             return false;
         };
         draft.candidate = None;
+        if draft.typed {
+            let samples = match result {
+                Ok(pcm) if testing => pcm,
+                Ok(_) => return false,
+                Err(e) => {
+                    self.note = e;
+                    return false;
+                }
+            };
+            let phrase = draft.name.clone();
+            let sensitivity = draft.sensitivity;
+            let (send, checking) = std::sync::mpsc::sync_channel(1);
+            // The mic has closed. Return a decision only and play through
+            // local audition, never through the live trigger path.
+            if std::thread::Builder::new()
+                .name("haven-phrase-test".into())
+                .spawn(move || {
+                    let samples = zeroize::Zeroizing::new(samples);
+                    let _ = send.send(Model::default().test(&phrase, sensitivity, &samples));
+                })
+                .is_ok()
+            {
+                self.checking = Some(checking);
+            } else {
+                self.note = "Couldn’t start a private test. Try again.".into();
+            }
+            return false;
+        }
         let take = match result.and_then(|samples| Take::learn(&samples).map_err(String::from)) {
             Ok(take) => take,
             Err(e) => {
@@ -181,14 +229,38 @@ impl Triggers {
         false
     }
 
+    fn poll_test(&mut self) -> Option<bool> {
+        use std::sync::mpsc::TryRecvError;
+        let result = match self.checking.as_ref()?.try_recv() {
+            Ok(value) => value,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("Private test interrupted."),
+        };
+        self.checking = None;
+        let draft = self.draft.as_ref()?;
+        self.note = match result {
+            Ok(true) => "Matched! Playing privately.",
+            Ok(false) if draft.sensitivity != Sensitivity::More => {
+                "No match. Try More sensitivity or a longer phrase."
+            }
+            Ok(false) => "No match. Try a different phrase or use recordings.",
+            Err(e) => e,
+        }
+        .into();
+        Some(result == Ok(true))
+    }
+
     fn commit(&mut self, clips: &[Clip]) -> Result<(), &'static str> {
         let draft = self.draft.as_ref().ok_or("Choose a trigger.")?;
         self.book.validate_name(&draft.name, draft.editing)?;
         if !clips.iter().any(|c| c.path == draft.path && valid(&c.path)) {
             return Err("Choose an available sound.");
         }
-        let word =
-            Word::trained(&draft.takes, draft.sensitivity).ok_or("Record three examples first.")?;
+        let word = if draft.typed {
+            Word::typed(&draft.name, draft.sensitivity)?
+        } else {
+            Word::trained(&draft.takes, draft.sensitivity).ok_or("Record three examples first.")?
+        };
         if !word.valid() {
             return Err("Try recording the phrase again at a steady pace.");
         }
@@ -199,7 +271,7 @@ impl Triggers {
             .enumerate()
             .any(|(i, r)| Some(i) != draft.editing && word.overlaps(&r.word))
         {
-            return Err("This sounds too much like an existing trigger. Try a different phrase.");
+            return Err("That overlaps another trigger. Try a different phrase.");
         }
         let mut book = self.book.clone();
         let mut rule = Rule {
@@ -219,7 +291,7 @@ impl Triggers {
         if self.save(book) {
             Ok(())
         } else {
-            Err("Your examples are still here. Try saving again.")
+            Err("Your changes are still here. Try saving again.")
         }
     }
 }
@@ -243,6 +315,7 @@ impl Board {
         let live = allowed && self.triggers.enabled();
         if !live {
             self.triggers.live = None;
+            self.triggers.model = None;
         }
         let preload = live || self.open && self.tab == Tab::Triggers;
         if preload != self.triggers.preload {
@@ -309,15 +382,22 @@ impl Board {
                 .iter()
                 .map(|&i| t.book.rules[i].word.clone())
                 .collect();
-            match Listener::start(&call.audio, words, ctx) {
+            let model = t.model.get_or_insert_with(Model::default).clone();
+            match Listener::start(&call.audio, words, model, ctx) {
                 Ok(listener) => t.live = Some(Live { listener, rules }),
                 Err(e) => t.problem = Some(e),
             }
             return;
         }
         let Some(live) = &t.live else { return };
-        let Some(index) = live.listener.poll(&call.audio) else {
-            return;
+        let index = match live.listener.poll(&call.audio) {
+            Ok(Some(index)) => index,
+            Ok(None) => return,
+            Err(e) => {
+                t.problem = Some(e);
+                t.live = None;
+                return;
+            }
         };
         let Some(&rule_id) = live.rules.get(index) else {
             return;

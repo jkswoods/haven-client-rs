@@ -39,6 +39,7 @@ arboard = { version = "3", default-features = false, features = ["image-data"] }
 
 nnnoiseless = { version = "0.5.2", default-features = false }
 realfft = "3.5"
+sherpa-onnx = "=2.0.4"
 global-hotkey = "0.11"
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 scrcap = "=0.1.0-alpha.2"

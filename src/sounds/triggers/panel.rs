@@ -139,8 +139,14 @@ impl Board {
         height: f32,
         scope: &Scope<'_>,
     ) {
-        if let Some(result) = self.triggers.recording.as_ref().and_then(Recording::poll) {
-            if self.triggers.finish_take(result) {
+        let decision =
+            if let Some(result) = self.triggers.recording.as_ref().and_then(Recording::poll) {
+                Some(self.triggers.finish_take(result))
+            } else {
+                self.triggers.poll_test()
+            };
+        if let Some(matched) = decision {
+            if matched {
                 let id = self
                     .triggers
                     .draft
@@ -175,6 +181,17 @@ impl Board {
                 }
                 if let Some(take) = self.triggers.recording.as_ref() {
                     self.triggers.recording_panel(ui, p, height, take)
+                } else if self.triggers.checking.is_some() {
+                    ui.ctx().request_repaint_after(Duration::from_millis(35));
+                    ui.vertical_centered(|ui| {
+                        ui.add_space((height * 0.35).max(4.));
+                        ui.spinner();
+                        ui.label("Checking your phrase offline…");
+                        w::labeled(ui, p, i::X, "Cancel", false, 103., 34.)
+                            .clicked()
+                            .then_some(Action::Back)
+                    })
+                    .inner
                 } else if self.triggers.draft.is_some() {
                     self.trigger_form(ui, p, scope)
                 } else {

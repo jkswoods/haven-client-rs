@@ -223,6 +223,7 @@ fn detections_expire_on_delay_call_change_overflow_mute_and_key_up() {
     let (send, hits) = mpsc::sync_channel(1);
     let listener = Listener {
         source: Arc::downgrade(&audio),
+        ready: Arc::new(AtomicBool::new(true)),
         hits,
     };
     audio.words.armed.store(true, Release);
@@ -235,26 +236,69 @@ fn detections_expire_on_delay_call_change_overflow_mute_and_key_up() {
         .unwrap()
     };
     queue(Instant::now() - FRESH);
-    assert_eq!(listener.poll(&audio), None);
+    assert_eq!(listener.poll(&audio).unwrap(), None);
     queue(Instant::now());
-    assert_eq!(listener.poll(&Arc::new(Controls::default())), None);
+    assert_eq!(listener.poll(&Arc::new(Controls::default())).unwrap(), None);
     queue(Instant::now());
     audio.mute.store(true, Relaxed);
-    assert_eq!(listener.poll(&audio), None);
+    assert_eq!(listener.poll(&audio).unwrap(), None);
     audio.mute.store(false, Relaxed);
     queue(Instant::now());
     *audio.words.input.lock().unwrap() = Some(mpsc::sync_channel(0).0);
     audio.words.push(&[0.; FRAME]);
-    assert_eq!(listener.poll(&audio), None);
+    assert_eq!(listener.poll(&audio).unwrap(), None);
     audio.push_mode.store(true, Relaxed);
     audio.hold(true);
     queue(Instant::now());
     audio.hold(false);
     audio.hold(true);
-    assert_eq!(listener.poll(&audio), None);
+    assert_eq!(listener.poll(&audio).unwrap(), None);
     queue(Instant::now());
-    assert_eq!(listener.poll(&audio), Some(7));
+    assert_eq!(listener.poll(&audio).unwrap(), Some(7));
     drop(listener);
     assert!(!audio.words.armed.load(Relaxed));
     assert!(audio.words.input.lock().unwrap().is_none());
+}
+
+#[test]
+fn typed_triggers_use_the_local_model_and_preserve_mixed_clip_indices() {
+    let model = Model::default();
+    let typed = |s| Word::typed(s, Sensitivity::Balanced).unwrap();
+    let mut matches = Matches::new(
+        vec![typed("drum roll"), word(false), typed("Light up!")],
+        &model,
+    )
+    .unwrap();
+    let sample = include_bytes!("../../../tests/sound/light-up.wav");
+    // Official 16 kHz mono test sentence, presented at our call rate.
+    let pcm = sample[44..]
+        .chunks_exact(2)
+        .flat_map(|b| [i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.; 3])
+        .collect::<Vec<_>>();
+    let play = |m: &mut Matches, pcm: &[f32]| {
+        pcm.as_chunks::<FRAME>()
+            .0
+            .iter()
+            .filter_map(|frame| {
+                let hit = m.push(frame)?;
+                m.reset();
+                Some(hit)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(play(&mut matches, &pcm), [2]);
+    matches.reset();
+    assert_eq!(play(&mut matches, &phrase(7, false)), [1]);
+    // Treat the two halves of the phrase as separate push-to-talk bursts.
+    matches.reset();
+    let split = FRAME * 150;
+    assert!(play(&mut matches, &pcm[..split]).is_empty());
+    matches.reset();
+    assert!(play(&mut matches, &pcm[split..]).is_empty());
+    matches.reset();
+    assert!(play(&mut matches, &[0.; FRAME * 5]).is_empty());
+    assert!(model.test("Light up", Sensitivity::Balanced, &pcm).unwrap());
+    assert!(!model
+        .test("Light up", Sensitivity::Balanced, &phrase(6, true))
+        .unwrap());
 }

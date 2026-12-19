@@ -89,15 +89,29 @@ fn picker(ui: &mut eg::Ui, p: Palette, draft: &mut Draft, clips: &[Clip]) -> boo
     let label = selected.map_or("Choose a sound", |c| c.name.as_str());
     ui.columns(2, |cols| {
         let ui = &mut cols[0];
-        w::caption(ui, p, "Phrase name");
-        ui.edit(
-            eg::TextEdit::singleline(&mut draft.name)
-                .hint_text("e.g. Drum roll")
-                .char_limit(NAME_LIMIT)
-                .margin(8)
-                .desired_width(ui.available_width() - 16.),
-        )
-        .on_hover_text("The name is a reminder. Haven matches the examples you say aloud.");
+        w::caption(
+            ui,
+            p,
+            if draft.typed {
+                "Trigger phrase"
+            } else {
+                "Phrase name"
+            },
+        );
+        changed |= ui
+            .edit(
+                eg::TextEdit::singleline(&mut draft.name)
+                    .hint_text("e.g. Drum roll")
+                    .char_limit(NAME_LIMIT)
+                    .margin(8)
+                    .desired_width(ui.available_width() - 16.),
+            )
+            .on_hover_text(if draft.typed {
+                "Type the English words to listen for on your microphone."
+            } else {
+                "The name is a reminder. Haven matches the examples you say aloud."
+            })
+            .changed();
         let ui = &mut cols[1];
         w::caption(ui, p, "Play this sound");
         let width = ui.available_width();
@@ -181,23 +195,46 @@ impl Board {
             if w::tool(ui, p, i::ARROW_LEFT, "Back to triggers", false).clicked() {
                 action = Some(Action::Back);
             }
-            ui.label(bold(
-                if editing {
-                    "Edit trigger"
-                } else {
-                    "New voice trigger"
-                },
-                17.,
-            ));
+            if ui.available_width() > 350. {
+                ui.label(bold(
+                    if editing {
+                        "Edit trigger"
+                    } else {
+                        "New trigger"
+                    },
+                    17.,
+                ));
+            }
+            ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                for (typed, label, help) in [
+                    (
+                        false,
+                        "Use recordings",
+                        "Teach a name, accent or phrase in any language.",
+                    ),
+                    (
+                        true,
+                        "Match words",
+                        "Type an English phrase. No training required.",
+                    ),
+                ] {
+                    let button = ui.selectable_value(&mut draft.typed, typed, label);
+                    if w::hand(button).on_hover_text(help).changed() {
+                        draft.candidate = None;
+                        t.note.clear();
+                    }
+                }
+            });
         });
         if picker(ui, p, draft, &self.list) {
             self.prepared = false;
             t.note.clear();
         }
         let ready = self.list.iter().any(|c| c.path == draft.path);
-        let valid = ready && !draft.name.trim().is_empty();
+        let validation = draft.typed.then(|| normalize(&draft.name).err()).flatten();
+        let valid = ready && !draft.name.trim().is_empty() && validation.is_none();
         let takes = draft.takes.len();
-        let done = takes >= TAKES;
+        let done = draft.typed || takes >= TAKES;
         ui.add_space(5.);
         eg::Frame::new()
             .fill(p.card)
@@ -208,13 +245,18 @@ impl Board {
                 ui.horizontal(|ui| {
                     ui.label(w::glyph(i::AUDIO_LINES, 19., p.accent));
                     ui.label(bold(
-                        if done {
+                        if draft.typed {
+                            "English · On this device"
+                        } else if done {
                             "Phrase learned"
                         } else {
                             "Teach Haven the phrase"
                         },
                         15.,
                     ));
+                    if draft.typed {
+                        return;
+                    }
                     ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
                         if takes > 0
                             && w::tool(
@@ -276,13 +318,20 @@ impl Board {
                         }
                     });
                 }
-                let message = if done && draft.sensitivity == Sensitivity::More {
-                    "More matches can include similar words. Test privately first."
-                } else if done {
-                    "Test your phrase. Only you will hear the sound."
-                } else {
-                    "Say it on its own. Vary your pace a little each time."
-                };
+                let message =
+                    if draft.typed && !draft.name.trim().is_empty() && validation.is_some() {
+                        validation.unwrap_or_default()
+                    } else if draft.typed && takes > 0 {
+                        "Saving will replace the recorded examples with these words."
+                    } else if done && draft.sensitivity == Sensitivity::More {
+                        "More matches can include similar words. Test privately first."
+                    } else if draft.typed {
+                        "Two or three distinct words work best. Only you hear the test."
+                    } else if done {
+                        "Test your phrase. Only you will hear the sound."
+                    } else {
+                        "Say it on its own. Vary your pace a little each time."
+                    };
                 ui.label(R::new(message).size(13.).color(p.secondary));
                 ui.add_space(3.);
                 ui.horizontal_wrapped(|ui| {
@@ -318,6 +367,7 @@ impl Board {
                         action = Some(Action::Record(done));
                     }
                     if done
+                        && !draft.typed
                         && takes < MAX_TAKES
                         && draft.candidate.is_some()
                         && w::hand(ui.button("Keep example"))
@@ -350,9 +400,13 @@ impl Board {
             );
         } else {
             ui.label(
-                R::new("Voice patterns stay on this device. Audio isn’t saved.")
-                    .color(p.muted)
-                    .size(12.),
+                R::new(if draft.typed {
+                    "Uses your mic only. No audio or transcript is saved."
+                } else {
+                    "Voice patterns stay on this device. Audio isn’t saved."
+                })
+                .color(p.muted)
+                .size(12.),
             );
         }
         action
@@ -361,9 +415,7 @@ impl Board {
         let t = &self.triggers;
         let draft = t.draft.as_ref()?;
         let editing = draft.editing.is_some();
-        let ready = draft.takes.len() >= TAKES
-            && !draft.name.trim().is_empty()
-            && self.list.iter().any(|c| c.path == draft.path);
+        let ready = draft.ready() && self.list.iter().any(|c| c.path == draft.path);
         let mut action = None;
         ui.horizontal(|ui| {
             if w::labeled(ui, p, i::X, "Cancel", false, 103., 34.).clicked() {

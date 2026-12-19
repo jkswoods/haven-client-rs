@@ -1,6 +1,8 @@
 //! Opt-in tap on the local call microphone. The encoder never waits for
 //! recognition. Only the soundboard owner can turn a fresh match into a play.
+mod english;
 mod matcher;
+pub use english::{normalize, Model};
 #[cfg(test)]
 pub(crate) mod tests;
 use super::audio::{Block, Controls};
@@ -66,9 +68,54 @@ impl Tap {
     }
 }
 
+struct Matches {
+    english: Option<english::Spotter>,
+    trained: Option<Detector>,
+    indices: Vec<usize>,
+}
+impl Matches {
+    fn new(words: Vec<Word>, model: &Model) -> Result<Self, &'static str> {
+        let phrases = words
+            .iter()
+            .enumerate()
+            .filter_map(|(index, w)| Some((index, w.phrase()?, w.sensitivity)))
+            .collect::<Vec<_>>();
+        let english = (!phrases.is_empty())
+            .then(|| model.open(&phrases))
+            .transpose()?;
+        let (indices, examples): (Vec<_>, Vec<_>) = words
+            .into_iter()
+            .enumerate()
+            .filter(|(_, w)| w.phrase().is_none())
+            .unzip();
+        let trained = (!examples.is_empty()).then(|| Detector::new(examples));
+        Ok(Self {
+            english,
+            trained,
+            indices,
+        })
+    }
+    fn push(&mut self, block: &Block) -> Option<usize> {
+        if let Some(id) = self.english.as_mut().and_then(|s| s.push(block)) {
+            return Some(id);
+        }
+        let index = self.trained.as_mut()?.push(block)?;
+        self.indices.get(index).copied()
+    }
+    fn reset(&mut self) {
+        if let Some(s) = &mut self.english {
+            s.reset();
+        }
+        if let Some(s) = &mut self.trained {
+            s.reset();
+        }
+    }
+}
+
 pub struct Listener {
     source: Weak<Controls>,
     hits: Receiver<Hit>,
+    ready: Arc<AtomicBool>,
 }
 impl Drop for Listener {
     fn drop(&mut self) {
@@ -83,6 +130,7 @@ impl Listener {
     pub fn start(
         audio: &Arc<Controls>,
         words: Vec<Word>,
+        model: Model,
         ctx: &eg::Context,
     ) -> Result<Self, &'static str> {
         let mut slot = audio.words.input.lock().unwrap();
@@ -96,10 +144,18 @@ impl Listener {
         let source = Arc::downgrade(audio);
         let owner = source.clone();
         let ctx = ctx.clone();
+        let ready = Arc::new(AtomicBool::new(false));
+        let started = ready.clone();
         std::thread::Builder::new()
             .name("haven-words".into())
             .spawn(move || {
-                let mut detector = Detector::new(words);
+                let Ok(mut detector) = Matches::new(words, &model) else {
+                    drop(found);
+                    ctx.request_repaint();
+                    return;
+                };
+                started.store(true, Release);
+                ctx.request_repaint();
                 let mut last: Option<(u64, Instant)> = None;
                 while let Ok(frame) = frames.recv() {
                     let Some(audio) = owner.upgrade() else { break };
@@ -129,18 +185,32 @@ impl Listener {
             .map_err(|_| "Couldn’t start voice triggers. Pause and resume to retry.")?;
         *slot = Some(input);
         audio.words.armed.store(true, Release);
-        Ok(Self { source, hits })
+        Ok(Self {
+            source,
+            hits,
+            ready,
+        })
+    }
+    pub fn ready(&self) -> bool {
+        self.ready.load(Acquire)
     }
     pub fn belongs_to(&self, audio: &Arc<Controls>) -> bool {
         self.source.as_ptr() == Arc::as_ptr(audio)
     }
-    pub fn poll(&self, audio: &Arc<Controls>) -> Option<usize> {
-        let hit = self.hits.try_recv().ok()?;
-        (self.belongs_to(audio)
+    pub fn poll(&self, audio: &Arc<Controls>) -> Result<Option<usize>, &'static str> {
+        let hit =
+            match self.hits.try_recv() {
+                Ok(hit) => hit,
+                Err(mpsc::TryRecvError::Empty) => return Ok(None),
+                Err(mpsc::TryRecvError::Disconnected) => return Err(
+                    "Offline matching stopped. Check disk space, then pause and resume triggers.",
+                ),
+            };
+        Ok((self.belongs_to(audio)
             && hit.epoch == audio.words.epoch.load(Acquire)
             && hit.at.elapsed() <= FRESH
             && !audio.silent()
             && (!audio.push_mode.load(Relaxed) || audio.held()))
-        .then_some(hit.index)
+        .then_some(hit.index))
     }
 }

@@ -40,7 +40,7 @@ impl Board {
                 ui.label(bold("Play a sound with your voice", 19.));
                 ui.add_space(4.);
                 ui.label(
-                    R::new("Choose a distinct phrase like “Drum roll”.")
+                    R::new("Type a phrase like “Drum roll” and choose a sound.")
                         .size(14.)
                         .color(p.secondary),
                 );
@@ -73,7 +73,7 @@ impl Board {
                     );
                 } else {
                     ui.label(
-                        R::new("Offline matching   ·   5 seconds between plays")
+                        R::new("Offline matching   ·   2.5 seconds between plays")
                             .color(p.muted)
                             .size(12.),
                     );
@@ -133,6 +133,8 @@ impl Board {
             "Playing a sound"
         } else if t.cooling() {
             "Waiting before the next trigger"
+        } else if t.live.as_ref().is_some_and(|l| !l.listener.ready()) {
+            "Preparing offline matching…"
         } else if scope.call.is_some_and(|c| c.audio.push_mode.load(Relaxed)) {
             "Only while you hold push to talk"
         } else if t.live.is_some() {
@@ -146,13 +148,10 @@ impl Board {
             {
                 action = Some(Action::Stop);
             }
-            let color = if t.live.is_some() {
-                p.success
-            } else {
-                p.secondary
-            };
+            let listening = t.live.as_ref().is_some_and(|l| l.listener.ready());
+            let color = if listening { p.success } else { p.secondary };
             ui.label(w::glyph(
-                if t.live.is_some() { i::MIC } else { i::MIC_OFF },
+                if listening { i::MIC } else { i::MIC_OFF },
                 15.,
                 color,
             ));
@@ -170,7 +169,7 @@ impl Board {
                     .get(&rule.path)
                     .is_some_and(|a| a.level == 0);
             let detail = if t.remove == Some(id) {
-                "Delete these voice patterns?"
+                "Delete this trigger?"
             } else if self.loading.is_some() {
                 "Loading sounds…"
             } else if failed {
@@ -258,7 +257,7 @@ impl Board {
         }
         ui.add_space(5.);
         ui.label(
-            R::new("Your mic only   ·   On this device   ·   5 seconds between plays")
+            R::new("Your mic only   ·   On this device   ·   2.5 seconds between plays")
                 .size(12.)
                 .color(p.muted),
         );
