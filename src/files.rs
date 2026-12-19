@@ -455,10 +455,14 @@ impl App {
                 {
                     match self.protect(&mut payload) {
                         Ok(()) => {
-                            self.files.uploading = None;
-                            self.files.backup = None;
-                            self.feedback.sending(crate::s(&payload, "code"), true);
-                            self.emit("send-message", payload);
+                            let file = self.files.uploading.take();
+                            let content = self
+                                .files
+                                .backup
+                                .take()
+                                .map(|(_, text)| text)
+                                .unwrap_or_default();
+                            self.dispatch_post(payload, content, file);
                             return;
                         }
                         Err(e) => e.into(),

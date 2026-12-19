@@ -814,7 +814,8 @@ impl App {
 
     fn header(&mut self, ui: &mut eg::Ui, p: Palette, narrow: bool, members: bool) {
         let dm = flag(&self.active, "is_dm");
-        let voice_ok = self.active["code"].is_string()
+        let voice_ok = self.retry.is_none()
+            && self.active["code"].is_string()
             && self.active["voice_enabled"] != 0
             && self.active["voice_enabled"] != false;
         let voice = self.call.is_some();

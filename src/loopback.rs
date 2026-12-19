@@ -483,6 +483,9 @@ fn native_dm_round_trip() {
     let original = format!("private hello 👋 {}", std::process::id());
     a.draft = original.clone();
     a.submit();
+    until(&mut a, "encrypted message confirmed", |a| {
+        !a.outbox.has_work()
+    });
     until(&mut b, "decrypted text", |b| {
         b.messages.iter().any(|m| dm::readable(m) == original)
     });
@@ -510,6 +513,7 @@ fn native_dm_round_trip() {
     b.submit();
     until(&mut b, "private upload", |b| !b.files.busy());
     assert!(b.files.note.is_empty(), "{}", b.files.note);
+    until(&mut b, "encrypted file confirmed", |b| !b.outbox.has_work());
     let sent = |m: &&Value| {
         m["reply_to"] == message_id && dm::readable(m).starts_with("picture attached\n")
     };
@@ -974,6 +978,9 @@ fn native_edited_image_uploads() {
         a.submit();
         until(&mut a, "image upload", |app| !app.files.busy());
         assert!(a.files.note.is_empty(), "{}", a.files.note);
+        until(&mut a, "edited picture confirmed", |app| {
+            !app.outbox.has_work()
+        });
         until(&mut b, "edited picture received", |app| {
             app.messages
                 .iter()

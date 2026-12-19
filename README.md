@@ -42,6 +42,8 @@ To measure feed performance locally, run `cargo test --locked bench_feed -- --ig
 
 Haven Native keeps your current view and unsent drafts in memory while it reconnects. You can keep typing or choose **Retry now**. The client checks the existing session and refreshes the channel list before sending is available. Calls and screen sharing stay stopped. A server sign-out, revoked session or ban clears the session and local work. Closing the app also discards drafts.
 
+If a message was in flight when the network dropped, check the conversation before sending it again. **Delivery unconfirmed** offers **Restore draft** once your composer is clear, or **Dismiss**. Haven Native keeps a limited number of recent unconfirmed messages in memory. It checks matching replies from the server, including encrypted messages, without automatically resending anything.
+
 ## Edit an image before sending
 
 In development builds, attach or drop a picture, or use **Ctrl+Shift+I** (**⌘+Shift+I** on macOS) to paste one. Click the thumbnail or **Edit**.

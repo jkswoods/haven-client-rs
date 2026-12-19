@@ -142,8 +142,7 @@ impl App {
                 self.status = e.into();
                 return;
             }
-            self.feedback.sending(crate::s(&payload, "code"), false);
-            self.emit("send-message", payload);
+            self.dispatch_post(payload, content.to_owned(), None);
         }
         self.nav.reply = None;
         self.nav.scroll_latest = true;
@@ -156,6 +155,7 @@ impl App {
         }
     }
     fn compose(&mut self, ui: &mut eg::Ui, p: Palette) {
+        self.unconfirmed(ui, p);
         if !self.status.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button("×").clicked() {
@@ -754,6 +754,7 @@ impl App {
             self.latest(ui, p, result.inner);
         }
         if result.remaining < 5.
+            && self.retry.is_none()
             && !self.nav.loading
             && ctx.input(|i| i.focused)
             && ctx.memory(|m| m.top_modal_layer().is_none())

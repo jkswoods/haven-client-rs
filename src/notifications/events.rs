@@ -131,8 +131,6 @@ pub struct Ring {
 pub struct Feedback {
     mutes: Mutes,
     recent: VecDeque<(String, i64)>,
-    // Only the channel and action are retained while awaiting the send echo.
-    sent: VecDeque<(String, Instant, Cue)>,
     queue: VecDeque<Cue>,
     last_call: Option<Call>,
     rings: VecDeque<Ring>,
@@ -175,16 +173,6 @@ impl Feedback {
     }
     pub fn drain(&mut self) -> impl Iterator<Item = Cue> + '_ {
         self.queue.drain(..)
-    }
-    pub fn sending(&mut self, code: &str, attachment: bool) {
-        if self.sent.len() >= 16 {
-            self.sent.pop_front();
-        }
-        self.sent.push_back((
-            code.into(),
-            Instant::now(),
-            if attachment { Cue::Upload } else { Cue::Sent },
-        ));
     }
     pub fn finish(&mut self, code: &str) {
         self.rings.retain(|r| r.code != code);
@@ -241,13 +229,6 @@ impl Feedback {
         }
         self.recent.push_back((code.into(), id));
         if sender == own {
-            self.sent
-                .retain(|(_, created, _)| created.elapsed() < Duration::from_secs(45));
-            if let Some(at) = self.sent.iter().position(|(room, _, _)| room == code) {
-                if let Some((_, _, cue)) = self.sent.remove(at) {
-                    self.queue(cue);
-                }
-            }
             return false;
         }
         sender > 0
@@ -432,10 +413,16 @@ mod tests {
         let mut app = session();
         let own = |id| json!({"channelCode":"main","message":{"id":id,"user_id":1,"content":"ok"}});
         assert_eq!(event(&mut app, own(7)), None);
-        app.feedback.sending("main", true);
+        app.dispatch_post(
+            json!({"code":"main","content":"ok"}),
+            "".into(),
+            Some(std::sync::Arc::new(crate::files::Pending::Pasted(
+                std::sync::Arc::from([1]),
+            ))),
+        );
         assert_eq!(event(&mut app, own(8)), Some(Cue::Upload));
         assert_eq!(event(&mut app, own(8)), None);
-        app.feedback.sending("main", false);
+        app.dispatch_post(json!({"code":"main","content":"ok"}), "ok".into(), None);
         assert_eq!(event(&mut app, own(9)), Some(Cue::Sent));
     }
     #[test]

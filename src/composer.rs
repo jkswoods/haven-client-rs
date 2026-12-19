@@ -294,148 +294,163 @@ impl App {
             .corner_radius(13)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.;
-                    let clip = ui
-                        .add_enabled_ui(enabled, |ui| {
-                            w::tool_at(
-                                ui,
-                                p,
-                                i::CIRCLE_PLUS,
-                                &format!(
-                                    "Attach a file  ·  Right-click for more\nPaste image  {}",
-                                    w::shortcut("Shift + I")
-                                ),
-                                false,
-                                33.,
-                                22.,
-                                p.secondary,
-                            )
-                        })
-                        .inner;
-                    if clip.clicked() {
-                        choose_file = true
-                    }
-                    clip.context_menu(|ui| {
-                        if ui.button("Attach file…").clicked() {
-                            choose_file = true;
-                            ui.close_menu()
-                        }
-                        if ui
-                            .button(format!("Paste image    {}", w::shortcut("Shift + I")))
-                            .clicked()
-                        {
-                            paste = true;
-                            ui.close_menu()
-                        }
-                    });
-                    let width = (ui.available_width() - 90.).max(48.);
-                    let editor = eg::ScrollArea::vertical()
-                        .id_salt(("input", id))
-                        .max_height(132.)
-                        .min_scrolled_height(31.)
-                        .max_width(width)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            let mut decor = rich::Decor::default();
-                            let mut layout = |ui: &eg::Ui, text: &str, width: f32| {
-                                let (g, d) =
-                                    rich::layout(ui, &self.media, text, p, 15., width, true);
-                                decor = d;
-                                g
-                            };
-                            let edit = eg::TextEdit::multiline(&mut self.draft)
-                                .id(id)
-                                .desired_rows(1)
-                                .desired_width(width - 6.)
-                                .frame(false)
-                                .font(eg::FontId::proportional(15.))
-                                .return_key(eg::KeyboardShortcut::new(
-                                    eg::Modifiers::SHIFT,
-                                    eg::Key::Enter,
-                                ))
-                                .hint_text(format!("Message {}", title(&self.active)))
-                                .margin(eg::Margin::symmetric(3, 6))
-                                .layouter(&mut layout)
-                                .show(ui);
-                            if !self.draft.is_empty() {
-                                decor.paint(
+                // Match the attachment button, gap, right controls and edit margins.
+                // Measure once and hand the same galley to the editor on clean frames.
+                let wrap = (ui.available_width() - 33. - 4. - 90. - 6.).max(42.);
+                let (galley, mut decor) =
+                    rich::layout(ui, &self.media, &self.draft, p, 15., wrap, true);
+                let height = (galley.size().y + 12.).ceil().clamp(34., 132.);
+                let mut measured = Some(galley);
+                ui.allocate_ui_with_layout(
+                    eg::vec2(ui.available_width(), height),
+                    eg::Layout::left_to_right(eg::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        let clip = ui
+                            .add_enabled_ui(enabled, |ui| {
+                                w::tool_at(
                                     ui,
-                                    &self.media,
-                                    &edit.galley,
-                                    edit.galley_pos,
-                                    edit.text_clip_rect,
+                                    p,
+                                    i::CIRCLE_PLUS,
+                                    &format!(
+                                        "Attach a file  ·  Right-click for more\nPaste image  {}",
+                                        w::shortcut("Shift + I")
+                                    ),
                                     false,
-                                );
+                                    33.,
+                                    22.,
+                                    p.secondary,
+                                )
+                            })
+                            .inner;
+                        if clip.clicked() {
+                            choose_file = true
+                        }
+                        clip.context_menu(|ui| {
+                            if ui.button("Attach file…").clicked() {
+                                choose_file = true;
+                                ui.close_menu()
                             }
-                            edit.response
-                        })
-                        .inner;
-                    if editor.changed()
-                        && !self.draft.is_empty()
-                        && self
-                            .nav
-                            .sent_typing
-                            .is_none_or(|t| t.elapsed() > Duration::from_secs(2))
-                    {
-                        self.emit("typing", json!({"code":self.active["code"]}));
-                        self.nav.sent_typing = Some(Instant::now());
-                    }
-                    if self.nav.composer_focus && available {
-                        editor.request_focus();
-                        self.nav.composer_focus = false
-                    }
-                    if w::tool_at(
-                        ui,
-                        p,
-                        i::SMILE,
-                        &format!("Emoji   {}", w::shortcut("E")),
-                        self.picker.visible(),
-                        32.,
-                        21.,
-                        p.secondary,
-                    )
-                    .clicked()
-                    {
-                        self.picker.open(Target::Message)
-                    }
-                    let ready = enabled
-                        && self.retry.is_none()
-                        && (!self.draft.trim().is_empty() || self.files.pending.is_some());
-                    let (rect, r) = ui.allocate_exact_size(
-                        eg::Vec2::splat(34.),
-                        if ready {
-                            eg::Sense::click()
-                        } else {
-                            eg::Sense::hover()
-                        },
-                    );
-                    ui.painter().rect_filled(
-                        rect,
-                        9,
-                        if ready {
-                            if r.hovered() {
-                                p.accent.gamma_multiply(0.85)
+                            if ui
+                                .button(format!("Paste image    {}", w::shortcut("Shift + I")))
+                                .clicked()
+                            {
+                                paste = true;
+                                ui.close_menu()
+                            }
+                        });
+                        let width = (ui.available_width() - 90.).max(48.);
+                        let editor = eg::ScrollArea::vertical()
+                            .id_salt(("input", id))
+                            .max_height(height)
+                            .min_scrolled_height(height)
+                            .max_width(width)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let mut layout = |ui: &eg::Ui, text: &str, width: f32| {
+                                    if let Some(galley) =
+                                        measured.take().filter(|_| (width - wrap).abs() < 0.25)
+                                    {
+                                        return galley;
+                                    }
+                                    let (g, d) =
+                                        rich::layout(ui, &self.media, text, p, 15., width, true);
+                                    decor = d;
+                                    g
+                                };
+                                let edit = eg::TextEdit::multiline(&mut self.draft)
+                                    .id(id)
+                                    .desired_rows(1)
+                                    .desired_width(width - 6.)
+                                    .frame(false)
+                                    .font(eg::FontId::proportional(15.))
+                                    .return_key(eg::KeyboardShortcut::new(
+                                        eg::Modifiers::SHIFT,
+                                        eg::Key::Enter,
+                                    ))
+                                    .hint_text(format!("Message {}", title(&self.active)))
+                                    .margin(eg::Margin::symmetric(3, 6))
+                                    .layouter(&mut layout)
+                                    .show(ui);
+                                if !self.draft.is_empty() {
+                                    decor.paint(
+                                        ui,
+                                        &self.media,
+                                        &edit.galley,
+                                        edit.galley_pos,
+                                        edit.text_clip_rect,
+                                        false,
+                                    );
+                                }
+                                edit.response
+                            })
+                            .inner;
+                        if editor.changed()
+                            && !self.draft.is_empty()
+                            && self
+                                .nav
+                                .sent_typing
+                                .is_none_or(|t| t.elapsed() > Duration::from_secs(2))
+                        {
+                            self.emit("typing", json!({"code":self.active["code"]}));
+                            self.nav.sent_typing = Some(Instant::now());
+                        }
+                        if self.nav.composer_focus && available {
+                            editor.request_focus();
+                            self.nav.composer_focus = false
+                        }
+                        if w::tool_at(
+                            ui,
+                            p,
+                            i::SMILE,
+                            &format!("Emoji   {}", w::shortcut("E")),
+                            self.picker.visible(),
+                            32.,
+                            21.,
+                            p.secondary,
+                        )
+                        .clicked()
+                        {
+                            self.picker.open(Target::Message)
+                        }
+                        let ready = enabled
+                            && self.retry.is_none()
+                            && (!self.draft.trim().is_empty() || self.files.pending.is_some());
+                        let (rect, r) = ui.allocate_exact_size(
+                            eg::Vec2::splat(34.),
+                            if ready {
+                                eg::Sense::click()
                             } else {
-                                p.accent
-                            }
-                        } else {
-                            p.hover
-                        },
-                    );
-                    w::icon(
-                        ui.painter(),
-                        rect.center(),
-                        i::SEND_HORIZONTAL,
-                        18.,
-                        if ready { p.on_accent } else { p.muted },
-                    );
-                    if ready {
-                        send = w::hand(r)
-                            .on_hover_text("Send · Enter\nNew line · Shift + Enter")
-                            .clicked();
-                    }
-                });
+                                eg::Sense::hover()
+                            },
+                        );
+                        ui.painter().rect_filled(
+                            rect,
+                            9,
+                            if ready {
+                                if r.hovered() {
+                                    p.accent.gamma_multiply(0.85)
+                                } else {
+                                    p.accent
+                                }
+                            } else {
+                                p.hover
+                            },
+                        );
+                        w::icon(
+                            ui.painter(),
+                            rect.center(),
+                            i::SEND_HORIZONTAL,
+                            18.,
+                            if ready { p.on_accent } else { p.muted },
+                        );
+                        if ready {
+                            send = w::hand(r)
+                                .on_hover_text("Send · Enter\nNew line · Shift + Enter")
+                                .clicked();
+                        }
+                    },
+                );
             });
         if (choose_file || paste) && self.files.pending.is_some() {
             self.status = "Remove your current attachment before adding another.".into();
@@ -471,4 +486,43 @@ fn completion_replaces_unicode_selection_only() {
     assert_eq!(cursor(&ctx, eg::Id::new(1), &text), 7..7);
     assert!(partial("https://", 8).is_none());
     assert!(partial("mail@x", 6).is_none());
+}
+
+#[test]
+fn narrow_composer_grows_for_wrapping_and_stops_before_the_feed_disappears() {
+    let ctx = eg::Context::default();
+    crate::theme::fonts(&ctx);
+    let mut app = App::default();
+    let mut measure = |text: &str| {
+        app.draft = text.into();
+        let mut height = 0.;
+        let _ = ctx.run(
+            eg::RawInput {
+                screen_rect: Some(eg::Rect::from_min_size(
+                    eg::Pos2::ZERO,
+                    eg::vec2(422., 480.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                eg::CentralPanel::default().show(ctx, |ui| {
+                    height = ui
+                        .scope(|ui| app.input_bar(ui, Palette::default()))
+                        .response
+                        .rect
+                        .height();
+                });
+            },
+        );
+        height
+    };
+    let line = measure("Hello");
+    let wrapped = measure("I’ve got the first round. See you there!");
+    let many = measure(&"A few more words\n".repeat(30));
+    assert!(
+        wrapped > line + 9. && wrapped < line + 56.,
+        "{line} {wrapped}"
+    );
+    assert!(many > wrapped && many < 166., "{many}");
+    assert_eq!(measure("Hello"), line);
 }

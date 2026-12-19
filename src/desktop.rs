@@ -1179,6 +1179,7 @@ fn busy(app: &App) -> bool {
     app.call.is_some()
         || !app.draft.is_empty()
         || !app.nav.drafts.is_empty()
+        || app.outbox.has_work()
         || app.files.pending.is_some()
         || !app.files.attachments.is_empty()
         || app.files.busy()

@@ -72,6 +72,7 @@ impl App {
         self.devices.close();
         self.media.suspend();
         self.return_upload();
+        self.outbox.uncertain();
         self.people.clear();
         self.profiles = Default::default();
         self.nav.typing.clear();

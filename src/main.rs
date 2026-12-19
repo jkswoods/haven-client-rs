@@ -14,6 +14,7 @@ mod media;
 mod media_ui;
 mod messages;
 mod notifications;
+mod outbox;
 mod people;
 mod picture;
 mod protocol;
@@ -78,6 +79,7 @@ struct App {
     nav: chat::State,
     feed: messages::Timeline,
     feedback: notifications::Feedback,
+    outbox: outbox::Outbox,
     board: sounds::Board,
     addons: extensions::Manager,
     applied: Option<theme::Palette>,
