@@ -7,6 +7,28 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Stock Haven accepts 15 Socket.IO connections per IP per minute.
+/// Wait between scenarios so a multi-user call is never split across
+/// windows, and the wait stays outside each scenario's own deadline.
+pub(crate) fn reserve_sockets(count: usize) {
+    use std::sync::Mutex;
+    static WINDOW: Mutex<(Option<Instant>, usize)> = Mutex::new((None, 0));
+    const INTERVAL: Duration = Duration::from_secs(62);
+    let mut window = WINDOW.lock().unwrap();
+    if let Some(since) = window.0 {
+        if window.1 + count > 15 {
+            std::thread::sleep(INTERVAL.saturating_sub(since.elapsed()));
+            window.0 = None;
+        } else if since.elapsed() >= INTERVAL {
+            window.0 = None;
+        }
+    }
+    if window.0.is_none() {
+        *window = (Some(Instant::now()), 0);
+    }
+    window.1 += count;
+}
+
 fn wait(rx: &Receiver<Event>, event: &str, matches: impl Fn(&Value) -> bool) -> Value {
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
@@ -28,6 +50,7 @@ fn wait(rx: &Receiver<Event>, event: &str, matches: impl Fn(&Value) -> bool) -> 
 #[test]
 #[ignore = "requires a disposable Haven server on loopback"]
 fn native_text_round_trip() {
+    reserve_sockets(1);
     let port = std::env::var("HAVEN_TEST_PORT")
         .unwrap()
         .parse::<u16>()
@@ -152,6 +175,7 @@ impl Endpoint {
 #[test]
 #[ignore = "requires two disposable accounts and a loopback-only Haven voice server"]
 fn native_voice_round_trip() {
+    reserve_sockets(2);
     let mut a = Endpoint::join("HAVEN_TEST_LOGIN");
     let start = Instant::now();
     while !a.voice.snapshot().joined {
@@ -541,6 +565,7 @@ fn until(a: &mut super::App, label: &str, condition: impl Fn(&mut super::App) ->
 #[test]
 #[ignore = "requires two disposable accounts with DM and key storage enabled"]
 fn native_dm_round_trip() {
+    reserve_sockets(3);
     use super::{dm, files};
     let mut a = desktop_fixture("HAVEN_TEST_LOGIN");
     let mut b = desktop_fixture("HAVEN_TEST_SECOND");
@@ -637,6 +662,7 @@ fn native_dm_round_trip() {
 #[test]
 #[ignore = "requires a loopback channel with full member visibility, server art, a custom emoji and two test accounts"]
 fn native_member_and_media_round_trip() {
+    reserve_sockets(2);
     use super::{eg, media::Load, people::Status};
     let ctx = eg::Context::default();
     let mut a = desktop_fixture("HAVEN_TEST_LOGIN");
@@ -698,6 +724,7 @@ fn native_member_and_media_round_trip() {
 #[test]
 #[ignore = "needs three disposable loopback accounts with group DMs enabled"]
 fn native_group_round_trip() {
+    reserve_sockets(4);
     use super::{dm, files, flag, s};
     let mut a = desktop_fixture("HAVEN_TEST_LOGIN");
     let mut b = desktop_fixture("HAVEN_TEST_SECOND");
@@ -796,6 +823,7 @@ fn native_group_round_trip() {
 #[test]
 #[ignore = "needs two loopback accounts and screen sharing enabled in the test voice channel"]
 fn native_screen_round_trip() {
+    reserve_sockets(2);
     let ctx = crate::eg::Context::default();
     let mut host = Endpoint::join("HAVEN_TEST_LOGIN");
     let start = Instant::now();
@@ -864,6 +892,7 @@ fn native_screen_round_trip() {
 #[test]
 #[ignore = "uses three disposable loopback accounts and generated media"]
 fn native_concurrent_screens() {
+    reserve_sockets(3);
     let ctx = crate::eg::Context::default();
     let mut group = vec![Endpoint::join("HAVEN_TEST_LOGIN")];
     let pump = |group: &mut [Endpoint], stage: &str, test: fn(&[Endpoint]) -> bool| {
@@ -954,6 +983,7 @@ fn native_concurrent_screens() {
 #[test]
 #[ignore = "requires two disposable accounts with voice DMs and no external ICE"]
 fn native_incoming_call_and_cues() {
+    reserve_sockets(2);
     use super::notifications::Cue;
     let mut a = desktop_fixture("HAVEN_TEST_LOGIN");
     let mut b = desktop_fixture("HAVEN_TEST_SECOND");
@@ -1018,6 +1048,7 @@ fn native_incoming_call_and_cues() {
 #[test]
 #[ignore = "requires two disposable loopback accounts with uploads and DMs"]
 fn native_edited_image_uploads_and_voice_notes() {
+    reserve_sockets(2);
     use super::{dm, files, picture};
     let mut a = desktop_fixture("HAVEN_TEST_LOGIN");
     let mut b = desktop_fixture("HAVEN_TEST_SECOND");
@@ -1154,6 +1185,7 @@ fn native_edited_image_uploads_and_voice_notes() {
 #[test]
 #[ignore = "needs a disposable local Haven account"]
 fn native_reconnects_with_the_same_session_and_draft() {
+    reserve_sockets(2);
     let mut app = desktop_fixture("HAVEN_TEST_LOGIN");
     until(&mut app, "first channel", |a| a.connected && !a.nav.loading);
     let room = app.active["code"].clone();

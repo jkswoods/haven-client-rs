@@ -422,6 +422,7 @@ mod tests {
     #[test]
     #[ignore = "uses a disposable account and an isolated in-memory credential store"]
     fn native_resume_signin() {
+        crate::loopback::reserve_sockets(1);
         let port = std::env::var("HAVEN_TEST_PORT")
             .unwrap()
             .parse::<u16>()
