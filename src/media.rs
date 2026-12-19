@@ -844,6 +844,50 @@ mod stability {
     }
 
     #[test]
+    fn sticker_renders_as_a_texture_in_the_feed_and_when_restored() {
+        let ctx = eg::Context::default();
+        theme::fonts(&ctx);
+        let path = "/uploads/stickers/wave.webp";
+        let mut app = App {
+            draft: path.into(),
+            ..App::default()
+        };
+        let value = image(&ctx, [112, 90]);
+        let Cached::Movie(ref movie) = value else {
+            unreachable!()
+        };
+        let id = movie.frames[0].0.id();
+        let now = Instant::now();
+        app.media.store.get_mut().insert(
+            Key::Image(path.into(), None, files::STICKER_SIZE),
+            Entry {
+                value,
+                used: now,
+                created: now,
+            },
+        );
+        for restored in [false, true] {
+            let out = ctx.run(eg::RawInput::default(), |ctx| {
+                eg::CentralPanel::default().show(ctx, |ui| {
+                    let p = theme::Palette::default();
+                    if restored {
+                        app.input_bar(ui, p);
+                    } else {
+                        app.message_content(ui, p, &json!({"content":path}), 15.);
+                    }
+                });
+            });
+            assert!(!out
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, eg::Shape::Text(t) if t.galley.text().contains(path))));
+            assert!(ctx.tessellate(out.shapes, out.pixels_per_point).iter().any(|p| matches!(
+                &p.primitive, eg::epaint::Primitive::Mesh(m) if m.texture_id == id && !m.vertices.is_empty()
+            )));
+        }
+    }
+
+    #[test]
     fn previews_never_move_the_next_message() {
         let ctx = eg::Context::default();
         theme::fonts(&ctx);

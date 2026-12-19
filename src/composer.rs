@@ -252,6 +252,10 @@ impl App {
             && !self.files.picture.open()
             && !self.board.open
             && !self.addons.open;
+        if self.files.pending.is_none() && crate::files::sticker(self.draft.trim()) {
+            self.sticker_draft(ui, p, available);
+            return;
+        }
         // Pressing a suggestion temporarily removes focus from the editor.
         // Keep it present until the matching pointer-up can select the row.
         let selecting = std::mem::take(&mut self.options.slash.selecting);

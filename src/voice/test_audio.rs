@@ -191,6 +191,8 @@ fn monitor(
 ) -> Result<(), String> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     let mut monitor = Monitor::new();
+    #[cfg(test)]
+    let mut sample = 0;
     controls.mixer.lock().unwrap().preview.reserve(FRAME * 4);
     let _output = (!devices.simulated())
         .then(|| audio::output(controls.clone(), &devices.output))
@@ -211,7 +213,9 @@ fn monitor(
         #[cfg(test)]
         let frame = if devices.simulated() {
             std::thread::sleep(Duration::from_millis(1));
-            Some(super::recording::tone(monitor.next * FRAME))
+            let block = super::recording::tone(sample);
+            sample += FRAME;
+            Some(block)
         } else {
             frame
         };
@@ -316,7 +320,9 @@ fn monitor_waits_exactly_two_seconds_and_remains_bounded() {
         input.push = true;
     }
     let mut monitor = Monitor::new();
-    let first = super::recording::tone(0);
+    // The fixture deliberately starts with a quarter-second of silence.
+    let first = super::recording::tone(RATE as usize / 4);
+    assert!(first.iter().any(|v| v.abs() > 0.1));
     monitor.push(first, &controls);
     for _ in 1..DELAY {
         monitor.push([0.; FRAME], &controls);
@@ -328,6 +334,7 @@ fn monitor_waits_exactly_two_seconds_and_remains_bounded() {
     let mut expected = first;
     Processor::default().render(&mut expected, &controls, true);
     assert!(expected.iter().any(|v| v.abs() > 0.001));
+    assert_ne!(expected, first);
     assert!(controls
         .mixer
         .lock()
@@ -347,12 +354,25 @@ fn monitor_waits_exactly_two_seconds_and_remains_bounded() {
 fn monitoring_never_produces_a_saved_take_and_stops_on_close() {
     let devices = Devices {
         test_tone: true,
+        input: super::process::Input {
+            suppression: super::process::Suppression::Off,
+            push: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let test = Test::monitor(devices, 75, None);
     assert!(test.monitoring && test.microphone && !test.recording());
     let limit = Instant::now() + Duration::from_secs(4);
-    while test.controls.mixer.lock().unwrap().preview.is_empty() {
+    while !test
+        .controls
+        .mixer
+        .lock()
+        .unwrap()
+        .preview
+        .iter()
+        .any(|v| v.abs() > 0.001)
+    {
         assert!(Instant::now() < limit);
         std::thread::sleep(Duration::from_millis(5));
     }

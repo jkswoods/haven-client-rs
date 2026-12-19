@@ -139,7 +139,12 @@ impl Gallery {
         };
         r.widget_info(|| eg::WidgetInfo::labeled(eg::WidgetType::Button, r.enabled(), accessible));
         let mut retry = false;
-        match app.media.image(ui.ctx(), &item.thumb, None, 256, true) {
+        let size = if self.sticker {
+            crate::files::STICKER_SIZE
+        } else {
+            256
+        };
+        match app.media.image(ui.ctx(), &item.thumb, None, size, true) {
             Load::Ready(t) => {
                 let inset = area.shrink(if self.sticker { 9. } else { 2. });
                 let aspect = inset.size() / t.size_vec2();
@@ -359,6 +364,52 @@ impl Gallery {
 }
 
 impl App {
+    // Undo and delivery recovery return a normal message body. Show the same
+    // image as the picker and timeline, without exposing the upload path.
+    pub(super) fn sticker_draft(&mut self, ui: &mut eg::Ui, p: Palette, available: bool) {
+        let path = self.draft.trim().to_owned();
+        self.delivery_chips(ui, p);
+        ui.add_enabled_ui(available, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let (tile, response) =
+                    ui.allocate_exact_size(eg::Vec2::splat(56.), eg::Sense::click());
+                match self
+                    .media
+                    .image(ui.ctx(), &path, None, crate::files::STICKER_SIZE, true)
+                {
+                    Load::Ready(tex) => {
+                        let size = tex.size_vec2();
+                        let scale = tile.size() / size;
+                        let rect =
+                            eg::Rect::from_center_size(tile.center(), size * scale.x.min(scale.y));
+                        w::picture(ui.painter(), rect, &tex, 0);
+                    }
+                    Load::Waiting => w::icon(ui.painter(), tile.center(), i::IMAGES, 20., p.muted),
+                    Load::Failed(reason) => {
+                        w::icon(ui.painter(), tile.center(), i::REFRESH_CW, 20., p.muted);
+                        if w::hand(response).on_hover_text(reason).clicked() {
+                            self.media.retry(&path);
+                        }
+                    }
+                }
+                let send = w::hand(ui.button("Send sticker"));
+                if available && self.nav.composer_focus {
+                    send.request_focus();
+                    self.nav.composer_focus = false;
+                }
+                let remove = w::hand(ui.button("Remove"));
+                let cancel = remove.clicked()
+                    || available
+                        && (send.has_focus() || remove.has_focus())
+                        && ui.input_mut(|s| s.consume_key(eg::Modifiers::NONE, eg::Key::Escape));
+                if cancel || send.clicked() && self.send_sticker(&path) {
+                    self.draft.clear();
+                    self.nav.composer_focus = true;
+                }
+            });
+        });
+    }
+
     fn send_sticker(&mut self, path: &str) -> bool {
         if !crate::files::sticker(path)
             || !self.text_post()

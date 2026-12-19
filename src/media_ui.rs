@@ -222,7 +222,7 @@ impl App {
                             ui.ctx(),
                             &pic.url,
                             cipher,
-                            if sticker { 350 } else { 1536 },
+                            if sticker { files::STICKER_SIZE } else { 1536 },
                             visible,
                         )
                     };

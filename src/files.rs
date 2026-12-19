@@ -27,6 +27,7 @@ pub fn valid(path: &str) -> bool {
         })
 }
 
+pub(crate) const STICKER_SIZE: u32 = 350;
 pub(crate) fn sticker(path: &str) -> bool {
     path.starts_with("/uploads/stickers/") && valid(path) && image_path(path)
 }
