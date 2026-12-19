@@ -1,0 +1,1151 @@
+//! Each server has its own App, including socket, encryption state, media,
+//! extension processes and drafts. Only server bookmarks survive a restart.
+use crate::{
+    chat::preview,
+    configuration, eg, icons as i, protocol,
+    rooms::counter,
+    s,
+    theme::{bold, Palette},
+    title,
+    updates::Updater,
+    widgets as w, App, C, R,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+};
+
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+struct Server {
+    origin: String,
+    label: String,
+}
+#[derive(Default, Serialize, Deserialize)]
+struct Bookmarks {
+    servers: Vec<Server>,
+    current: String,
+}
+impl Bookmarks {
+    fn clean(&mut self) {
+        let mut seen = HashSet::new();
+        self.servers.retain_mut(|server| {
+            let Ok(origin) = protocol::origin(&server.origin) else {
+                return false;
+            };
+            server.origin = origin.clone();
+            server.label = clean_label(&server.label);
+            seen.insert(origin)
+        });
+        if !seen.contains(&self.current) {
+            self.current = self
+                .servers
+                .first()
+                .map(|s| s.origin.clone())
+                .unwrap_or_default()
+        }
+    }
+    fn load() -> Self {
+        let root = configuration();
+        let mut saved: Self = fs::read(root.join("servers.json"))
+            .ok()
+            .filter(|b| b.len() < 1_000_000)
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        if saved.servers.is_empty() {
+            if let Ok(origin) = fs::read_to_string(root.join("server")) {
+                saved.servers.push(Server {
+                    origin,
+                    label: String::new(),
+                });
+            }
+        }
+        saved.clean();
+        saved
+    }
+    fn put(&mut self, origin: &str, label: &str) -> bool {
+        let Ok(origin) = protocol::origin(origin) else {
+            return false;
+        };
+        let name = clean_label(label);
+        let mut changed = self.current != origin;
+        self.current = origin.clone();
+        if let Some(server) = self.servers.iter_mut().find(|s| s.origin == origin) {
+            if !name.is_empty() && server.label != name {
+                server.label = name;
+                changed = true;
+            }
+        } else {
+            self.servers.push(Server {
+                origin,
+                label: name,
+            });
+            changed = true;
+        }
+        changed
+    }
+    fn save(&self) -> std::io::Result<()> {
+        let root = configuration();
+        fs::create_dir_all(&root)?;
+        let path = root.join("servers.json");
+        let temp = root.join("servers.json.tmp");
+        fs::write(&temp, serde_json::to_vec(self)?)?;
+        fs::rename(temp, path)?;
+        // Keep the previous client's single-server preference in sync.
+        fs::write(root.join("server"), &self.current)
+    }
+}
+fn clean_label(v: &str) -> String {
+    v.trim()
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        .take(55)
+        .collect()
+}
+impl Server {
+    fn name(&self) -> &str {
+        if self.label.is_empty() {
+            self.origin
+                .split_once("://")
+                .map_or(&self.origin, |(_, v)| v)
+        } else {
+            &self.label
+        }
+    }
+}
+#[derive(Default)]
+struct Jump {
+    open: bool,
+    query: String,
+    selected: usize,
+    focus: bool,
+}
+#[derive(Default)]
+struct Join {
+    open: bool,
+    origin: String,
+    error: String,
+    focus: bool,
+}
+#[derive(Clone, PartialEq, Default)]
+struct Location {
+    host: String,
+    room: String,
+}
+#[derive(Default)]
+struct History {
+    locations: Vec<Location>,
+    index: usize,
+}
+impl History {
+    fn visit(&mut self, place: Location) {
+        if place.host.is_empty() || self.locations.get(self.index) == Some(&place) {
+            return;
+        }
+        self.locations.truncate(self.index + 1);
+        self.locations.push(place);
+        if self.locations.len() > 64 {
+            self.locations.remove(0);
+        }
+        self.index = self.locations.len() - 1;
+    }
+    fn can(&self, delta: isize) -> bool {
+        self.index
+            .checked_add_signed(delta)
+            .is_some_and(|n| n < self.locations.len())
+    }
+    fn step(&mut self, delta: isize) -> Option<Location> {
+        if !self.can(delta) {
+            return None;
+        }
+        self.index = self.index.checked_add_signed(delta)?;
+        self.locations.get(self.index).cloned()
+    }
+}
+pub struct Desktop {
+    pub active: App,
+    parked: HashMap<String, App>,
+    current: String,
+    saved: Bookmarks,
+    images: HashMap<String, eg::TextureHandle>,
+    art: eg::TextureHandle,
+    badge: eg::TextureHandle,
+    history: History,
+    jump: Jump,
+    join: Join,
+    settings: bool,
+    forget: Option<String>,
+    updates: Updater,
+}
+impl Desktop {
+    pub fn new(art: eg::TextureHandle, badge: eg::TextureHandle) -> Self {
+        let saved = Bookmarks::load();
+        let current = saved.current.clone();
+        let active = App {
+            host: current.clone(),
+            host_fixed: !current.is_empty(),
+            art: Some(art.clone()),
+            ..Default::default()
+        };
+        Self {
+            active,
+            current,
+            saved,
+            art,
+            badge,
+            images: Default::default(),
+            parked: Default::default(),
+            history: Default::default(),
+            jump: Default::default(),
+            join: Default::default(),
+            settings: false,
+            forget: None,
+            updates: Default::default(),
+        }
+    }
+    fn save(&mut self) {
+        if self.saved.save().is_err() {
+            self.active.status = "Couldn’t save the server list locally.".into()
+        }
+    }
+    fn session(&self, host: &str) -> Option<&App> {
+        if self.current == host {
+            Some(&self.active)
+        } else {
+            self.parked.get(host)
+        }
+    }
+    fn switch(&mut self, host: String) {
+        if host == self.current {
+            return;
+        }
+        let next = self.parked.remove(&host).unwrap_or_else(|| App {
+            host: host.clone(),
+            host_fixed: !host.is_empty(),
+            art: Some(self.art.clone()),
+            ..App::default()
+        });
+        let mut previous = std::mem::replace(&mut self.active, next);
+        previous.applied = None;
+        previous.password.clear();
+        previous.devices.close();
+        if let Some(c) = &previous.call {
+            c.audio.hold(false)
+        }
+        if !self.current.is_empty() && (previous.connected || previous.rx.is_some()) {
+            self.parked.insert(self.current.clone(), previous);
+        }
+        self.current = host;
+        self.active.applied = None;
+        self.active.nav.narrow = false;
+        if self.active.call.is_none() {
+            self.active.devices = Default::default()
+        }
+        if !self.current.is_empty() && self.saved.current != self.current {
+            self.saved.current = self.current.clone();
+            self.save();
+        }
+    }
+    fn go(&mut self, place: Location) {
+        self.switch(place.host);
+        if let Some(ch) = self
+            .active
+            .channels
+            .iter()
+            .find(|c| c["code"] == place.room && c["code"] != self.active.active["code"])
+        {
+            self.active.select(ch.clone());
+        }
+    }
+    fn remove(&mut self, host: &str) {
+        self.saved.servers.retain(|s| s.origin != host);
+        self.saved.clean();
+        self.parked.remove(host);
+        self.images.remove(host);
+        if self.current == host {
+            self.active.disconnect();
+            self.switch(self.saved.current.clone());
+        }
+        self.history = Default::default();
+        self.save();
+    }
+    fn poll(&mut self, ctx: &eg::Context) {
+        self.active.pump(ctx);
+        self.active.voice_keys(ctx, true);
+        for app in self.parked.values_mut() {
+            app.pump(ctx);
+            app.voice_keys(ctx, false);
+        }
+        self.active.nav.other_voice = self.parked.values().any(|a| a.call.is_some());
+        if self.active.connected {
+            self.current = self.active.host.clone();
+            self.active.host_fixed = true;
+            if self.saved.put(&self.current, &self.active.nav.server) {
+                self.save();
+            }
+            self.history.visit(Location {
+                host: self.current.clone(),
+                room: s(&self.active.active, "code").into(),
+            });
+        }
+        for app in std::iter::once(&self.active).chain(self.parked.values()) {
+            if let Some(tex) = app.profile_picture(ctx, &app.nav.icon, 128) {
+                self.images.insert(app.host.clone(), tex);
+            } else if app.connected && !app.nav.server.is_empty() && app.nav.icon.is_empty() {
+                self.images.remove(&app.host);
+            }
+        }
+        self.updates.poll(ctx);
+    }
+    fn open_join(&mut self) {
+        self.join = Join {
+            open: true,
+            focus: true,
+            ..Default::default()
+        }
+    }
+    fn toggle_jump(&mut self) {
+        self.jump = Jump {
+            open: !self.jump.open,
+            focus: true,
+            ..Default::default()
+        }
+    }
+    fn add(&mut self) {
+        match protocol::origin(&self.join.origin) {
+            Ok(host) => {
+                self.join = Default::default();
+                if self.saved.put(&host, "") {
+                    self.save()
+                }
+                self.switch(host)
+            }
+            Err(e) => self.join.error = e,
+        }
+    }
+    fn rail(&mut self, ctx: &eg::Context, p: Palette) {
+        let mut pick = None;
+        let mut forget = None;
+        eg::SidePanel::left("servers")
+            .exact_width(68.)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(eg::Frame::new().fill(p.rail))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 3.;
+                let (rect, r) = ui.allocate_exact_size(eg::vec2(68., 55.), eg::Sense::click());
+                let home = eg::Rect::from_center_size(rect.center(), eg::Vec2::splat(43.));
+                w::picture(
+                    ui.painter(),
+                    home,
+                    &self.badge,
+                    if r.hovered() { 12 } else { 19 },
+                );
+                if w::hand(r)
+                    .on_hover_text("Switch servers and channels")
+                    .clicked()
+                {
+                    self.toggle_jump()
+                }
+                let (line, _) = ui.allocate_exact_size(eg::vec2(68., 6.), eg::Sense::hover());
+                ui.painter().hline(
+                    (line.center().x - 15.)..=(line.center().x + 15.),
+                    line.center().y,
+                    w::stroke(p),
+                );
+                eg::ScrollArea::vertical()
+                    .id_salt("server-list")
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(eg::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        for server in &self.saved.servers {
+                            let current = self.current == server.origin;
+                            let session = self.session(&server.origin);
+                            let voice = session.is_some_and(|s| s.call.is_some());
+                            let connected = session.is_some_and(|s| s.connected);
+                            let unread = session.map_or(0, |a| {
+                                a.channels
+                                    .iter()
+                                    .filter_map(|c| c["unreadCount"].as_u64())
+                                    .fold(0u64, u64::saturating_add)
+                            });
+                            let (rect, r) =
+                                ui.allocate_exact_size(eg::vec2(68., 51.), eg::Sense::click());
+                            let icon =
+                                eg::Rect::from_center_size(rect.center(), eg::Vec2::splat(45.));
+                            let active = r.hovered() || current || r.has_focus();
+                            let radius = if active { 14 } else { 23 };
+                            if current || unread > 0 || r.hovered() {
+                                let marker = eg::Rect::from_center_size(
+                                    rect.left_center(),
+                                    eg::vec2(
+                                        7.,
+                                        if current {
+                                            34.
+                                        } else if r.hovered() {
+                                            20.
+                                        } else {
+                                            8.
+                                        },
+                                    ),
+                                );
+                                ui.painter().rect_filled(
+                                    marker,
+                                    4,
+                                    if current { p.accent } else { p.text },
+                                );
+                            }
+                            if let Some(tex) = self.images.get(&server.origin) {
+                                w::picture(ui.painter(), icon, tex, radius);
+                            } else {
+                                let name = server.name();
+                                let initials = name
+                                    .split_whitespace()
+                                    .filter_map(|w| w.chars().next())
+                                    .take(2)
+                                    .collect::<String>()
+                                    .to_uppercase();
+                                ui.painter().rect_filled(
+                                    icon,
+                                    radius,
+                                    if active { p.accent } else { p.input },
+                                );
+                                ui.painter().text(
+                                    icon.center(),
+                                    eg::Align2::CENTER_CENTER,
+                                    initials,
+                                    eg::FontId::new(17., eg::FontFamily::Name("Semibold".into())),
+                                    if active { p.on_accent } else { p.text },
+                                );
+                            }
+                            if unread > 0 {
+                                counter(
+                                    ui,
+                                    icon.right_bottom() - eg::vec2(-3., 5.),
+                                    unread,
+                                    C::from_rgb(36, 15, 20),
+                                    p.danger,
+                                );
+                            }
+                            if voice {
+                                let at = icon.right_top() + eg::vec2(-3., 5.);
+                                ui.painter().circle_filled(at, 10., p.success);
+                                w::icon(ui.painter(), at, i::VOLUME_2, 13., p.on_accent);
+                            }
+                            let r = w::hand(r).on_hover_text(format!(
+                                "{}\n{}\n{}",
+                                server.name(),
+                                server.origin,
+                                if connected { "Connected" } else { "Sign in" }
+                            ));
+                            if r.clicked() {
+                                pick = Some(server.origin.clone())
+                            }
+                            r.context_menu(|ui| {
+                                ui.label(bold(server.name(), 14.));
+                                ui.separator();
+                                if ui.button("Copy address").clicked() {
+                                    ui.ctx().copy_text(server.origin.clone());
+                                    ui.close_menu();
+                                }
+                                if ui
+                                    .button(R::new("Remove server…").color(p.danger))
+                                    .clicked()
+                                {
+                                    forget = Some(server.origin.clone());
+                                    ui.close_menu();
+                                }
+                            });
+                        }
+                        let (area, r) =
+                            ui.allocate_exact_size(eg::vec2(68., 52.), eg::Sense::click());
+                        let button =
+                            eg::Rect::from_center_size(area.center(), eg::Vec2::splat(44.));
+                        ui.painter().rect_filled(
+                            button,
+                            if r.hovered() { 14 } else { 23 },
+                            if r.hovered() { p.accent } else { p.input },
+                        );
+                        w::icon(
+                            ui.painter(),
+                            button.center(),
+                            i::PLUS,
+                            24.,
+                            if r.hovered() { p.on_accent } else { p.accent },
+                        );
+                        r.widget_info(|| {
+                            eg::WidgetInfo::labeled(eg::WidgetType::Button, true, "Add a server")
+                        });
+                        if w::hand(r).on_hover_text("Add a server").clicked() {
+                            self.open_join()
+                        }
+                    });
+            });
+        if let Some(host) = pick {
+            self.switch(host)
+        }
+        if let Some(host) = forget {
+            self.forget = Some(host)
+        }
+    }
+
+    fn bar(&mut self, ctx: &eg::Context, p: Palette) {
+        use eg::ViewportCommand as V;
+        let maximized = ctx.input(|s| s.viewport().maximized.unwrap_or(false));
+        let mut delta = 0;
+        let mac = cfg!(target_os = "macos");
+        let hot = ctx.memory(|m| m.top_modal_layer().is_none());
+        if hot && ctx.input_mut(|s| s.consume_key(eg::Modifiers::COMMAND, eg::Key::K)) {
+            self.toggle_jump()
+        }
+        if hot && ctx.input_mut(|s| s.consume_key(eg::Modifiers::COMMAND, eg::Key::Comma)) {
+            self.settings = true;
+        }
+        if hot && ctx.input_mut(|s| s.consume_key(eg::Modifiers::ALT, eg::Key::ArrowLeft)) {
+            delta = -1;
+        }
+        if hot && ctx.input_mut(|s| s.consume_key(eg::Modifiers::ALT, eg::Key::ArrowRight)) {
+            delta = 1;
+        }
+        eg::TopBottomPanel::top("title")
+            .exact_height(39.)
+            .show_separator_line(false)
+            .frame(eg::Frame::new().fill(p.rail))
+            .show(ctx, |ui| {
+                let rect = ui.max_rect();
+                let drag = ui.interact(rect, ui.id().with("drag"), eg::Sense::click_and_drag());
+                if drag.drag_started_by(eg::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(V::StartDrag);
+                }
+                if drag.double_clicked() {
+                    ctx.send_viewport_cmd(V::Maximized(!maximized));
+                }
+                let small = rect.width() < 690.;
+                let start = if mac { 80. } else { 13. };
+                let mut header = ui.new_child(
+                    eg::UiBuilder::new()
+                        .max_rect(rect.shrink2(eg::vec2(start, 0.)))
+                        .layout(eg::Layout::left_to_right(eg::Align::Center)),
+                );
+                header.spacing_mut().item_spacing.x = 1.;
+                for (step, g, name) in [(-1, i::ARROW_LEFT, "Back"), (1, i::ARROW_RIGHT, "Forward")]
+                {
+                    if header
+                        .add_enabled_ui(self.history.can(step), |ui| {
+                            w::tool_at(ui, p, g, name, false, 27., 16., p.muted)
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        delta = step
+                    }
+                }
+                let mut controls = ui.new_child(
+                    eg::UiBuilder::new()
+                        .id_salt("top-controls")
+                        .max_rect(rect.shrink2(eg::vec2(7., 0.)))
+                        .layout(eg::Layout::right_to_left(eg::Align::Center)),
+                );
+                controls.spacing_mut().item_spacing.x = 2.;
+                if !mac {
+                    for (g, label, command) in [
+                        (i::X, "Close", V::Close),
+                        (
+                            if maximized {
+                                i::SQUARE_STACK
+                            } else {
+                                i::SQUARE
+                            },
+                            if maximized { "Restore" } else { "Maximise" },
+                            V::Maximized(!maximized),
+                        ),
+                        (i::MINUS, "Minimise", V::Minimized(true)),
+                    ] {
+                        if w::tool_at(&mut controls, p, g, label, false, 32., 15., p.secondary)
+                            .clicked()
+                        {
+                            ctx.send_viewport_cmd(command)
+                        }
+                    }
+                    controls.add_space(9.);
+                }
+                if w::tool_at(
+                    &mut controls,
+                    p,
+                    i::SETTINGS,
+                    "Settings",
+                    self.settings,
+                    29.,
+                    16.,
+                    p.muted,
+                )
+                .clicked()
+                {
+                    self.settings = true
+                }
+                if self.active.connected
+                    && !small
+                    && w::tool_at(
+                        &mut controls,
+                        p,
+                        i::PALETTE,
+                        "Themes and plugins",
+                        self.active.addons.open,
+                        29.,
+                        16.,
+                        p.muted,
+                    )
+                    .clicked()
+                {
+                    self.active.addons.open = true;
+                }
+                let pending = self.updates.pending();
+                if w::tool_at(
+                    &mut controls,
+                    p,
+                    i::DOWNLOAD,
+                    if pending {
+                        "Update available"
+                    } else {
+                        "Check for updates"
+                    },
+                    pending,
+                    29.,
+                    16.,
+                    if pending { p.success } else { p.muted },
+                )
+                .clicked()
+                {
+                    self.updates.open = true;
+                }
+                let center = rect.center() - eg::vec2(if !mac && small { 26. } else { 0. }, 0.);
+                let width = if small {
+                    150.
+                } else {
+                    (rect.width() * 0.34).min(416.)
+                };
+                let search = eg::Rect::from_center_size(center, eg::vec2(width, 26.));
+                let r = ui.interact(search, ui.id().with("quick"), eg::Sense::click());
+                ui.painter()
+                    .rect_filled(search, 7, if r.hovered() { p.hover } else { p.nav });
+                ui.painter()
+                    .rect_stroke(search, 7, w::stroke(p), eg::StrokeKind::Inside);
+                w::icon(
+                    ui.painter(),
+                    search.left_center() + eg::vec2(16., 0.),
+                    i::SEARCH,
+                    14.,
+                    p.muted,
+                );
+                ui.painter().text(
+                    search.left_center() + eg::vec2(31., 0.),
+                    eg::Align2::LEFT_CENTER,
+                    if small {
+                        "Jump to…"
+                    } else {
+                        "Jump to a channel or server"
+                    },
+                    eg::FontId::proportional(12.5),
+                    p.muted,
+                );
+                if width > 252. {
+                    ui.painter().text(
+                        search.right_center() - eg::vec2(11., 0.),
+                        eg::Align2::RIGHT_CENTER,
+                        w::shortcut("K"),
+                        eg::FontId::proportional(11.),
+                        p.muted,
+                    );
+                }
+                if w::hand(r)
+                    .on_hover_text(format!("Quick switch   {}", w::shortcut("K")))
+                    .clicked()
+                {
+                    self.toggle_jump()
+                }
+            });
+        if let Some(place) = self.history.step(delta).filter(|_| delta != 0) {
+            self.go(place)
+        }
+        let other = self
+            .parked
+            .iter()
+            .find(|(_, app)| app.call.is_some())
+            .map(|(host, _)| host.clone());
+        if let Some(host) = other {
+            let mut jump = false;
+            eg::TopBottomPanel::top("other-voice")
+                .frame(
+                    eg::Frame::new()
+                        .fill(p.active)
+                        .inner_margin(eg::Margin::symmetric(12, 3)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let app = self.parked.get_mut(&host).unwrap();
+                        let call = app.call.as_ref().unwrap();
+                        let muted = call.audio.mute.load(std::sync::atomic::Ordering::Relaxed);
+                        if w::tool(
+                            ui,
+                            p,
+                            if muted { i::MIC_OFF } else { i::MIC },
+                            "Toggle mute",
+                            false,
+                        )
+                        .clicked()
+                        {
+                            call.mute(!muted);
+                        }
+                        let end = w::tool_at(
+                            ui,
+                            p,
+                            i::PHONE_OFF,
+                            "Leave voice",
+                            false,
+                            29.,
+                            16.,
+                            p.danger,
+                        )
+                        .clicked();
+                        jump = w::hand(ui.link(format!(
+                            "Return to voice  ·  {}  /  {}",
+                            preview(&app.nav.server, 16),
+                            preview(&call.name, 22)
+                        )))
+                        .clicked();
+                        if end {
+                            app.call = None
+                        }
+                    });
+                });
+            if jump {
+                self.switch(host)
+            }
+        }
+    }
+    fn server_dialog(&mut self, ctx: &eg::Context, p: Palette) {
+        if !self.join.open {
+            return;
+        }
+        let mut submit = false;
+        let mut close = false;
+        let modal=eg::Modal::new("new-server".into()).frame(w::panel(p)).show(ctx,|ui|{
+            let width=(ctx.screen_rect().width()-68.).min(392.);
+            ui.set_width(width);
+            ui.horizontal(|ui|{
+                ui.label(bold("Add a server",21.));
+                ui.with_layout(eg::Layout::right_to_left(eg::Align::Center),|ui|close=w::tool(ui,p,i::X,"Cancel",false).clicked());
+            });
+            ui.colored_label(p.secondary,"Enter the address of a Haven server. You’ll sign in to that server separately.");
+            ui.add_space(8.);w::caption(ui,p,"Server address");
+            let r=ui.add(eg::TextEdit::singleline(&mut self.join.origin).hint_text("https://").margin(10).desired_width(width-20.));
+            if std::mem::take(&mut self.join.focus){r.request_focus()}
+            if r.changed(){self.join.error.clear()}
+            if !self.join.error.is_empty(){ui.colored_label(p.danger,&self.join.error);}
+            ui.add_space(6.);
+            let known=protocol::origin(&self.join.origin).is_ok_and(|v|self.saved.servers.iter().any(|s|s.origin==v));
+            submit=(r.lost_focus()&&ui.input(|s|s.key_pressed(eg::Key::Enter)))||w::labeled(ui,p,i::ARROW_RIGHT,if known{"Switch server"}else{"Add server"},true,width,41.).clicked();
+            ui.label(R::new("Saved on this device. Use the + beside Channels for a channel invite code.").size(12.).color(p.muted));
+        });
+        if close || modal.should_close() {
+            self.join = Default::default()
+        } else if submit {
+            self.add()
+        }
+    }
+    fn quick_switch(&mut self, ctx: &eg::Context, p: Palette) {
+        if !self.jump.open {
+            return;
+        }
+        let mut goto = None;
+        let mut add = false;
+        let modal = eg::Modal::new("quick-switch".into())
+            .frame(w::panel(p))
+            .show(ctx, |ui| {
+                let w = (ctx.screen_rect().width() - 65.).min(500.);
+                ui.set_width(w);
+                let r = ui.add(
+                    eg::TextEdit::singleline(&mut self.jump.query)
+                        .hint_text("Find a server, channel or direct message")
+                        .desired_width(w - 22.)
+                        .margin(11),
+                );
+                if std::mem::take(&mut self.jump.focus) {
+                    r.request_focus()
+                }
+                if r.changed() {
+                    self.jump.selected = 0;
+                }
+                let q = self.jump.query.to_lowercase();
+                let mut items = vec![];
+                for server in &self.saved.servers {
+                    let host = &server.origin;
+                    let info = server.name();
+                    if let Some(app) = self.session(host) {
+                        for c in &app.channels {
+                            let room = title(c);
+                            if !room.to_lowercase().contains(&q) {
+                                continue;
+                            }
+                            items.push((
+                                if *host == self.current { 0 } else { 2 },
+                                room,
+                                info.to_string(),
+                                Location {
+                                    host: host.clone(),
+                                    room: s(c, "code").into(),
+                                },
+                            ))
+                        }
+                    }
+                    if info.to_lowercase().contains(&q) || host.to_lowercase().contains(&q) {
+                        items.push((
+                            1,
+                            info.to_string(),
+                            host.clone(),
+                            Location {
+                                host: host.clone(),
+                                room: String::new(),
+                            },
+                        ))
+                    }
+                }
+                items.sort_by_key(|e| e.0);
+                let n = items.len().min(60);
+                let mut moved = false;
+                if n > 0 {
+                    self.jump.selected = self.jump.selected.min(n - 1);
+                    if ui.input_mut(|s| s.consume_key(eg::Modifiers::NONE, eg::Key::ArrowDown)) {
+                        self.jump.selected = (self.jump.selected + 1) % n;
+                        moved = true
+                    }
+                    if ui.input_mut(|s| s.consume_key(eg::Modifiers::NONE, eg::Key::ArrowUp)) {
+                        self.jump.selected = (self.jump.selected + n - 1) % n;
+                        moved = true
+                    }
+                }
+                let enter = ui.input(|s| s.key_pressed(eg::Key::Enter));
+                eg::ScrollArea::vertical()
+                    .max_height((ctx.screen_rect().height() - 236.).clamp(134., 346.))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.;
+                        for (index, (_, label, detail, place)) in items.iter().take(n).enumerate() {
+                            let (rect, r) = ui.allocate_exact_size(
+                                eg::vec2(ui.available_width(), 38.),
+                                eg::Sense::click(),
+                            );
+                            if r.hovered() && ui.input(|s| s.pointer.delta() != eg::Vec2::ZERO) {
+                                self.jump.selected = index;
+                            }
+                            let on = index == self.jump.selected;
+                            if on {
+                                ui.painter().rect_filled(rect, 8, p.active);
+                                if moved {
+                                    r.scroll_to_me(None)
+                                }
+                            }
+                            let max = (rect.width() / 17.) as usize;
+                            let painter = ui.painter_at(rect);
+                            painter.text(
+                                rect.left_center() + eg::vec2(10., 0.),
+                                eg::Align2::LEFT_CENTER,
+                                preview(label, max),
+                                eg::FontId::proportional(14.),
+                                if on { p.accent } else { p.text },
+                            );
+                            painter.text(
+                                rect.right_center() - eg::vec2(10., 0.),
+                                eg::Align2::RIGHT_CENTER,
+                                preview(detail, max.saturating_sub(5)),
+                                eg::FontId::proportional(12.),
+                                p.muted,
+                            );
+                            if w::hand(r).clicked() || on && enter {
+                                goto = Some(place.clone())
+                            }
+                        }
+                    });
+                if n == 0 {
+                    ui.colored_label(p.muted, "No matching channels or servers.");
+                }
+                add = w::labeled(ui, p, i::PLUS, "Add a server", false, w, 36.).clicked();
+            });
+        if modal.should_close() || goto.is_some() || add {
+            self.jump.open = false
+        }
+        if let Some(place) = goto {
+            self.go(place)
+        }
+        if add {
+            self.open_join()
+        }
+    }
+
+    fn settings(&mut self, ctx: &eg::Context, p: Palette) {
+        if std::mem::take(&mut self.active.nav.settings) {
+            self.settings = true
+        }
+        if self.settings {
+            let mut close = false;
+            let modal = eg::Modal::new("desktop-options".into())
+                .frame(w::panel(p))
+                .show(ctx, |ui| {
+                    let width = (ctx.screen_rect().width() - 70.).min(365.);
+                    ui.set_width(width);
+                    ui.horizontal(|ui| {
+                        ui.label(bold("Settings", 21.));
+                        ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                            close = w::tool(ui, p, i::X, "Close", false).clicked()
+                        });
+                    });
+                    if self.active.connected {
+                        w::caption(ui, p, &self.active.nav.server);
+                        if w::labeled(
+                            ui,
+                            p,
+                            i::USER_ROUND,
+                            "Profile and status",
+                            false,
+                            width,
+                            37.,
+                        )
+                        .clicked()
+                        {
+                            if let Some(id) = self.active.identity["id"].as_i64() {
+                                self.active.open_profile(id);
+                            }
+                            close = true;
+                        }
+                        if w::labeled(ui, p, i::AUDIO_LINES, "Voice settings", false, width, 37.)
+                            .clicked()
+                        {
+                            self.active.open_voice();
+                            close = true;
+                        }
+                        if w::labeled(ui, p, i::PALETTE, "Themes and plugins", false, width, 37.)
+                            .clicked()
+                        {
+                            self.active.addons.open = true;
+                            self.active.addons.search.clear();
+                            close = true;
+                        }
+                        if w::labeled(
+                            ui,
+                            p,
+                            i::LOCK_KEYHOLE,
+                            "Encrypted messages",
+                            false,
+                            width,
+                            37.,
+                        )
+                        .clicked()
+                        {
+                            self.active.dm.show(&self.active.active);
+                            close = true;
+                        }
+                        ui.separator();
+                    }
+                    if w::labeled(ui, p, i::PLUS, "Add a server", false, width, 37.).clicked() {
+                        self.open_join();
+                        close = true;
+                    }
+                    if w::labeled(
+                        ui,
+                        p,
+                        i::DOWNLOAD,
+                        if self.updates.pending() {
+                            "Update available"
+                        } else {
+                            "Updates"
+                        },
+                        self.updates.pending(),
+                        width,
+                        37.,
+                    )
+                    .clicked()
+                    {
+                        self.updates.open = true;
+                        close = true;
+                    }
+                    if self.active.connected
+                        && w::labeled(
+                            ui,
+                            p,
+                            i::LOG_OUT,
+                            "Sign out of this server",
+                            false,
+                            width,
+                            37.,
+                        )
+                        .clicked()
+                    {
+                        self.active.nav.signout = true;
+                        close = true;
+                    }
+                    ui.label(
+                        R::new(format!("Haven Native  {}", env!("CARGO_PKG_VERSION")))
+                            .size(12.)
+                            .color(p.muted),
+                    );
+                });
+            if close || modal.should_close() {
+                self.settings = false;
+            }
+        }
+        if self.forget.is_some() || self.active.nav.signout {
+            let mut finish = false;
+            let mut close = false;
+            let removing = self.forget.is_some();
+            let host = self.forget.clone().unwrap_or_else(|| self.current.clone());
+            let modal=eg::Modal::new("leave-server".into()).frame(w::panel(p)).show(ctx,|ui|{
+                ui.set_width(350.);
+                ui.label(bold(if removing{"Remove server?"}else{"Sign out?"},20.));
+                ui.colored_label(p.secondary,&host);
+                ui.label(if removing{"This signs you out and removes this shortcut on this device. Your account and messages remain on the server."}else{"This ends your session on this server. Your other sessions will stay open."});
+                if self.session(&host).is_some_and(busy){ui.colored_label(p.danger,"Any open voice call, pending transfers and unsent drafts here will be lost.");}
+                ui.horizontal(|ui|{
+                    if ui.button("Cancel").clicked(){close=true}
+                    finish=ui.button(bold(if removing{"Remove server"}else{"Sign out"},14.).color(p.danger)).clicked();
+                });
+            });
+            if finish || close || modal.should_close() {
+                self.active.nav.signout = false;
+                self.forget = None
+            }
+            if finish {
+                if removing {
+                    self.remove(&host)
+                } else {
+                    self.active.disconnect()
+                }
+            }
+        }
+    }
+}
+fn busy(app: &App) -> bool {
+    app.call.is_some()
+        || !app.draft.is_empty()
+        || !app.nav.drafts.is_empty()
+        || app.files.pending.is_some()
+        || !app.files.attachments.is_empty()
+        || app.files.busy()
+        || app.nav.edit.is_some()
+}
+fn resize(ctx: &eg::Context) {
+    use eg::{CursorIcon as Icon, ResizeDirection as D};
+    if cfg!(target_os = "macos")
+        || ctx.input(|s| {
+            s.viewport().maximized == Some(true) || s.viewport().fullscreen == Some(true)
+        })
+        || ctx.memory(|m| m.top_modal_layer().is_some())
+    {
+        return;
+    }
+    let Some(pointer) = ctx.pointer_hover_pos() else {
+        return;
+    };
+    let rect = ctx.screen_rect();
+    let (left, right, top, bottom) = (
+        pointer.x < rect.left() + 5.,
+        pointer.x > rect.right() - 5.,
+        pointer.y < rect.top() + 5.,
+        pointer.y > rect.bottom() - 5.,
+    );
+    let (dir, cursor) = match (left, right, top, bottom) {
+        (true, _, true, _) => (D::NorthWest, Icon::ResizeNwSe),
+        (_, true, _, true) => (D::SouthEast, Icon::ResizeNwSe),
+        (true, _, _, true) => (D::SouthWest, Icon::ResizeNeSw),
+        (_, true, true, _) => (D::NorthEast, Icon::ResizeNeSw),
+        (true, _, _, _) => (D::West, Icon::ResizeHorizontal),
+        (_, true, _, _) => (D::East, Icon::ResizeHorizontal),
+        (_, _, true, _) => (D::North, Icon::ResizeVertical),
+        (_, _, _, true) => (D::South, Icon::ResizeVertical),
+        _ => return,
+    };
+    ctx.set_cursor_icon(cursor);
+    if ctx.input(|s| s.pointer.primary_pressed()) {
+        ctx.send_viewport_cmd(eg::ViewportCommand::BeginResize(dir));
+    }
+}
+impl eframe::App for Desktop {
+    fn update(&mut self, ctx: &eg::Context, _: &mut eframe::Frame) {
+        self.poll(ctx);
+        let p = if self.active.connected {
+            self.active.addons.palette
+        } else {
+            Palette::default()
+        };
+        if self.active.applied != Some(p) {
+            p.apply(ctx);
+            self.active.applied = Some(p);
+        }
+        self.bar(ctx, p);
+        self.rail(ctx, p);
+        self.active.nav.other_voice = self.parked.values().any(|app| app.call.is_some());
+        self.active.render(ctx);
+        self.quick_switch(ctx, p);
+        self.server_dialog(ctx, p);
+        self.settings(ctx, p);
+        self.updates
+            .show(ctx, p, busy(&self.active) || self.parked.values().any(busy));
+        if self.updates.installing() && ctx.input(|s| s.viewport().close_requested()) {
+            ctx.send_viewport_cmd(eg::ViewportCommand::CancelClose)
+        }
+        resize(ctx);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn no_credentials_or_duplicates_in_bookmarks() {
+        let mut saved = Bookmarks::default();
+        assert!(!saved.put("https://name:password@example.org", "invalid"));
+        assert!(!saved.put("https://example.org/private", "invalid"));
+        assert!(saved.put("EXAMPLE.org/", "One"));
+        assert!(!saved.put("https://example.org:443", ""));
+        assert!(saved.put("two.example.org", "Two"));
+        assert_eq!(saved.servers.len(), 2);
+        let encoded = serde_json::to_string(&saved).unwrap();
+        assert!(!encoded.contains("password"));
+        assert!(!encoded.contains("private"));
+        assert_eq!(saved.servers[0].label, "One");
+    }
+    #[test]
+    fn history_truncates_after_back() {
+        let mut h = History::default();
+        let place = |room: &str| Location {
+            host: "example.org".into(),
+            room: room.into(),
+        };
+        for r in ["a", "b", "c"] {
+            h.visit(place(r))
+        }
+        assert_eq!(h.step(-1).unwrap().room, "b");
+        h.visit(place("d"));
+        assert!(!h.can(1));
+        assert_eq!(h.step(-1).unwrap().room, "b");
+    }
+    #[test]
+    fn each_server_keeps_its_own_state() {
+        let ctx = eg::Context::default();
+        let image = ctx.load_texture(
+            "test",
+            eg::ColorImage::new([2, 2], C::WHITE),
+            Default::default(),
+        );
+        let mut ui = Desktop::new(image.clone(), image);
+        ui.current = "https://one.example".into();
+        ui.active.connected = true;
+        ui.active.host = ui.current.clone();
+        ui.active.draft = "draft".into();
+        ui.active.token = "local-memory-only".into();
+        ui.saved.current = "https://two.example".into();
+        ui.switch(ui.saved.current.clone());
+        assert!(ui.active.token.is_empty());
+        assert!(ui.active.draft.is_empty());
+        ui.saved.current = "https://one.example".into();
+        ui.switch(ui.saved.current.clone());
+        assert_eq!(ui.active.draft, "draft");
+    }
+}

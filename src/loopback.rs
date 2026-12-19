@@ -194,6 +194,35 @@ fn native_voice_round_trip() {
         third.audible > first.audible + 5,
         "other speaker was inadvertently muted"
     );
+    let mut prefs = Devices {
+        test_tone: true,
+        ..Default::default()
+    };
+    prefs.input.push = true;
+    a.voice.apply(&prefs, 65, true);
+    a.voice.mute(false);
+    let mut run = |ms, hold| {
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < deadline {
+            a.voice.audio.hold(hold);
+            a.poll();
+            b.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        b.voice.snapshot().audible
+    };
+    let quiet = run(320, false);
+    assert_eq!(quiet, run(420, false));
+    assert!(run(600, true) > quiet + 5, "push-to-talk did not open");
+    let quiet = run(400, false);
+    assert_eq!(quiet, run(320, false));
+    assert_eq!(
+        a.voice
+            .audio
+            .volume
+            .load(std::sync::atomic::Ordering::Relaxed),
+        65
+    );
     drop(b);
     let leave = Instant::now();
     while !a.voice.snapshot().links.is_empty() {
@@ -294,10 +323,12 @@ fn account(host: &str, name: &str) -> Value {
     use std::sync::OnceLock;
     static ONE: OnceLock<Value> = OnceLock::new();
     static TWO: OnceLock<Value> = OnceLock::new();
-    let slot = if name == "HAVEN_TEST_LOGIN" {
-        &ONE
-    } else {
-        &TWO
+    static THREE: OnceLock<Value> = OnceLock::new();
+    let slot = match name {
+        "HAVEN_TEST_LOGIN" => &ONE,
+        "HAVEN_TEST_SECOND" => &TWO,
+        "HAVEN_TEST_THIRD" => &THREE,
+        _ => panic!("Unknown fixture account"),
     };
     slot.get_or_init(|| {
         let body: Value =
@@ -306,4 +337,313 @@ fn account(host: &str, name: &str) -> Value {
         login(host, false, body).unwrap()
     })
     .clone()
+}
+
+// Drive the application state machines with actual Socket.IO packets. Test
+// builds use their own temporary preferences and never reach an installed app.
+fn desktop_fixture(account_var: &str) -> super::App {
+    let host = format!(
+        "http://127.0.0.1:{}",
+        std::env::var("HAVEN_TEST_PORT")
+            .unwrap()
+            .parse::<u16>()
+            .unwrap()
+    );
+    let auth = account(&host, account_var);
+    let token = auth["token"].as_str().unwrap().to_owned();
+    let body: Value =
+        serde_json::from_slice(&std::fs::read(std::env::var_os(account_var).unwrap()).unwrap())
+            .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (cmd, commands) = mpsc::channel();
+    let mut app = super::App {
+        host: host.clone(),
+        identity: auth["user"].clone(),
+        token: token.clone(),
+        user: super::s(&body, "username").into(),
+        rx: Some(rx),
+        tx: Some(cmd),
+        ..Default::default()
+    };
+    app.dm.derive(super::s(&body, "password").into());
+    std::thread::spawn(move || session(&host, token, tx, commands));
+    app
+}
+fn until(a: &mut super::App, label: &str, condition: impl Fn(&mut super::App) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        for _ in 0..60 {
+            let Some(event) = a.rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+                break;
+            };
+            if let Event::Packet(v) = &event {
+                if v[0] == "error-msg" {
+                    panic!("Fixture refused {label}: {}", v[1])
+                }
+            }
+            a.receive(event);
+        }
+        a.unlock_messages();
+        a.poll_files();
+        if condition(a) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "Timed out waiting for {label}. {} {} {}",
+                a.status,
+                a.dm.reason(&a.active),
+                a.files.note
+            )
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+#[test]
+#[ignore = "requires two disposable accounts with DM and key storage enabled"]
+fn native_dm_round_trip() {
+    use super::{dm, files};
+    let mut a = desktop_fixture("HAVEN_TEST_LOGIN");
+    let mut b = desktop_fixture("HAVEN_TEST_SECOND");
+    until(&mut a, "first account and keys", |c| {
+        c.connected && c.dm.fixture_key()
+    });
+    until(&mut b, "second account and keys", |c| {
+        c.connected && c.dm.fixture_key()
+    });
+    let aid = a.identity["id"].as_i64().unwrap();
+    let bid = b.identity["id"].as_i64().unwrap();
+    assert_ne!(aid, bid);
+    a.start_dm(bid);
+    until(&mut a, "DM creation", |a| {
+        a.active["dm_target"]["id"] == bid && a.can_post() && !a.nav.loading
+    });
+    b.start_dm(aid);
+    until(&mut b, "DM recipient", |b| {
+        b.active["dm_target"]["id"] == aid && b.can_post() && !b.nav.loading
+    });
+    assert_eq!(a.active["code"], b.active["code"]);
+    let original = format!("private hello 👋 {}", std::process::id());
+    a.draft = original.clone();
+    a.submit();
+    until(&mut b, "decrypted text", |b| {
+        b.messages.iter().any(|m| dm::readable(m) == original)
+    });
+    let msg = b
+        .messages
+        .iter()
+        .find(|m| dm::readable(m) == original)
+        .unwrap()
+        .clone();
+    assert_eq!(msg["_opened"], true);
+    let message_id = msg["id"].as_i64().unwrap();
+    let mut edit =
+        json!({"channelCode":a.active["code"],"messageId":message_id,"content":"amended 🔑"});
+    a.protect(&mut edit).unwrap();
+    assert!(!edit["content"].as_str().unwrap().contains("amended"));
+    a.emit("edit-message", edit);
+    until(&mut b, "encrypted edit", |b| {
+        b.messages
+            .iter()
+            .any(|m| m["id"] == message_id && dm::readable(m) == "amended 🔑")
+    });
+    b.draft = "picture attached".into();
+    b.nav.reply = b.messages.iter().find(|m| m["id"] == message_id).cloned();
+    b.files.pending = Some(files::Pending::Disk("assets/icon.png".into()));
+    b.submit();
+    until(&mut b, "private upload", |b| !b.files.busy());
+    assert!(b.files.note.is_empty(), "{}", b.files.note);
+    let sent = |m: &&Value| {
+        m["reply_to"] == message_id && dm::readable(m).starts_with("picture attached\n")
+    };
+    until(&mut a, "encrypted reply", |a| {
+        a.messages.iter().any(|m| sent(&m))
+    });
+    let reply = a.messages.iter().find(sent).unwrap();
+    assert_eq!(dm::readable(&reply["replyContext"]), "amended 🔑");
+    let file = files::parse(dm::readable(reply).lines().nth(1).unwrap()).unwrap();
+    assert!(file.image && file.encrypted);
+    let blob = files::download(&a.host, &a.token, &file.path).unwrap();
+    assert!(!blob.starts_with(b"\x89PNG"));
+    let data = a.dm.cipher(&a.active).unwrap().open(&blob).unwrap();
+    assert_eq!(
+        data.as_slice(),
+        include_bytes!("../assets/icon.png").as_slice()
+    );
+    let reply_id = reply["id"].clone();
+    drop(a);
+    let mut restored = desktop_fixture("HAVEN_TEST_LOGIN");
+    until(&mut restored, "restored key backup", |c| {
+        c.connected && c.dm.fixture_key()
+    });
+    restored.start_dm(bid);
+    until(&mut restored, "unlocked history", |c| {
+        c.messages
+            .iter()
+            .any(|m| m["id"] == reply_id && m["_opened"] == true)
+    });
+    let entry = restored
+        .messages
+        .iter()
+        .find(|m| m["id"] == reply_id)
+        .unwrap();
+    assert_eq!(dm::readable(&entry["replyContext"]), "amended 🔑");
+    assert!(!restored.addons.enabled());
+}
+
+#[test]
+#[ignore = "requires a loopback channel with full member visibility, server art, a custom emoji and two test accounts"]
+fn native_member_and_media_round_trip() {
+    use super::{eg, media::Load, people::Status};
+    let ctx = eg::Context::default();
+    let mut a = desktop_fixture("HAVEN_TEST_LOGIN");
+    let mut b = desktop_fixture("HAVEN_TEST_SECOND");
+    until(&mut a, "member list and server art", |a| {
+        a.connected && !a.people.is_empty() && !a.nav.icon.is_empty()
+    });
+    until(&mut b, "second member", |b| b.connected);
+    let id = b.identity["id"].clone();
+    until(&mut a, "online member", |a| {
+        a.person(&id)
+            .is_some_and(|v| a.status_of(v) == Status::Online)
+    });
+    assert!(a.people.iter().any(|u| a.status_of(u) == Status::Offline));
+    assert!(a.people.iter().any(|u| u["role"]["name"].is_string()));
+    b.emit(
+        "set-status",
+        json!({"status":"away","statusText":"Away for the test"}),
+    );
+    until(&mut a, "away member", |a| {
+        a.person(&id)
+            .is_some_and(|v| a.status_of(v) == Status::Away)
+    });
+    a.open_profile(id.as_i64().unwrap());
+    until(&mut a, "profile detail", |a| {
+        a.profiles
+            .card
+            .as_ref()
+            .is_some_and(|u| u["roles"].is_array() && u["avatar"].is_string())
+    });
+    b.emit("set-status", json!({"status":"invisible","statusText":""}));
+    until(&mut a, "invisible member", |a| {
+        a.person(&id)
+            .is_some_and(|v| a.status_of(v) == Status::Offline)
+    });
+    b.emit("set-status", json!({"status":"online","statusText":""}));
+    until(&mut a, "online again", |a| {
+        a.person(&id)
+            .is_some_and(|v| a.status_of(v) == Status::Online)
+    });
+    until(&mut a, "server media", |a| {
+        a.media.poll(&ctx);
+        let Some((_, path)) = a.media.emojis.first() else {
+            return false;
+        };
+        let profile = a.profiles.card.as_ref().unwrap();
+        a.profile_picture(&ctx, &a.nav.icon, 128).is_some()
+            && a.profile_picture(&ctx, super::s(profile, "avatar"), 128)
+                .is_some()
+            && matches!(a.media.image(&ctx, path, None, 96, true), Load::Ready(_))
+    });
+    drop(b);
+    until(&mut a, "signed out member", |a| {
+        a.person(&id)
+            .is_some_and(|v| a.status_of(v) == Status::Offline)
+    });
+}
+
+#[test]
+#[ignore = "needs three disposable loopback accounts with group DMs enabled"]
+fn native_group_round_trip() {
+    use super::{dm, files, flag, s};
+    let mut a = desktop_fixture("HAVEN_TEST_LOGIN");
+    let mut b = desktop_fixture("HAVEN_TEST_SECOND");
+    let mut c = desktop_fixture("HAVEN_TEST_THIRD");
+    for app in [&mut a, &mut b, &mut c] {
+        until(app, "encryption and signing keys", |c| {
+            c.connected && c.dm.fixture_key() && c.fixture_signer()
+        });
+    }
+    let name = "Native group fixture";
+    a.emit(
+        "start-group-dm",
+        json!({"userIds":[b.identity["id"],c.identity["id"]],"name":name}),
+    );
+    until(&mut a, "created group", |c| {
+        flag(&c.active, "is_group") && s(&c.active, "name") == name
+    });
+    let code = a.active["code"].clone();
+    for app in [&mut b, &mut c] {
+        if let Some(ch) = app.channels.iter().find(|ch| ch["code"] == code).cloned() {
+            app.select(ch);
+        } else {
+            app.emit("accept-group-dm", json!({"code":code}));
+        }
+        until(app, "joined group", |app| app.active["code"] == code);
+    }
+    a.request_partner();
+    until(&mut a, "joined membership", |a| {
+        a.active["group_members"]
+            .as_array()
+            .is_some_and(|v| v.len() >= 2)
+    });
+    until(&mut a, "group epoch", |a| {
+        a.fixture_share();
+        a.can_post()
+    });
+    for app in [&mut b, &mut c] {
+        app.request_partner();
+        until(app, "verified group key", |app| {
+            app.can_post() && !app.nav.loading
+        });
+    }
+    let text = format!("Signed message 🔐 {}", std::process::id());
+    a.draft = text.clone();
+    a.submit();
+    for app in [&mut b, &mut c] {
+        until(app, "signed message", |app| {
+            app.messages.iter().any(|m| dm::readable(m) == text)
+        });
+    }
+    b.nav.reply = b.messages.iter().find(|m| dm::readable(m) == text).cloned();
+    let reply = b.nav.reply.as_ref().unwrap()["id"].clone();
+    b.draft = "Group photo".into();
+    b.files.pending = Some(files::Pending::Disk("assets/icon.png".into()));
+    b.submit();
+    until(&mut b, "group upload", |b| !b.files.busy());
+    assert!(b.files.note.is_empty(), "{}", b.files.note);
+    let matches =
+        |m: &&Value| m["reply_to"] == reply && dm::readable(m).starts_with("Group photo\n");
+    until(&mut c, "group reply", |c| {
+        c.messages.iter().any(|m| matches(&m))
+    });
+    let msg = c.messages.iter().find(matches).unwrap();
+    assert_eq!(dm::readable(&msg["replyContext"]), text);
+    let file = files::parse(dm::readable(msg).lines().nth(1).unwrap()).unwrap();
+    let blob = files::download(&c.host, &c.token, &file.path).unwrap();
+    assert_eq!(blob.first(), Some(&b'G'));
+    let data =
+        c.dm.file_key(&c.active, Some(msg["_epoch"].as_u64().unwrap() as u32))
+            .unwrap()
+            .open(&blob)
+            .unwrap();
+    assert_eq!(
+        data.as_slice(),
+        include_bytes!("../assets/icon.png").as_slice()
+    );
+    let mut restored = desktop_fixture("HAVEN_TEST_THIRD");
+    until(&mut restored, "restored signing identity", |app| {
+        app.connected && app.fixture_signer()
+    });
+    restored.select(
+        restored
+            .channels
+            .iter()
+            .find(|ch| ch["code"] == code)
+            .cloned()
+            .unwrap(),
+    );
+    until(&mut restored, "verified group history", |app| {
+        app.can_post() && app.messages.iter().any(|m| matches(&m))
+    });
 }

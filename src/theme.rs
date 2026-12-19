@@ -4,6 +4,13 @@ use eframe::egui::{self as eg, Color32 as C, FontFamily, RichText, Stroke};
 use std::collections::HashMap;
 pub fn fonts(ctx: &eg::Context) {
     let mut f = eg::FontDefinitions::default();
+    let icons = "Lucide".to_owned();
+    f.font_data.insert(
+        icons.clone(),
+        eg::FontData::from_static(include_bytes!("../assets/Lucide.ttf")).into(),
+    );
+    f.families
+        .insert(FontFamily::Name("Icons".into()), vec![icons]);
     let regular = "Inter".to_string();
     let bold = "Inter Semibold".to_string();
     f.font_data.insert(
@@ -60,22 +67,22 @@ pub fn light(c: C) -> bool {
 impl Default for Palette {
     fn default() -> Self {
         Self {
-            bg: hex(0x151d29),
-            nav: hex(0x101722),
-            rail: hex(0x0b121c),
-            input: hex(0x202b3b),
-            card: hex(0x1c2635),
-            hover: hex(0x233142),
-            active: hex(0x203e41),
-            accent: hex(0x7ae4c4),
+            bg: hex(0x191c24),
+            nav: hex(0x12151c),
+            rail: hex(0x0e1016),
+            input: hex(0x252a35),
+            card: hex(0x20242e),
+            hover: hex(0x282e3b),
+            active: hex(0x1f3837),
+            accent: hex(0x79e5bf),
             on_accent: hex(0x0d2825),
             text: hex(0xeff4fa),
-            secondary: hex(0xc5d0df),
-            muted: hex(0x95a7bd),
-            link: hex(0x8fcdf8),
-            line: hex(0x2a3646),
-            success: hex(0x6de2af),
-            danger: hex(0xff929e),
+            secondary: hex(0xd3dae6),
+            muted: hex(0x979fb1),
+            link: hex(0x89c5ff),
+            line: hex(0x2b313d),
+            success: hex(0x60d7a2),
+            danger: hex(0xff8896),
             radius: 9,
             avatar: 39.,
             gap: 12.,
@@ -135,7 +142,7 @@ fn uncom(css: &str) -> String {
     out.push_str(rest);
     out
 }
-fn color(literal: &str) -> Option<C> {
+pub fn color(literal: &str) -> Option<C> {
     let [r, g, b, a] = literal.parse::<csscolorparser::Color>().ok()?.to_rgba8();
     // Fully transparent text and panels would make recovery controls inaccessible.
     if a < 64 {
@@ -223,6 +230,7 @@ impl Palette {
             } else {
                 eg::Visuals::dark()
             };
+            v.interact_cursor = Some(eg::CursorIcon::PointingHand);
             v.panel_fill = self.bg;
             v.window_fill = self.card;
             v.faint_bg_color = self.nav;

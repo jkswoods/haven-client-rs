@@ -1,34 +1,48 @@
 [package]
-name="haven-native"
-version="0.0.2-alpha.1"
-edition="2021"
-license="AGPL-3.0-only"
-publish=false
+name = "haven-native"
+version = "0.0.2-alpha.2"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
 
 [dependencies]
-eframe={version="0.31.1",default-features=false,features=["default_fonts","glow","x11","wayland"]}
-ureq={version="3",default-features=false,features=["rustls","platform-verifier","json"]}
-url="2"
-serde_json="1"
-directories="6"
-tungstenite={version="0.28",features=["native-tls"]}
-image={version="0.25",default-features=false,features=["png","webp","jpeg","gif"]}
-
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "json"] }
+url = "2"
+serde_json = "1"
+directories = "6"
+tungstenite = { version = "0.28", features = ["native-tls"] }
+image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg", "gif", "bmp"] }
+resvg = { version = "0.47", default-features = false }
 rquickjs = "0.11"
-csscolorparser = {version="0.8",default-features=false,features=["std"]}
+csscolorparser = { version = "0.8", default-features = false, features = ["std"] }
 rfd = "0.18"
 sha2 = "0.11"
-time = { version = "0.3", features = ["parsing","formatting","local-offset","macros"] }
+time = { version = "0.3", features = ["parsing", "formatting", "local-offset", "macros"] }
 serde = { version = "1", features = ["derive"] }
 cpal = "0.16"
 opus = "0.3"
 webrtc = "0.14"
-tokio = {version="1",features=["rt-multi-thread","time","sync","macros"]}
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 bytes = "1"
-rustls = {version="0.23",default-features=false,features=["aws_lc_rs","std"]}
-symphonia = {version="0.5",features=["mp3","aac","isomp4","vorbis","wav","flac","pcm","ogg"]}
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+symphonia = { version = "0.5", features = ["mp3", "aac", "isomp4", "vorbis", "wav", "flac", "pcm", "ogg"] }
+regex = "1"
+unicode-segmentation = "1"
+semver = "1"
+ring = "0.17"
+p256 = { version = "0.13", features = ["ecdh"] }
+base64 = "0.22"
+zeroize = "1"
+arboard = { version = "3", default-features = false, features = ["image-data"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+
 [profile.release]
 strip = true
+
 [profile.dev]
-debug=0
-incremental=false
+debug = 0
+incremental = false

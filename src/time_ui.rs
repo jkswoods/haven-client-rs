@@ -2,7 +2,7 @@ use time::{
     format_description::well_known::Rfc3339, macros::format_description, OffsetDateTime,
     PrimitiveDateTime, UtcOffset,
 };
-fn date(input: &str) -> Option<OffsetDateTime> {
+pub fn date(input: &str) -> Option<OffsetDateTime> {
     if let Ok(x) = OffsetDateTime::parse(input, &Rfc3339) {
         return Some(x);
     }
@@ -35,4 +35,26 @@ pub fn local(input: &str) -> String {
             t.minute()
         )
     }
+}
+pub fn day(input: &str) -> String {
+    let Some(t) = date(input) else {
+        return input.get(..10).unwrap_or_default().to_owned();
+    };
+    let offset = UtcOffset::local_offset_at(t).unwrap_or(UtcOffset::UTC);
+    let t = t.to_offset(offset);
+    let now = OffsetDateTime::now_utc().to_offset(offset);
+    if t.date() == now.date() {
+        "Today".into()
+    } else if Some(t.date()) == now.date().previous_day() {
+        "Yesterday".into()
+    } else {
+        format!("{} {} {}", t.day(), t.month(), t.year())
+    }
+}
+pub fn clock(input: &str) -> String {
+    let Some(t) = date(input) else {
+        return String::new();
+    };
+    let t = t.to_offset(UtcOffset::local_offset_at(t).unwrap_or(UtcOffset::UTC));
+    format!("{:02}:{:02}", t.hour(), t.minute())
 }

@@ -1,0 +1,1107 @@
+use crate::{
+    chat::preview,
+    dm, eg,
+    extensions::catalog::Layout,
+    flag, icons as i,
+    people::display,
+    s,
+    theme::{bold, Palette},
+    title, widgets as w, App, C, R,
+};
+use serde_json::{json, Value};
+use std::{
+    sync::atomic::Ordering::Relaxed,
+    time::{Duration, Instant},
+};
+
+fn room_name(c: &Value) -> &str {
+    if flag(c, "is_dm") && !flag(c, "is_group") {
+        s(&c["dm_target"], "username")
+    } else {
+        s(c, "name")
+    }
+}
+fn room_icon(c: &Value) -> char {
+    if flag(c, "is_group") {
+        i::USERS_ROUND
+    } else if flag(c, "is_dm") {
+        i::AT_SIGN
+    } else if flag(c, "is_private") {
+        i::LOCK_KEYHOLE
+    } else if flag(c, "is_forum") {
+        i::MESSAGES_SQUARE
+    } else if c["text_enabled"] == 0 {
+        i::VOLUME_2
+    } else {
+        i::HASH
+    }
+}
+fn room_label(ui: &eg::Ui, rect: eg::Rect, text: &str, size: f32, fg: C, strong: bool) {
+    let font = if strong {
+        eg::FontId::new(size, eg::FontFamily::Name("Semibold".into()))
+    } else {
+        eg::FontId::proportional(size)
+    };
+    let mut job = eg::text::LayoutJob::simple_singleline(text.to_string(), font, fg);
+    job.wrap = eg::text::TextWrapping::truncate_at_width(rect.width().max(1.));
+    let label = ui.fonts(|f| f.layout_job(job));
+    let at = rect.left_center() - eg::vec2(0., label.size().y * 0.5);
+    ui.painter_at(rect).galley(at, label, fg);
+}
+pub fn counter(ui: &eg::Ui, at: eg::Pos2, count: u64, fg: C, bg: C) -> f32 {
+    let label = if count > 99 {
+        "99+".into()
+    } else {
+        count.to_string()
+    };
+    let width = (label.len() as f32 * 6.8 + 10.).max(18.);
+    let rect = eg::Rect::from_center_size(at - eg::vec2(width * 0.5, 0.), eg::vec2(width, 18.));
+    ui.painter().rect_filled(rect, 9, bg);
+    ui.painter().text(
+        rect.center(),
+        eg::Align2::CENTER_CENTER,
+        label,
+        eg::FontId::new(11., eg::FontFamily::Name("Semibold".into())),
+        fg,
+    );
+    width
+}
+impl App {
+    fn room_button(&self, ui: &mut eg::Ui, p: Palette, ch: &Value, compact: bool) -> bool {
+        let dm = flag(ch, "is_dm");
+        let selected = self.active["code"] == ch["code"];
+        let count = ch["unreadCount"].as_u64().unwrap_or_default();
+        let (rect, r) = ui.allocate_exact_size(
+            eg::vec2(
+                ui.available_width(),
+                if compact {
+                    29.
+                } else if dm {
+                    39.
+                } else {
+                    34.
+                },
+            ),
+            eg::Sense::click(),
+        );
+        if !ui.is_rect_visible(rect) {
+            return false;
+        }
+        let back = if selected {
+            p.active
+        } else if r.hovered() || r.has_focus() {
+            p.hover
+        } else {
+            p.nav
+        };
+        let tint = if selected {
+            p.accent
+        } else if r.hovered() || count > 0 {
+            p.text
+        } else {
+            p.secondary
+        };
+        ui.painter().rect_filled(rect, 8, back);
+        let mark = rect.left_center()
+            + eg::vec2(
+                if ch["parent_channel_id"].is_number() {
+                    36.
+                } else if dm {
+                    20.
+                } else {
+                    17.
+                },
+                0.,
+            );
+        if dm && !flag(ch, "is_group") {
+            let user = self.dm_person(ch);
+            self.avatar_at(
+                ui,
+                p,
+                user,
+                eg::Rect::from_center_size(mark, eg::Vec2::splat(if compact { 23. } else { 27. })),
+                back,
+                true,
+            );
+        } else {
+            w::icon(
+                ui.painter(),
+                mark,
+                room_icon(ch),
+                17.,
+                if selected { p.accent } else { p.muted },
+            );
+        }
+        let mut right = rect.right_center() - eg::vec2(8., 0.);
+        if count > 0 {
+            right.x -= counter(ui, right, count, p.on_accent, p.accent) + 5.;
+        } else if self.nav.drafts.contains_key(s(ch, "code")) {
+            w::icon(
+                ui.painter(),
+                right - eg::vec2(7., 0.),
+                i::PENCIL,
+                13.,
+                p.muted,
+            );
+            right.x -= 20.;
+        }
+        if ch["voiceUsers"].as_array().is_some_and(|a| !a.is_empty()) {
+            w::icon(
+                ui.painter(),
+                right - eg::vec2(8., 0.),
+                i::VOLUME_2,
+                14.,
+                p.success,
+            );
+            right.x -= 21.;
+        }
+        let mut text = rect;
+        text.min.x = mark.x + if dm { 21. } else { 17. };
+        text.max.x = right.x;
+        room_label(ui, text, room_name(ch), 14., tint, selected || count > 0);
+        let r = w::hand(r);
+        let tip = s(ch, "topic");
+        let r = if tip.is_empty() {
+            r
+        } else {
+            r.on_hover_text(preview(tip, 180))
+        };
+        r.clicked()
+    }
+    fn room_voice(&self, ui: &mut eg::Ui, p: Palette, ch: &Value) -> Option<i64> {
+        let list = ch["voiceUsers"].as_array().filter(|a| !a.is_empty())?;
+        let snap = self
+            .call
+            .as_ref()
+            .filter(|v| ch["code"] == v.code)
+            .map(|v| v.snapshot());
+        let mut chosen = None;
+        for user in list.iter().take(24) {
+            let (rect, r) =
+                ui.allocate_exact_size(eg::vec2(ui.available_width(), 27.), eg::Sense::click());
+            let id = user["id"].as_i64();
+            let speaking = id.is_some_and(|id| {
+                snap.as_ref()
+                    .and_then(|s| s.last_sound.get(&id))
+                    .is_some_and(|v| v.elapsed().as_millis() < 390)
+            });
+            let center = rect.left_center() + eg::vec2(40., 0.);
+            let avatar = self.person(&user["id"]).unwrap_or(user);
+            if r.hovered() {
+                ui.painter().rect_filled(rect, 7, p.hover);
+            }
+            self.avatar_at(
+                ui,
+                p,
+                avatar,
+                eg::Rect::from_center_size(center, eg::Vec2::splat(20.)),
+                p.nav,
+                false,
+            );
+            if speaking {
+                ui.painter()
+                    .circle_stroke(center, 11., eg::Stroke::new(1.5_f32, p.success));
+            }
+            let mut area = rect;
+            area.min.x = center.x + 17.;
+            area.max.x -= 24.;
+            room_label(
+                ui,
+                area,
+                display(user),
+                13.,
+                if speaking { p.success } else { p.muted },
+                false,
+            );
+            if flag(user, "isMuted") || flag(user, "isDeafened") {
+                w::icon(
+                    ui.painter(),
+                    rect.right_center() - eg::vec2(15., 0.),
+                    if flag(user, "isDeafened") {
+                        i::HEADPHONE_OFF
+                    } else {
+                        i::MIC_OFF
+                    },
+                    13.,
+                    p.muted,
+                );
+            }
+            if w::hand(r).clicked() {
+                chosen = id
+            }
+        }
+        chosen
+    }
+    fn room_list(&mut self, ui: &mut eg::Ui, p: Palette, layout: Layout) {
+        let split = matches!(layout, Layout::Tabs | Layout::Focus | Layout::Slate);
+        if split {
+            ui.horizontal(|ui| {
+                for (index, label) in ["Channels", "Messages"].iter().enumerate() {
+                    w::hand(ui.selectable_value(&mut self.nav.selected, index as u8, *label));
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            ui.add(
+                eg::TextEdit::singleline(&mut self.search)
+                    .desired_width(ui.available_width() - 52.)
+                    .hint_text("Find a channel")
+                    .margin(eg::Margin::symmetric(8, 7)),
+            );
+            let r = w::tool(ui, p, i::PLUS, "Join or create a channel", false);
+            let popup = r.id.with("channel-menu");
+            if r.clicked() {
+                ui.memory_mut(|m| m.toggle_popup(popup))
+            }
+            eg::popup::popup_below_widget(
+                ui,
+                popup,
+                &r,
+                eg::PopupCloseBehavior::CloseOnClick,
+                |ui| {
+                    ui.set_min_width(165.);
+                    if ui.button("Join by code").clicked() {
+                        self.nav.add = Some(false);
+                        self.nav.extra.clear()
+                    }
+                    if ui.button("Create channel").clicked() {
+                        self.nav.add = Some(true);
+                        self.nav.extra.clear()
+                    }
+                    if ui.button("New message").clicked() {
+                        self.profiles.new_dm = true;
+                        self.profiles.find.clear();
+                    }
+                    if ui.button("Refresh channels").clicked() {
+                        self.emit("get-channels", json!({}));
+                    }
+                },
+            );
+        });
+        let mut pick = None;
+        let mut profile = None;
+        let query = self.search.trim().to_lowercase();
+        let width = ui.available_width();
+        eg::ScrollArea::vertical()
+            .id_salt(("rooms", self.session_id))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.;
+                ui.set_width(ui.available_width().min(width));
+                let mut any = false;
+                let mut groups = Vec::<(bool, String, Vec<&Value>)>::new();
+                for dm in [false, true] {
+                    if split && dm != (self.nav.selected == 1) {
+                        continue;
+                    }
+                    for ch in self.channels.iter().filter(|v| flag(v, "is_dm") == dm) {
+                        if !query.is_empty() && !title(ch).to_lowercase().contains(&query) {
+                            continue;
+                        }
+                        let cat = if dm {
+                            "Direct messages"
+                        } else {
+                            ch["category"]
+                                .as_str()
+                                .filter(|c| !c.is_empty())
+                                .unwrap_or("Channels")
+                        };
+                        if let Some(group) = groups
+                            .iter_mut()
+                            .find(|(is_dm, name, _)| *is_dm == dm && name == cat)
+                        {
+                            group.2.push(ch);
+                        } else {
+                            groups.push((dm, cat.to_owned(), vec![ch]));
+                        }
+                    }
+                    if dm && query.is_empty() && !groups.iter().any(|(is_dm, _, _)| *is_dm) {
+                        groups.push((true, "Direct messages".into(), vec![]))
+                    }
+                }
+                for (dm, name, channels) in groups {
+                    let key = format!("{dm}:{name}");
+                    let folded = self.nav.collapsed.contains(&key) && query.is_empty();
+                    ui.add_space(9.);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 1.;
+                        let (rect, r) = ui.allocate_exact_size(
+                            eg::vec2(ui.available_width() - if dm { 27. } else { 0. }, 25.),
+                            eg::Sense::click(),
+                        );
+                        let fg = if r.hovered() { p.secondary } else { p.muted };
+                        w::icon(
+                            ui.painter(),
+                            rect.left_center() + eg::vec2(8., 0.),
+                            if folded {
+                                i::CHEVRON_RIGHT
+                            } else {
+                                i::CHEVRON_DOWN
+                            },
+                            13.,
+                            fg,
+                        );
+                        let mut area = rect;
+                        area.min.x += 20.;
+                        room_label(ui, area, &name.to_uppercase(), 11., fg, true);
+                        if w::hand(r).clicked() && !self.nav.collapsed.remove(&key) {
+                            self.nav.collapsed.insert(key.clone());
+                        }
+                        if dm
+                            && w::tool_at(
+                                ui,
+                                p,
+                                i::PLUS,
+                                "New direct message",
+                                false,
+                                25.,
+                                16.,
+                                p.muted,
+                            )
+                            .clicked()
+                        {
+                            self.profiles.new_dm = true;
+                            self.profiles.find.clear();
+                            self.nav.narrow = false;
+                        }
+                    });
+                    if dm
+                        && channels.is_empty()
+                        && !folded
+                        && w::hand(
+                            ui.add(
+                                eg::Button::new(
+                                    R::new("Start a conversation").size(13.).color(p.muted),
+                                )
+                                .frame(false),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.profiles.new_dm = true;
+                        self.profiles.find.clear();
+                        self.nav.narrow = false;
+                    }
+                    for ch in channels {
+                        any = true;
+                        if folded
+                            && self.active["code"] != ch["code"]
+                            && ch["unreadCount"].as_u64().unwrap_or(0) == 0
+                        {
+                            continue;
+                        }
+                        if self.room_button(ui, p, ch, layout == Layout::Compact) {
+                            pick = Some(ch.clone())
+                        }
+                        if let Some(id) = self.room_voice(ui, p, ch) {
+                            profile = Some(id)
+                        }
+                    }
+                }
+                if !any && !query.is_empty() {
+                    ui.colored_label(p.muted, "No matching channels");
+                }
+            });
+        if let Some(c) = pick {
+            self.select(c)
+        }
+        if let Some(id) = profile {
+            self.open_profile(id)
+        }
+    }
+
+    pub fn call_status(&mut self, ui: &mut eg::Ui, p: Palette) {
+        let Some(c) = self.call.as_ref() else { return };
+        let snap = c.snapshot();
+        let elapsed = c.start.elapsed().as_secs();
+        let joined = snap.joined;
+        let fault = c.audio.mic_fault.load(Relaxed) || c.audio.output_fault.load(Relaxed);
+        let fg = if fault { p.danger } else { p.success };
+        let mut leave = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            ui.label(w::glyph(i::AUDIO_LINES, 17., fg));
+            let label = if !joined {
+                "Joining voice…"
+            } else if fault {
+                "Check devices"
+            } else {
+                "Voice connected"
+            };
+            ui.label(bold(label, 13.).color(fg))
+                .on_hover_text(if snap.warning.is_empty() {
+                    if snap.relay {
+                        "Relayed audio"
+                    } else {
+                        "Peer audio"
+                    }
+                } else {
+                    &snap.warning
+                });
+            ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                leave = w::tool_at(
+                    ui,
+                    p,
+                    i::PHONE_OFF,
+                    "Disconnect voice",
+                    false,
+                    26.,
+                    16.,
+                    p.danger,
+                )
+                .clicked();
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.add(
+                eg::Label::new(
+                    R::new(format!(
+                        "{}  ·  {}:{:02}",
+                        preview(&c.name, 16),
+                        elapsed / 60,
+                        elapsed % 60
+                    ))
+                    .size(12.)
+                    .color(p.secondary),
+                )
+                .truncate(),
+            );
+        });
+        if !c.audio.silent() {
+            let color = if c.audio.gate_open.load(Relaxed) {
+                p.success
+            } else {
+                p.muted
+            };
+            ui.add(
+                eg::ProgressBar::new((c.audio.level.load(Relaxed) as f32 / 100.).min(1.))
+                    .fill(color)
+                    .desired_height(3.),
+            );
+        }
+        if leave {
+            self.call = None;
+        }
+    }
+    fn account(&mut self, ui: &mut eg::Ui, p: Palette) {
+        if self.call.is_some() {
+            self.call_status(ui, p);
+            ui.add_space(2.);
+        }
+        self.addons.controls(ui);
+        let mut open = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            let (rect, r) = ui.allocate_exact_size(
+                eg::vec2((ui.available_width() - 93.).max(60.), 41.),
+                eg::Sense::click(),
+            );
+            let back = if r.hovered() { p.hover } else { p.nav };
+            ui.painter().rect_filled(rect, 7, back);
+            self.avatar_at(
+                ui,
+                p,
+                &self.identity,
+                eg::Rect::from_center_size(
+                    rect.left_center() + eg::vec2(17., 0.),
+                    eg::Vec2::splat(32.),
+                ),
+                back,
+                true,
+            );
+            let mut top = rect;
+            top.min.x += 41.;
+            top.max.y = rect.center().y + 1.;
+            let mut bot = top;
+            bot.min.y = top.max.y - 1.;
+            bot.max.y = rect.max.y;
+            let who = display(&self.identity);
+            room_label(
+                ui,
+                top,
+                if who.is_empty() { &self.user } else { who },
+                13.4,
+                p.text,
+                true,
+            );
+            let status = self.status_of(&self.identity);
+            let text = s(&self.identity, "statusText");
+            room_label(
+                ui,
+                bot,
+                if text.is_empty() {
+                    status.label()
+                } else {
+                    text
+                },
+                11.5,
+                p.muted,
+                false,
+            );
+            open = w::hand(r).on_hover_text("Profile and status").clicked();
+            if let Some(c) = self.call.as_ref() {
+                let mute = c.audio.mute.load(Relaxed);
+                let deaf = c.audio.deaf.load(Relaxed);
+                if w::tool_at(
+                    ui,
+                    p,
+                    if mute || deaf { i::MIC_OFF } else { i::MIC },
+                    if mute { "Unmute" } else { "Mute" },
+                    false,
+                    28.,
+                    17.,
+                    if mute || deaf { p.danger } else { p.secondary },
+                )
+                .clicked()
+                    && !deaf
+                {
+                    c.mute(!mute)
+                }
+                if w::tool_at(
+                    ui,
+                    p,
+                    if deaf {
+                        i::HEADPHONE_OFF
+                    } else {
+                        i::HEADPHONES
+                    },
+                    if deaf { "Undeafen" } else { "Deafen" },
+                    false,
+                    28.,
+                    17.,
+                    if deaf { p.danger } else { p.secondary },
+                )
+                .clicked()
+                {
+                    c.deafen(!deaf)
+                }
+            } else {
+                let mute = self.devices.devices.listen_only;
+                if w::tool_at(
+                    ui,
+                    p,
+                    if mute { i::MIC_OFF } else { i::MIC },
+                    if mute {
+                        "Join with microphone on"
+                    } else {
+                        "Join muted"
+                    },
+                    false,
+                    28.,
+                    17.,
+                    if mute { p.danger } else { p.secondary },
+                )
+                .clicked()
+                {
+                    self.devices.devices.listen_only = !mute;
+                    self.devices.save()
+                }
+                if w::tool_at(
+                    ui,
+                    p,
+                    i::HEADPHONES,
+                    "Voice settings",
+                    false,
+                    28.,
+                    17.,
+                    p.secondary,
+                )
+                .clicked()
+                {
+                    self.open_voice();
+                    self.nav.narrow = false
+                }
+            }
+            if w::tool_at(ui, p, i::SETTINGS, "Settings", false, 28., 17., p.secondary).clicked() {
+                self.nav.settings = true;
+                self.nav.narrow = false;
+            }
+        });
+        if open {
+            self.nav.narrow = false;
+            if let Some(id) = self.identity["id"].as_i64() {
+                self.open_profile(id)
+            }
+        }
+    }
+    fn sidebar(&mut self, ui: &mut eg::Ui, p: Palette, layout: Layout) {
+        let banner = self.profile_picture(ui.ctx(), &self.nav.banner, 550);
+        let (rect, r) = ui.allocate_exact_size(
+            eg::vec2(
+                ui.available_width(),
+                if banner.is_some() { 86. } else { 44. },
+            ),
+            eg::Sense::click(),
+        );
+        if let Some(tex) = banner {
+            w::picture(ui.painter(), rect, &tex, 9);
+            ui.painter().rect_filled(rect, 9, C::from_black_alpha(100));
+        } else if r.hovered() {
+            ui.painter().rect_filled(rect, 7, p.hover);
+        }
+        let title = self.nav.server.clone();
+        let server = if title.is_empty() {
+            "Haven"
+        } else {
+            title.as_str()
+        };
+        let mut label = rect.shrink2(eg::vec2(7., 0.));
+        label.max.x -= 24.;
+        if rect.height() > 50. {
+            label.min.y = label.max.y - 38.;
+        }
+        let fg = if rect.height() > 50. {
+            C::WHITE
+        } else {
+            p.text
+        };
+        room_label(ui, label, server, 16., fg, true);
+        w::icon(
+            ui.painter(),
+            label.right_center() + eg::vec2(13., 0.),
+            i::CHEVRON_DOWN,
+            15.,
+            fg,
+        );
+        let popup = ui.id().with("server-actions");
+        let r = w::hand(r);
+        if r.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(popup))
+        }
+        eg::popup::popup_below_widget(ui, popup, &r, eg::PopupCloseBehavior::CloseOnClick, |ui| {
+            ui.set_min_width(180.);
+            ui.label(bold(preview(server, 30), 14.));
+            ui.separator();
+            if ui.button("Themes and plugins").clicked() {
+                self.addons.open = true;
+                self.nav.narrow = false;
+            }
+            if ui.button("Voice settings").clicked() {
+                self.open_voice();
+                self.nav.narrow = false;
+            }
+            if ui.button("Settings").clicked() {
+                self.nav.settings = true;
+                self.nav.narrow = false;
+            }
+            if ui.button("Copy server address").clicked() {
+                ui.ctx().copy_text(self.host.clone())
+            }
+            ui.separator();
+            if ui.button(R::new("Sign out…").color(p.danger)).clicked() {
+                self.nav.signout = true;
+                self.nav.narrow = false;
+            }
+        });
+        eg::TopBottomPanel::bottom("my-account")
+            .frame(
+                eg::Frame::new()
+                    .fill(p.nav)
+                    .inner_margin(eg::Margin::symmetric(0, 4)),
+            )
+            .show_inside(ui, |ui| {
+                ui.separator();
+                self.account(ui, p)
+            });
+        self.room_list(ui, p, layout);
+    }
+    fn right_panel(&mut self, ui: &mut eg::Ui, p: Palette) {
+        let mut jump = None;
+        let mut user = None;
+        eg::ScrollArea::vertical()
+            .id_salt(("people", self.session_id))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if let Some(pins) = &self.nav.pins {
+                    ui.label(bold("Pinned messages", 16.));
+                    ui.separator();
+                    if pins.is_empty() {
+                        ui.colored_label(p.muted, "No pins in this channel.");
+                    }
+                    for pin in pins {
+                        ui.label(
+                            bold(s(pin, "username"), 13.)
+                                .color(self.name_color(&pin["user_id"], p)),
+                        );
+                        if w::hand(
+                            ui.add(
+                                eg::Label::new(preview(dm::readable(pin), 145))
+                                    .wrap()
+                                    .selectable(false)
+                                    .sense(eg::Sense::click()),
+                            ),
+                        )
+                        .clicked()
+                        {
+                            jump = pin["id"].as_i64();
+                        }
+                        ui.separator();
+                    }
+                } else {
+                    user = self.member_list(ui, p);
+                }
+            });
+        if let Some(id) = jump {
+            self.nav.pins = None;
+            self.history(None, Some(id));
+        }
+        if let Some(id) = user {
+            self.open_profile(id);
+        }
+    }
+
+    fn header(&mut self, ui: &mut eg::Ui, p: Palette, narrow: bool, members: bool) {
+        let dm = flag(&self.active, "is_dm");
+        let voice_ok = self.active["code"].is_string()
+            && self.active["voice_enabled"] != 0
+            && self.active["voice_enabled"] != false;
+        let voice = self.call.is_some();
+        let mut find_key = false;
+        if ui.memory(|m| m.top_modal_layer().is_none())
+            && ui.input_mut(|s| s.consume_key(eg::Modifiers::COMMAND, eg::Key::F))
+        {
+            self.nav.find = true;
+            self.nav.focus_find = true;
+            find_key = true;
+        }
+        let show_find = ui.available_width() > 620. || self.nav.find || !self.filter.is_empty();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            if w::tool(
+                ui,
+                p,
+                if narrow { i::MENU } else { i::PANEL_LEFT },
+                if narrow {
+                    "Browse channels"
+                } else {
+                    "Toggle sidebar"
+                },
+                false,
+            )
+            .clicked()
+            {
+                if narrow {
+                    self.nav.narrow = true
+                } else {
+                    self.nav.folded = !self.nav.folded;
+                }
+            }
+            let available = ui.available_width();
+            let tight = available < 435.;
+            let controls = (if voice || voice_ok { 34. } else { 0. })
+                + (if dm { 34. } else { 0. })
+                + if !tight && self.addons.wheel() {
+                    34.
+                } else {
+                    0.
+                };
+            let find_w = if show_find && !tight {
+                (available * 0.21).clamp(112., 180.)
+            } else {
+                34.
+            };
+            let label_space = (available - controls - 68. - find_w - 18.).max(34.);
+            let (rect, r) = ui.allocate_exact_size(
+                eg::vec2(label_space, 36.),
+                if dm {
+                    eg::Sense::click()
+                } else {
+                    eg::Sense::hover()
+                },
+            );
+            let name = if self.active.is_null() {
+                "Welcome to Haven"
+            } else {
+                room_name(&self.active)
+            };
+            let mut label = rect;
+            if rect.width() > 85. {
+                if dm && !flag(&self.active, "is_group") {
+                    self.avatar_at(
+                        ui,
+                        p,
+                        self.dm_person(&self.active),
+                        eg::Rect::from_center_size(
+                            rect.left_center() + eg::vec2(16., 0.),
+                            eg::Vec2::splat(29.),
+                        ),
+                        p.bg,
+                        true,
+                    );
+                    label.min.x += 39.;
+                } else {
+                    w::icon(
+                        ui.painter(),
+                        rect.left_center() + eg::vec2(13., 0.),
+                        room_icon(&self.active),
+                        21.,
+                        p.muted,
+                    );
+                    label.min.x += 30.;
+                }
+            }
+            let title_w = w::text_width(ui, name, eg::FontId::proportional(17.)) + 8.;
+            let topic = s(&self.active, "topic");
+            if !topic.is_empty() && label.width() > title_w + 98. {
+                let left = label.left() + title_w + 7.;
+                ui.painter()
+                    .vline(left, (rect.top() + 9.)..=(rect.bottom() - 9.), w::stroke(p));
+                let mut detail = label;
+                detail.min.x = left + 15.;
+                room_label(ui, detail, topic, 13., p.muted, false);
+                label.max.x = left - 3.;
+            }
+            room_label(ui, label, name, 16., p.text, true);
+            if dm {
+                if let Some(id) = self.active["dm_target"]["id"].as_i64() {
+                    if w::hand(r).on_hover_text("View profile").clicked() {
+                        self.open_profile(id)
+                    }
+                }
+            } else if !topic.is_empty() {
+                r.on_hover_text(topic);
+            }
+            ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                if show_find && !tight {
+                    self.find_messages(ui, find_w, find_key);
+                } else if w::tool(
+                    ui,
+                    p,
+                    i::SEARCH,
+                    &format!("Search messages   {}", w::shortcut("F")),
+                    self.nav.find,
+                )
+                .clicked()
+                {
+                    self.nav.find = !self.nav.find;
+                    self.nav.focus_find = self.nav.find;
+                }
+                let count = self.online();
+                let hint = format!("Members  ·  {count} online");
+                if w::tool(ui, p, i::USERS, &hint, members && self.nav.pins.is_none()).clicked() {
+                    self.nav.members = Some(!members || self.nav.pins.is_some());
+                    self.nav.pins = None;
+                }
+                if w::tool(ui, p, i::PIN, "Pinned messages", self.nav.pins.is_some()).clicked() {
+                    if self.nav.pins.is_some() {
+                        self.nav.pins = None
+                    } else {
+                        self.nav.pins = Some(vec![]);
+                        self.emit("get-pinned-messages", json!({"code":self.active["code"]}));
+                    }
+                }
+                if dm
+                    && w::tool(
+                        ui,
+                        p,
+                        i::LOCK_KEYHOLE,
+                        "Encryption and verification",
+                        self.dm.open,
+                    )
+                    .clicked()
+                {
+                    self.dm.show(&self.active)
+                }
+                if !tight
+                    && self.addons.wheel()
+                    && w::tool(
+                        ui,
+                        p,
+                        i::AUDIO_LINES,
+                        "Soundboard   Alt + Shift + S",
+                        self.board.open,
+                    )
+                    .clicked()
+                {
+                    self.board.open = true
+                }
+                if voice {
+                    if w::tool_at(
+                        ui,
+                        p,
+                        i::PHONE_OFF,
+                        "Leave voice",
+                        false,
+                        30.,
+                        18.,
+                        p.danger,
+                    )
+                    .clicked()
+                    {
+                        self.call = None;
+                    }
+                } else if voice_ok {
+                    let tip = if self.nav.other_voice {
+                        "Already in voice on another server"
+                    } else {
+                        "Join voice"
+                    };
+                    if w::tool_at(
+                        ui,
+                        p,
+                        i::PHONE_CALL,
+                        tip,
+                        false,
+                        30.,
+                        18.,
+                        if self.nav.other_voice {
+                            p.muted
+                        } else {
+                            p.success
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.join_voice()
+                    }
+                }
+            });
+        });
+        if ui.available_width() < 470. && (self.nav.find || !self.filter.is_empty()) {
+            ui.horizontal(|ui| {
+                self.find_messages(ui, ui.available_width() - 8., find_key);
+            });
+        }
+    }
+    fn find_messages(&mut self, ui: &mut eg::Ui, width: f32, focus: bool) {
+        let find = ui.add(
+            eg::TextEdit::singleline(&mut self.filter)
+                .id_salt(("find", self.session_id))
+                .desired_width(width - 14.)
+                .hint_text("Search")
+                .margin(eg::Margin::symmetric(7, 6)),
+        );
+        if std::mem::take(&mut self.nav.focus_find) || focus {
+            find.request_focus()
+        }
+        if find.changed() {
+            self.nav.lookup = None;
+            self.nav.input_time = Some(Instant::now());
+            self.nav.lookup_token += 1;
+        }
+        if (find.lost_focus() || find.has_focus()) && ui.input(|i| i.key_pressed(eg::Key::Escape)) {
+            self.filter.clear();
+            self.nav.input_time = None;
+            self.nav.lookup = None;
+            self.nav.find = false;
+        }
+        if !self.filter.is_empty()
+            && !flag(&self.active, "is_dm")
+            && !flag(&self.active, "is_group")
+            && !flag(&self.active, "encrypted")
+            && !flag(&self.active, "e2e_enabled")
+            && self
+                .nav
+                .input_time
+                .is_some_and(|t| t.elapsed() > Duration::from_millis(430))
+        {
+            self.nav.input_time = None;
+            self.emit("search-messages",json!({"query":format!("{} in:#{}",self.filter,s(&self.active,"code")),"token":self.nav.lookup_token}));
+        }
+    }
+    pub fn chat(&mut self, ctx: &eg::Context) {
+        let p = self.addons.palette;
+        let layout = self.addons.layout;
+        let available = ctx.available_rect().width();
+        let narrow = available < 722.;
+        let compact = matches!(layout, Layout::Compact | Layout::Chrome);
+        let side = if compact {
+            215.
+        } else if layout == Layout::Slate {
+            265.
+        } else {
+            241.
+        };
+        if !narrow && !self.nav.folded {
+            eg::SidePanel::left("channels")
+                .exact_width(side)
+                .resizable(false)
+                .frame(
+                    eg::Frame::new()
+                        .fill(p.nav)
+                        .inner_margin(eg::Margin::symmetric(10, 6)),
+                )
+                .show(ctx, |ui| self.sidebar(ui, p, layout));
+        }
+        let width = ctx.available_rect().width();
+        let room = width > 716.;
+        let members = self.nav.members.unwrap_or(
+            room && width > 800. && layout != Layout::Focus && !flag(&self.active, "is_dm"),
+        );
+        eg::TopBottomPanel::top("channel")
+            .frame(
+                eg::Frame::new()
+                    .fill(p.bg)
+                    .inner_margin(eg::Margin::symmetric(12, 9)),
+            )
+            .show(ctx, |ui| {
+                self.header(ui, p, narrow, members);
+            });
+        if (members || self.nav.pins.is_some()) && room {
+            eg::SidePanel::right("context")
+                .exact_width(223.)
+                .resizable(false)
+                .frame(
+                    eg::Frame::new()
+                        .fill(p.nav)
+                        .inner_margin(eg::Margin::symmetric(10, 12)),
+                )
+                .show(ctx, |ui| self.right_panel(ui, p));
+        }
+        self.message_area(ctx, p, layout);
+        if narrow && self.nav.narrow {
+            let r = eg::Modal::new("rooms-drawer".into())
+                .frame(
+                    eg::Frame::new()
+                        .fill(p.nav)
+                        .inner_margin(12)
+                        .corner_radius(12),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(275.);
+                    ui.set_height(ctx.screen_rect().height() - 74.);
+                    self.sidebar(ui, p, layout);
+                });
+            if r.should_close() {
+                self.nav.narrow = false;
+            }
+        }
+        if !room && (self.nav.members == Some(true) || self.nav.pins.is_some()) {
+            let r = eg::Modal::new("members-drawer".into())
+                .frame(
+                    eg::Frame::new()
+                        .fill(p.nav)
+                        .inner_margin(14)
+                        .corner_radius(12),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(280.);
+                    ui.set_height(ctx.screen_rect().height() - 92.);
+                    ui.horizontal(|ui| {
+                        ui.label(bold(
+                            if self.nav.pins.is_some() {
+                                "Pins"
+                            } else {
+                                "Members"
+                            },
+                            18.,
+                        ));
+                        ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                            if w::tool(ui, p, i::X, "Close", false).clicked() {
+                                self.nav.members = Some(false);
+                                self.nav.pins = None;
+                            }
+                        });
+                    });
+                    self.right_panel(ui, p);
+                });
+            if r.should_close() || self.profiles.card.is_some() {
+                self.nav.members = Some(false);
+                self.nav.pins = None;
+            }
+        }
+        self.dialogs(ctx, p);
+    }
+}

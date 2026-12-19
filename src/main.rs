@@ -1,20 +1,35 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod call_ui;
 mod chat;
+mod composer;
+mod desktop;
+mod dm;
+mod emoji;
 mod extensions;
 mod files;
+pub mod icons;
+mod media;
+mod media_ui;
 mod messages;
+mod people;
 mod protocol;
+mod rich;
+mod rooms;
 mod sounds;
 mod terms;
 mod time_ui;
+mod updates;
+pub mod widgets;
 use eframe::egui::{self as eg, Color32 as C, RichText as R};
 use protocol::{Command, Event};
 use serde_json::{json, Value};
 use std::sync::mpsc::{self, Receiver, Sender};
-const MINT: C = C::from_rgb(111, 230, 192);
-const NAV: C = C::from_rgb(14, 21, 32);
 const MAIN: C = C::from_rgb(22, 31, 44);
+#[cfg(test)]
+fn configuration() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("haven-native-test-{}", std::process::id()))
+}
+#[cfg(not(test))]
 fn configuration() -> std::path::PathBuf {
     directories::ProjectDirs::from("org", "HavenClient", "Haven Native")
         .unwrap()
@@ -29,13 +44,30 @@ fn flag(v: &Value, k: &str) -> bool {
 }
 fn title(c: &Value) -> String {
     if flag(c, "is_dm") {
-        format!("@ {}", s(&c["dm_target"], "username"))
+        if flag(c, "is_group") {
+            format!("@ {}", s(c, "name"))
+        } else {
+            format!("@{}", s(&c["dm_target"], "username"))
+        }
     } else {
-        format!("#  {}", s(c, "name"))
+        format!("#{}", s(c, "name"))
+    }
+}
+#[derive(Clone, Copy, Hash)]
+struct SessionId(u64);
+impl Default for SessionId {
+    fn default() -> Self {
+        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
     }
 }
 #[derive(Default)]
 struct App {
+    media: media::Media,
+    picker: emoji::Picker,
+    complete: composer::Completion,
+    session_id: SessionId,
+    dm: dm::Identity,
     agreement: terms::Agreement,
     files: files::Files,
     nav: chat::State,
@@ -47,6 +79,7 @@ struct App {
     devices: call_ui::CallSettings,
     identity: Value,
     host: String,
+    host_fixed: bool,
     user: String,
     password: String,
     accepted: bool,
@@ -62,6 +95,7 @@ struct App {
     search: String,
     art: Option<eg::TextureHandle>,
     people: Vec<Value>,
+    profiles: people::Profiles,
     filter: String,
 }
 impl App {
@@ -76,6 +110,9 @@ impl App {
         self.host = host.clone();
         let totp = !self.challenge.is_empty();
         let password = std::mem::take(&mut self.password);
+        if !totp {
+            self.dm.derive(password.clone());
+        }
         let body = if totp {
             json!({"challengeToken":self.challenge,"code":password})
         } else {
@@ -132,170 +169,215 @@ impl App {
     fn disconnect(&mut self) {
         *self = Self {
             host: self.host.clone(),
+            host_fixed: self.host_fixed,
             user: self.user.clone(),
             art: self.art.take(),
             ..Default::default()
         };
     }
     fn signin(&mut self, ctx: &eg::Context) {
+        let p = theme::Palette::default();
         eg::CentralPanel::default()
-            .frame(eg::Frame::new().fill(NAV))
+            .frame(eg::Frame::new().fill(p.nav))
             .show(ctx, |ui| {
                 let size = ui.available_size();
-                ui.with_layout(eg::Layout::left_to_right(eg::Align::Min), |ui| {
-                    let w = (size.x - 460.).max(0.);
-                    if w > 50. {
-                        let (rect, _) =
-                            ui.allocate_exact_size(eg::vec2(w, size.y), eg::Sense::hover());
-                        let tex = self.art.as_ref().unwrap();
-                        let scale = (w / tex.size_vec2().x).max(size.y / tex.size_vec2().y);
-                        let uv = eg::vec2(w, size.y) / tex.size_vec2() / scale;
+                let art_width = if size.x > 720. { size.x - 458. } else { 0. };
+                let mut form = ui.max_rect();
+                if art_width > 0. {
+                    let rect = eg::Rect::from_min_size(form.min, eg::vec2(art_width, size.y));
+                    if let Some(tex) = &self.art {
+                        let uv = widgets::cover(tex.size_vec2(), rect.size());
+                        let center = (0.84 - uv.width() * 0.16)
+                            .min(1. - uv.width() / 2.)
+                            .max(uv.width() / 2.);
                         ui.painter().image(
                             tex.id(),
                             rect,
-                            eg::Rect::from_center_size(
-                                eg::pos2(
-                                    (0.84 - uv.x * 0.16).min(1. - uv.x / 2.).max(uv.x / 2.),
-                                    0.5,
-                                ),
-                                uv,
-                            ),
+                            eg::Rect::from_center_size(eg::pos2(center, 0.5), uv.size()),
                             C::WHITE,
                         );
                     }
-                    ui.vertical(|ui| {
-                        ui.set_width(420.);
-                        ui.add_space(((size.y - 500.) / 2.).max(16.));
-                        ui.horizontal(|ui| {
-                            ui.add_space(38.);
+                    form.min.x += art_width;
+                }
+                let mut ui =
+                    ui.new_child(eg::UiBuilder::new().id_salt(self.session_id).max_rect(form));
+                let width = (form.width() - 62.).clamp(270., 346.);
+                let left = ((form.width() - width) / 2.).max(0.);
+                eg::ScrollArea::vertical()
+                    .id_salt("sign-in")
+                    .auto_shrink([false, false])
+                    .show(&mut ui, |ui| {
+                        let challenge = !self.challenge.is_empty();
+                        ui.add_space(
+                            ((size.y - if challenge { 320. } else { 502. }) * 0.5).max(17.),
+                        );
+                        ui.horizontal_top(|ui| {
+                            ui.add_space((left - 8.).max(0.));
                             ui.vertical(|ui| {
-                                ui.set_width(350.);
-                                ui.label(
-                                    R::new("H A V E N    /    N A T I V E")
-                                        .strong()
-                                        .color(MINT)
-                                        .size(14.),
-                                );
-                                ui.add_space(27.);
+                                ui.set_width(width);
+                                ui.horizontal(|ui| {
+                                    ui.add(eg::Label::new(
+                                        theme::bold("H A V E N", 14.).color(p.accent),
+                                    ));
+                                    ui.label(R::new("NATIVE").size(11.).color(p.muted));
+                                });
+                                ui.add_space(16.);
                                 ui.label(
                                     theme::bold(
-                                        if self.challenge.is_empty() {
-                                            "Welcome back"
-                                        } else {
+                                        if challenge {
                                             "Verify your login"
+                                        } else {
+                                            "Welcome back"
                                         },
-                                        32.,
+                                        30.,
                                     )
-                                    .color(C::WHITE),
+                                    .color(p.text),
                                 );
-                                ui.label("Sign in to your Haven server.");
-                                ui.add_space(22.);
+                                ui.label(
+                                    R::new(if challenge {
+                                        "Use your authentication app."
+                                    } else {
+                                        "Sign in to your Haven server."
+                                    })
+                                    .size(14.)
+                                    .color(p.muted),
+                                );
+                                ui.add_space(15.);
                                 let busy = self.rx.is_some();
-                                let previous_host = self.host.clone();
-                                let challenge = !self.challenge.is_empty();
+                                let prev = self.host.clone();
                                 ui.add_enabled_ui(!busy, |ui| {
                                     if !challenge {
-                                        ui.label("Server address");
-                                        ui.add(
-                                            eg::TextEdit::singleline(&mut self.host)
-                                                .desired_width(350.)
-                                                .hint_text("https://")
-                                                .margin(10),
-                                        );
-                                        ui.add_space(8.);
-                                        ui.label("Username");
+                                        ui.label(theme::bold("Server address", 13.));
+                                        if self.host_fixed {
+                                            ui.horizontal(|ui| {
+                                                ui.label(widgets::glyph(
+                                                    icons::GLOBE,
+                                                    15.,
+                                                    p.muted,
+                                                ));
+                                                ui.add(
+                                                    eg::Label::new(
+                                                        R::new(&self.host).color(p.secondary),
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(&self.host);
+                                            });
+                                        } else {
+                                            ui.add(
+                                                eg::TextEdit::singleline(&mut self.host)
+                                                    .desired_width(width - 20.)
+                                                    .hint_text("https://")
+                                                    .margin(10),
+                                            );
+                                        }
+                                        if self.host != prev {
+                                            self.accepted = false;
+                                        }
+                                        ui.add_space(5.);
+                                        ui.label(theme::bold("Username", 13.));
                                         ui.add(
                                             eg::TextEdit::singleline(&mut self.user)
-                                                .desired_width(350.)
+                                                .desired_width(width - 20.)
                                                 .margin(10),
                                         );
-                                        ui.add_space(8.);
+                                        ui.add_space(5.);
                                     }
-                                    ui.label(if challenge {
-                                        "Authentication code"
-                                    } else {
-                                        "Password"
-                                    });
+                                    ui.label(theme::bold(
+                                        if challenge {
+                                            "Authentication code"
+                                        } else {
+                                            "Password"
+                                        },
+                                        13.,
+                                    ));
                                     let field = ui.add(
                                         eg::TextEdit::singleline(&mut self.password)
                                             .password(!challenge)
-                                            .desired_width(350.)
+                                            .id_salt(("credential", self.session_id, challenge))
+                                            .desired_width(width - 20.)
                                             .margin(10),
                                     );
-                                    ui.add_space(10.);
+                                    ui.add_space(6.);
                                     if !challenge {
-                                        ui.checkbox(
+                                        widgets::hand(ui.checkbox(
                                             &mut self.accepted,
                                             "I’m 18 or older and accept the terms.",
-                                        );
+                                        ));
                                         self.terms_button(ui);
                                     }
-                                    ui.add_space(14.);
-                                    if self.host != previous_host {
-                                        self.accepted = false;
-                                    }
+                                    ui.add_space(10.);
                                     let ready = self.accepted
                                         && !self.password.is_empty()
                                         && !self.user.trim().is_empty()
                                         && !self.host.trim().is_empty();
-                                    let click = ui
-                                        .vertical_centered(|ui| {
-                                            ui.add_enabled(
-                                                ready,
-                                                eg::Button::new(
-                                                    R::new(if challenge {
-                                                        "Verify"
-                                                    } else {
-                                                        "Sign in"
-                                                    })
-                                                    .color(NAV)
-                                                    .strong(),
-                                                )
-                                                .min_size(eg::vec2(350., 42.))
-                                                .fill(MINT),
+                                    let clicked = ui
+                                        .add_enabled_ui(ready, |ui| {
+                                            widgets::labeled(
+                                                ui,
+                                                p,
+                                                icons::ARROW_RIGHT,
+                                                if challenge { "Verify" } else { "Sign in" },
+                                                true,
+                                                width,
+                                                42.,
                                             )
-                                            .clicked()
                                         })
-                                        .inner;
+                                        .inner
+                                        .clicked();
                                     if ready
-                                        && (click
+                                        && (clicked
                                             || (field.lost_focus()
-                                                && ui.input(|i| i.key_pressed(eg::Key::Enter))))
+                                                && ui.input(|k| k.key_pressed(eg::Key::Enter))))
                                     {
                                         self.login()
                                     }
                                 });
-                                if (challenge || busy) && ui.link("Cancel").clicked() {
-                                    self.disconnect()
+                                if (challenge || busy) && widgets::hand(ui.link("Cancel")).clicked()
+                                {
+                                    self.disconnect();
                                 }
-                                ui.add_space(8.);
-                                ui.colored_label(MINT, &self.status);
+                                ui.add_space(6.);
+                                ui.colored_label(
+                                    if self.rx.is_some() {
+                                        p.accent
+                                    } else {
+                                        p.danger
+                                    },
+                                    &self.status,
+                                );
                             });
                         });
                     });
-                });
             });
     }
 }
-impl eframe::App for App {
-    fn update(&mut self, ctx: &eg::Context, _: &mut eframe::Frame) {
+impl App {
+    fn pump(&mut self, ctx: &eg::Context) {
         for _ in 0..150 {
             let Some(e) = self.rx.as_ref().and_then(|r| r.try_recv().ok()) else {
                 break;
             };
             self.receive(e)
         }
+        self.unlock_messages();
+        self.media.poll(ctx);
+        self.poll_avatar();
         if self.rx.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(90))
         }
         if self.connected {
             self.sync_extensions();
+            self.poll_files();
+        }
+    }
+    fn render(&mut self, ctx: &eg::Context) {
+        if self.connected {
             let p = self.addons.palette;
             if self.applied != Some(p) {
                 p.apply(ctx);
                 self.applied = Some(p)
             }
-            self.poll_files(ctx);
             self.call_bar(ctx, p);
             self.chat(ctx);
             if !self.connected {
@@ -303,6 +385,10 @@ impl eframe::App for App {
             }
             self.addons.show(ctx);
             self.show_board(ctx, p);
+            self.encryption_dialog(ctx, p);
+            self.profile_dialog(ctx, p);
+            self.lightbox(ctx, p);
+            self.show_picker(ctx, p);
         } else {
             if self.applied.is_none() {
                 theme::Palette::default().apply(ctx);
@@ -314,6 +400,12 @@ impl eframe::App for App {
     }
 }
 fn main() -> eframe::Result {
+    if std::env::args().nth(1).as_deref() == Some("--update-health-check") {
+        if std::env::args().nth(2).as_deref() != Some(env!("CARGO_PKG_VERSION")) {
+            std::process::exit(2)
+        }
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("--plugin-worker") {
         extensions::runtime::worker();
         return Ok(());
@@ -322,8 +414,13 @@ fn main() -> eframe::Result {
         "Haven Native",
         eframe::NativeOptions {
             viewport: eg::ViewportBuilder::default()
-                .with_inner_size([1080., 720.])
-                .with_min_inner_size([660., 550.])
+                .with_inner_size([1260., 810.])
+                .with_min_inner_size([520., 480.])
+                .with_fullsize_content_view(true)
+                .with_title_shown(false)
+                .with_titlebar_shown(false)
+                .with_decorations(cfg!(target_os = "macos"))
+                .with_drag_and_drop(true)
                 .with_icon(
                     eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
                         .unwrap(),
@@ -332,6 +429,7 @@ fn main() -> eframe::Result {
         },
         Box::new(|cc| {
             theme::fonts(&cc.egui_ctx);
+            emoji::preload(&cc.egui_ctx);
             theme::Palette::default().apply(&cc.egui_ctx);
             cc.egui_ctx.style_mut(|style| {
                 style.spacing.item_spacing = eg::vec2(8., 7.);
@@ -350,11 +448,15 @@ fn main() -> eframe::Result {
                 ),
                 Default::default(),
             );
-            Ok(Box::new(App {
-                host: std::fs::read_to_string(configuration().join("server")).unwrap_or_default(),
-                art: Some(art),
-                ..Default::default()
-            }))
+            let badge = cc.egui_ctx.load_texture(
+                "Haven",
+                media::decode(include_bytes!("../assets/icon.png"), 128)
+                    .unwrap()
+                    .remove(0)
+                    .0,
+                Default::default(),
+            );
+            Ok(Box::new(desktop::Desktop::new(art, badge)))
         }),
     )
 }

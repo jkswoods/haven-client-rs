@@ -2,6 +2,8 @@
 //! travels on the authenticated Haven connection, outside the plugin runtime.
 pub mod audio;
 mod peer;
+pub mod process;
+pub mod test_audio;
 use crate::{
     protocol::{get_json, Command},
     s,
@@ -39,12 +41,15 @@ pub struct Snapshot {
     pub audible: u64,
 }
 type Status = Arc<Mutex<Snapshot>>;
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
 pub struct Devices {
+    pub input: process::Input,
     pub mic: String,
     pub output: String,
     pub listen_only: bool,
     #[cfg(test)]
+    #[serde(skip)]
     pub test_tone: bool,
 }
 impl Devices {
@@ -95,6 +100,10 @@ impl Voice {
         let audio = Arc::new(Controls::default());
         audio.volume.store(volume.min(200), Relaxed);
         audio.mute.store(devices.listen_only, Relaxed);
+        audio.push_mode.store(devices.input.push, Relaxed);
+        audio.db.store(-90, Relaxed);
+        audio.threshold.store(devices.input.threshold, Relaxed);
+        *audio.input.lock().unwrap() = devices.input;
         let state = Status::default();
         let clip = Clip::default();
         let (incoming, rx) = mpsc::channel(512);
@@ -149,6 +158,14 @@ impl Voice {
             }
         });
         v
+    }
+    pub fn apply(&self, devices: &Devices, volume: u32, reopen: bool) {
+        self.audio.volume.store(volume.min(200), Relaxed);
+        self.audio.push_mode.store(devices.input.push, Relaxed);
+        *self.audio.input.lock().unwrap() = devices.input;
+        if reopen {
+            *self.audio.switch.lock().unwrap() = Some(devices.clone())
+        }
     }
     pub fn snapshot(&self) -> Snapshot {
         self.state.lock().unwrap().clone()
@@ -242,6 +259,8 @@ impl Worker {
         let _ = encoder.set_packet_loss_perc(8);
         let mut joined = false;
         let (capture, mut frames) = mpsc::channel::<Block>(5);
+        let mut processor = process::Processor::default();
+        let mut was_silent = self.audio.silent();
         let mut mic = None;
         let mut speaker = None;
         let mut speaking = false;
@@ -262,7 +281,10 @@ impl Worker {
                         "voice-existing-users"=>{
                             let rate=data["voiceBitrate"].as_i64().filter(|v|*v>0).unwrap_or(48).clamp(6,256);
                             let _=encoder.set_bitrate(opus::Bitrate::Bits(rate as i32*1000));
-                            if !simulation&&speaker.is_none(){speaker=Some(audio::output(self.audio.clone(),&self.devices.output)?);}
+                            if !simulation&&speaker.is_none(){
+                                speaker=audio::output(self.audio.clone(),&self.devices.output).ok();
+                                self.audio.output_fault.store(speaker.is_none(),Relaxed);
+                            }
                             joined=true;
                             self.state.lock().unwrap().joined=true;
                             self.wire.send("voice-mute-state",json!({"muted":self.audio.silent()}));
@@ -286,8 +308,29 @@ impl Worker {
                         if start.elapsed()>Duration::from_secs(12){return Err("Haven did not confirm the voice join.".into())}
                         continue
                     }
-                    if self.audio.output_fault.load(Relaxed){return Err("Audio output disconnected. Select another device and rejoin.".into())}
+                    let requested=self.audio.switch.lock().unwrap().take();
+                    if let Some(devices)=requested{
+                        if !simulation{
+                            if self.devices.mic!=devices.mic||self.audio.mic_fault.load(Relaxed){
+                                drop(mic.take());
+                                while frames.try_recv().is_ok(){}
+                                self.audio.mic_fault.store(false,Relaxed);
+                                processor=process::Processor::default();
+                            }
+                            if self.devices.output!=devices.output||self.audio.output_fault.load(Relaxed){
+                                drop(speaker.take());
+                                self.audio.output_fault.store(false,Relaxed);
+                                speaker=audio::output(self.audio.clone(),&devices.output).ok();
+                                if speaker.is_none(){self.audio.output_fault.store(true,Relaxed)}
+                            }
+                        }
+                        self.devices=devices;
+                    }
                     let silent=self.audio.silent();
+                    if silent!=was_silent{
+                        self.wire.send("voice-mute-state",json!({"muted":silent}));
+                        was_silent=silent;
+                    }
                     if silent {
                         if mic.take().is_some(){while frames.try_recv().is_ok(){}}
                     } else if mic.is_none()&&!simulation{
@@ -302,6 +345,7 @@ impl Worker {
                     let mut frame=frames.try_recv().unwrap_or([0.;FRAME]);
                     #[cfg(test)]
                     if simulation{for (i,x) in frame.iter_mut().enumerate(){*x=0.15*(std::f32::consts::TAU*500.*i as f32/RATE as f32).sin()}}
+                    processor.render(&mut frame,&self.audio,false);
                     if self.audio.silent(){
                         frame.fill(0.);
                     }else if let Ok(mut sound)=self.clip.try_lock(){

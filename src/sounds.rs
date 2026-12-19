@@ -225,6 +225,9 @@ impl Board {
         let hovered = pointer
             .filter(|v| v.length() > r * 0.32 && v.length() <= r)
             .map(|v| ((v.angle() + FRAC_PI_2 + step / 2.).rem_euclid(TAU) / step).floor() as usize);
+        if hovered.is_some_and(|k| k < items.len()) {
+            ui.ctx().set_cursor_icon(eg::CursorIcon::PointingHand);
+        }
         let draw = ui.painter();
         for i in 0..n {
             let angle = i as f32 * step - FRAC_PI_2;

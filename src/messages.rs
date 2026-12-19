@@ -1,19 +1,21 @@
 use crate::{
-    chat::{avatar, preview},
-    eg,
+    chat::preview,
+    dm, eg, emoji,
     extensions::catalog::Layout,
-    flag, s,
+    flag, icons as i, s,
     theme::{bold, Palette},
-    time_ui, title, App,
+    time_ui, title, widgets as w, App, C, R,
 };
 use serde_json::{json, Value};
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, time::Duration};
 
-enum Action {
-    File(crate::files::Attachment, bool),
+pub(crate) enum Action {
+    File(crate::files::Attachment),
+    View(crate::media::Viewer),
+    Unlock,
+    Profile(i64),
+    Pick,
+    Parent(i64),
     Reply,
     Copy,
     Edit,
@@ -22,33 +24,51 @@ enum Action {
     React(String),
     Jump,
 }
-fn body(m: &Value, dm: bool) -> String {
-    let content = s(m, "content");
-    if dm
-        && (content.starts_with("E2E")
-            || content.starts_with("[E2E")
-            || content.starts_with("ENC:")
-            || content.starts_with("e2e:")
-            || flag(m, "encrypted"))
+fn adjacent(a: &Value, b: &Value) -> bool {
+    if !a["user_id"].is_number()
+        || a["user_id"] != b["user_id"]
+        || a["username"] != b["username"]
+        || b["replyContext"].is_object()
+        || flag(b, "pinned")
     {
-        return "Encrypted message · unavailable in this build".into();
+        return false;
     }
-    if content.is_empty() {
-        return "Attachment".into();
-    }
-    content.to_string()
+    let (Some(a), Some(b)) = (
+        time_ui::date(s(a, "created_at")),
+        time_ui::date(s(b, "created_at")),
+    ) else {
+        return false;
+    };
+    (0..300).contains(&(b - a).whole_seconds())
 }
 impl App {
-    fn action(&mut self, ctx: &eg::Context, m: Value, a: Action) {
+    pub fn action(&mut self, ctx: &eg::Context, m: Value, a: Action) {
         let id = &m["id"];
         match a {
-            Action::File(file, view) => self.retrieve(file, view),
-            Action::Copy => ctx.copy_text(s(&m, "content").to_owned()),
+            Action::File(file) => self.retrieve(file),
+            Action::View(v) => self.media.viewer = Some(v),
+            Action::Profile(id) => self.open_profile(id),
+            Action::Pick => self.picker.open(emoji::Target::Reaction(m)),
+            Action::Parent(id) => {
+                self.filter.clear();
+                self.nav.lookup = None;
+                if self.messages.iter().any(|v| v["id"] == id) {
+                    self.nav.anchor = Some(id)
+                } else {
+                    self.history(None, Some(id))
+                }
+            }
+            Action::Unlock => self.dm.show(&self.active),
+            Action::Copy => ctx.copy_text(crate::dm::readable(&m).to_owned()),
             Action::Reply => {
                 self.nav.reply = Some(m);
                 self.nav.composer_focus = true;
             }
-            Action::Edit => self.nav.edit = Some((m.clone(), s(&m, "content").to_owned())),
+            Action::Edit => {
+                if !crate::dm::protected(&m) {
+                    self.nav.edit = Some((m.clone(), crate::dm::readable(&m).to_owned()))
+                }
+            }
             Action::Delete => self.nav.delete = Some(m),
             Action::Pin => self.emit(
                 if flag(&m, "pinned") {
@@ -59,6 +79,7 @@ impl App {
                 json!({"messageId":id}),
             ),
             Action::React(emoji) => {
+                self.picker.remember(&emoji);
                 let mine = m["reactions"].as_array().is_some_and(|r| {
                     r.iter()
                         .any(|a| a["user_id"] == self.identity["id"] && a["emoji"] == emoji)
@@ -79,7 +100,7 @@ impl App {
             }
         }
     }
-    fn submit(&mut self) {
+    pub fn submit(&mut self) {
         let content = self.draft.trim();
         if !self.can_post()
             || (content.is_empty() && self.files.pending.is_none())
@@ -88,14 +109,20 @@ impl App {
             return;
         }
         let mut payload = json!({"code":self.active["code"],"content":content});
-        if let Some(reply) = self.nav.reply.take() {
+        if let Some(reply) = &self.nav.reply {
             payload["replyTo"] = reply["id"].clone();
         }
         if let Some(path) = self.files.pending.take() {
             self.begin_upload(path, payload)
         } else {
+            if let Err(e) = self.protect(&mut payload) {
+                self.status = e.into();
+                return;
+            }
             self.emit("send-message", payload);
         }
+        self.nav.reply = None;
+        self.nav.scroll_latest = true;
         self.draft.clear();
         self.status.clear();
         if self.nav.current_slice || !self.filter.is_empty() {
@@ -130,10 +157,17 @@ impl App {
             });
         }
         if !self.can_post() {
+            if flag(&self.active, "is_dm") && self.dm.cipher(&self.active).is_none() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(p.muted, self.dm.reason(&self.active));
+                    if ui.button("Encryption").clicked() {
+                        self.dm.show(&self.active);
+                    }
+                });
+                return;
+            }
             let msg = if self.active.is_null() {
                 "Join a channel to start chatting."
-            } else if flag(&self.active, "is_dm") || flag(&self.active, "is_group") {
-                "Private chat is read only while native encryption is unavailable."
             } else if flag(&self.active, "is_forum") {
                 "Forum posts are read only in this build."
             } else {
@@ -159,7 +193,7 @@ impl App {
             let caption = format!(
                 "Replying to {}  ·  {}",
                 s(reply, "username"),
-                preview(s(reply, "content"), 70)
+                preview(crate::dm::readable(reply), 70)
             );
             ui.horizontal(|ui| {
                 if ui.small_button("×").clicked() {
@@ -193,7 +227,7 @@ impl App {
             );
         }
         if let Some(file) = &self.files.pending {
-            let title = preview(&file.file_name().unwrap_or_default().to_string_lossy(), 60);
+            let title = preview(&file.name(), 60);
             ui.horizontal(|ui| {
                 ui.label(format!("Attached  ·  {title}"));
                 if ui.small_button("Remove").clicked() {
@@ -201,74 +235,183 @@ impl App {
                 }
             });
         }
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    !self.files.busy(),
-                    eg::Button::new(bold("+", 20.)).min_size(eg::vec2(36., 40.)),
+        self.input_bar(ui, p);
+    }
+    fn message_menu(&self, ui: &mut eg::Ui, p: Palette, m: &Value, search: bool) -> Option<Action> {
+        let mut chosen = None;
+        let post = self.can_post();
+        let own = self.identity["id"].is_number() && m["user_id"] == self.identity["id"];
+        let unlocked = !dm::protected(m);
+        ui.set_min_width(176.);
+        ui.spacing_mut().item_spacing.y = 1.;
+        if post && self.active["reactions_enabled"] != 0 {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                for code in ["👍", "❤️", "😂", "🎉", "👀"] {
+                    let (rect, r) =
+                        ui.allocate_exact_size(eg::Vec2::splat(27.), eg::Sense::click());
+                    if r.hovered() {
+                        ui.painter().rect_filled(rect, 6, p.hover);
+                    }
+                    emoji::paint(ui, &self.media, code, rect.shrink(4.));
+                    if w::hand(r).clicked() {
+                        chosen = Some(Action::React(code.to_owned()))
+                    }
+                }
+                if w::tool_at(
+                    ui,
+                    p,
+                    i::SMILE_PLUS,
+                    "Choose reaction",
+                    false,
+                    27.,
+                    17.,
+                    p.secondary,
                 )
-                .on_hover_text("Attach file")
                 .clicked()
-            {
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Attach a file")
-                    .pick_file()
                 {
-                    self.files.pending = Some(path);
+                    chosen = Some(Action::Pick)
+                }
+            });
+            ui.separator();
+        }
+        for (show, g, label, a) in [
+            (search, i::ARROW_RIGHT, "Jump to message", Action::Jump),
+            (post, i::REPLY, "Reply", Action::Reply),
+            (unlocked, i::COPY, "Copy text", Action::Copy),
+            (
+                post && own && unlocked,
+                i::PENCIL,
+                "Edit message",
+                Action::Edit,
+            ),
+            (
+                post,
+                i::PIN,
+                if flag(m, "pinned") {
+                    "Unpin message"
+                } else {
+                    "Pin message"
+                },
+                Action::Pin,
+            ),
+            (own && post, i::TRASH_2, "Delete message…", Action::Delete),
+        ] {
+            if !show {
+                continue;
+            }
+            let (rect, r) = ui.allocate_exact_size(eg::vec2(176., 29.), eg::Sense::click());
+            let color = if g == i::TRASH_2 { p.danger } else { p.text };
+            if r.hovered() {
+                ui.painter().rect_filled(rect, 6, p.hover);
+            }
+            w::icon(
+                ui.painter(),
+                rect.left_center() + eg::vec2(16., 0.),
+                g,
+                15.,
+                color,
+            );
+            ui.painter().text(
+                rect.left_center() + eg::vec2(34., 0.),
+                eg::Align2::LEFT_CENTER,
+                label,
+                eg::FontId::proportional(13.),
+                color,
+            );
+            if w::hand(r).clicked() {
+                chosen = Some(a)
+            }
+        }
+        chosen
+    }
+    fn reactions(&self, ui: &mut eg::Ui, p: Palette, m: &Value) -> Option<Action> {
+        let reactions = m["reactions"].as_array().filter(|v| !v.is_empty())?;
+        let mut groups = BTreeMap::<&str, Vec<&Value>>::new();
+        for r in reactions {
+            groups.entry(s(r, "emoji")).or_default().push(r);
+        }
+        let mut result = None;
+        let post = self.can_post() && self.active["reactions_enabled"] != 0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = eg::vec2(5., 4.);
+            for (code, users) in groups {
+                let mine = users.iter().any(|a| a["user_id"] == self.identity["id"]);
+                let label = users.len().to_string();
+                let font = eg::FontId::proportional(13.);
+                let width = w::text_width(ui, &label, font.clone()) + 38.;
+                let (rect, r) = ui.allocate_exact_size(
+                    eg::vec2(width, 27.),
+                    if post {
+                        eg::Sense::click()
+                    } else {
+                        eg::Sense::hover()
+                    },
+                );
+                ui.painter().rect_filled(
+                    rect,
+                    8,
+                    if mine {
+                        p.active
+                    } else if r.hovered() {
+                        p.hover
+                    } else {
+                        p.input
+                    },
+                );
+                if mine {
+                    ui.painter().rect_stroke(
+                        rect,
+                        8,
+                        eg::Stroke::new(1_f32, p.accent.gamma_multiply(0.65)),
+                        eg::StrokeKind::Inside,
+                    );
+                }
+                emoji::paint(
+                    ui,
+                    &self.media,
+                    code,
+                    eg::Rect::from_center_size(
+                        rect.left_center() + eg::vec2(16., 0.),
+                        eg::Vec2::splat(18.),
+                    ),
+                );
+                ui.painter().text(
+                    rect.right_center() - eg::vec2(8., 0.),
+                    eg::Align2::RIGHT_CENTER,
+                    label,
+                    font,
+                    if mine { p.accent } else { p.secondary },
+                );
+                let r = r.on_hover_text(
+                    users
+                        .iter()
+                        .take(18)
+                        .map(|v| s(v, "username"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
+                if post && w::hand(r).clicked() {
+                    result = Some(Action::React(code.into()))
                 }
             }
-            let id = eg::Id::new(("composer", s(&self.active, "code")));
-            let shortcut = ui.memory(|m| m.has_focus(id))
-                && ui.input_mut(|i| i.consume_key(eg::Modifiers::NONE, eg::Key::Enter));
-            let width = (ui.available_width() - 113.).max(70.);
-            let editor = eg::ScrollArea::vertical()
-                .id_salt("input")
-                .max_height(132.)
-                .max_width(width + 25.)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.add(
-                        eg::TextEdit::multiline(&mut self.draft)
-                            .id(id)
-                            .desired_rows(1)
-                            .desired_width(width)
-                            .return_key(eg::KeyboardShortcut::new(
-                                eg::Modifiers::SHIFT,
-                                eg::Key::Enter,
-                            ))
-                            .hint_text(format!("Message {}", title(&self.active)))
-                            .margin(12),
-                    )
-                })
-                .inner;
-            if editor.changed()
-                && !self.draft.is_empty()
-                && self
-                    .nav
-                    .sent_typing
-                    .is_none_or(|t| t.elapsed() > Duration::from_secs(2))
-            {
-                self.emit("typing", json!({"code":self.active["code"]}));
-                self.nav.sent_typing = Some(Instant::now());
-            }
-            let send = ui
-                .add_enabled(
-                    (!self.draft.trim().is_empty() || self.files.pending.is_some())
-                        && !self.files.busy(),
-                    eg::Button::new(bold("Send", 14.).color(p.on_accent))
-                        .fill(p.accent)
-                        .min_size(eg::vec2(76., 41.)),
+            if post
+                && w::tool_at(
+                    ui,
+                    p,
+                    i::SMILE_PLUS,
+                    "Add a reaction",
+                    false,
+                    27.,
+                    16.,
+                    p.muted,
                 )
-                .on_hover_text("Enter to send · Shift + Enter for a new line");
-            if send.clicked() || shortcut {
-                self.submit();
-                self.nav.composer_focus = true;
-            }
-            if self.nav.composer_focus {
-                editor.request_focus();
-                self.nav.composer_focus = false;
+                .clicked()
+            {
+                result = Some(Action::Pick)
             }
         });
+        result
     }
     fn row(
         &self,
@@ -277,190 +420,225 @@ impl App {
         layout: Layout,
         m: &Value,
         search: bool,
+        grouped: bool,
     ) -> Option<Action> {
-        let mut action = None;
         let name = s(m, "username");
-        let own = self.identity["id"].is_number() && self.identity["id"] == m["user_id"];
-        let text = body(m, flag(&self.active, "is_dm"));
         let compact = layout == Layout::Compact;
-        let anchor = m["id"]
-            .as_i64()
-            .is_some_and(|id| Some(id) == self.nav.anchor);
-        let avatar_width = if compact { 27. } else { p.avatar };
-        let fill = if anchor {
-            p.active
-        } else if layout == Layout::Braid {
-            p.card
-        } else {
-            eg::Color32::TRANSPARENT
-        };
-        let rect = eg::Frame::new()
-            .fill(fill)
+        let avatar_width = if compact { 28. } else { p.avatar };
+        let id = m["id"].as_i64();
+        let uid = m["user_id"].as_i64().filter(|&id| id > 0);
+        let mut action = None;
+        let mut frame = eg::Frame::new()
             .corner_radius(p.radius)
-            .inner_margin(if layout == Layout::Braid { 12 } else { 3 })
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    avatar(ui, p, name, avatar_width);
-                    ui.add_space(if compact { 0. } else { 3. });
-                    ui.vertical(|ui| {
-                        ui.set_width(ui.available_width());
-                        ui.spacing_mut().item_spacing.y = if compact { 1. } else { 4. };
+            .inner_margin(if layout == Layout::Braid { 10 } else { 3 })
+            .begin(ui);
+        let created = s(m, "created_at");
+        let mut time = None;
+        let menu = ui.id().with("actions");
+        let menu_open = ui.memory(|m| m.is_popup_open(menu));
+        {
+            let ui = &mut frame.content_ui;
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.x = 12.;
+            ui.horizontal_top(|ui| {
+                if grouped {
+                    let (r, _) =
+                        ui.allocate_exact_size(eg::vec2(avatar_width, 21.), eg::Sense::hover());
+                    time = Some(r);
+                } else {
+                    let (rect, r) = ui.allocate_exact_size(
+                        eg::Vec2::splat(avatar_width),
+                        if uid.is_some() {
+                            eg::Sense::click()
+                        } else {
+                            eg::Sense::hover()
+                        },
+                    );
+                    let person =
+                        if m["persona_avatar"].is_string() || m["webhook_username"].is_string() {
+                            m
+                        } else {
+                            self.person(&m["user_id"])
+                                .filter(|u| u["avatar"].is_string() || !m["avatar"].is_string())
+                                .unwrap_or(m)
+                        };
+                    self.avatar_at(ui, p, person, rect, p.bg, false);
+                    if let Some(uid) = uid {
+                        if w::hand(r).on_hover_text(name).clicked() {
+                            action = Some(Action::Profile(uid))
+                        }
+                    }
+                }
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing = eg::vec2(8., if compact { 1. } else { 3. });
+                    if let Some(reply) = m.get("replyContext").filter(|v| v.is_object()) {
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().interact_size.y = 20.;
-                            ui.label(
-                                bold(preview(name, 28), if compact { 13. } else { 14. })
-                                    .color(if own { p.accent } else { p.text }),
+                            ui.label(w::glyph(i::CORNER_UP_LEFT, 13., p.muted));
+                            let label = format!(
+                                "{}   {}",
+                                s(reply, "username"),
+                                preview(dm::readable(reply), 120)
                             );
-                            ui.label(
-                                eg::RichText::new(time_ui::local(s(m, "created_at")))
-                                    .size(12.)
-                                    .color(p.muted),
+                            let r = ui.add(
+                                eg::Label::new(R::new(label).color(p.muted).size(13.))
+                                    .truncate()
+                                    .selectable(false)
+                                    .sense(eg::Sense::click()),
+                            );
+                            if let Some(mid) = reply["id"].as_i64().or(m["reply_to"].as_i64()) {
+                                if w::hand(r).on_hover_text("Jump to original").clicked() {
+                                    action = Some(Action::Parent(mid))
+                                }
+                            }
+                        });
+                    }
+                    if !grouped {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().interact_size.y = 18.;
+                            let button = eg::Label::new(
+                                bold(preview(name, 30), if compact { 13.5 } else { 15. })
+                                    .color(self.name_color(&m["user_id"], p)),
                             )
-                            .on_hover_text(s(m, "created_at"));
+                            .truncate()
+                            .selectable(false)
+                            .sense(eg::Sense::click());
+                            let width = (ui.available_width() - 84.).max(48.).min(
+                                w::text_width(
+                                    ui,
+                                    &preview(name, 30),
+                                    eg::FontId::new(
+                                        if compact { 13.5 } else { 15. },
+                                        eg::FontFamily::Name("Semibold".into()),
+                                    ),
+                                ) + 1.,
+                            );
+                            let r = ui.add_sized(eg::vec2(width, 18.), button);
+                            if let Some(id) = uid {
+                                if w::hand(r).on_hover_text("View profile").clicked() {
+                                    action = Some(Action::Profile(id))
+                                }
+                            }
+                            ui.label(R::new(time_ui::clock(created)).size(11.5).color(p.muted))
+                                .on_hover_text(time_ui::local(created));
                             let badge = self.addons.badge(&m["id"]);
                             if !badge.is_empty() {
-                                ui.label(eg::RichText::new(badge).size(12.).color(p.link));
-                            }
-                            if m["edited_at"].is_string() {
-                                ui.colored_label(p.muted, "edited");
+                                ui.label(R::new(badge).size(11.5).color(p.link));
                             }
                             if flag(m, "pinned") {
-                                ui.colored_label(p.accent, "pinned");
+                                ui.label(w::glyph(i::PIN, 13., p.accent))
+                                    .on_hover_text("Pinned");
                             }
-                            ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                                ui.menu_button("•••", |ui| {
-                                    if ui.button("Copy text").clicked() {
-                                        action = Some(Action::Copy)
-                                    }
-                                    if search && ui.button("Jump to message").clicked() {
-                                        action = Some(Action::Jump)
-                                    }
-                                    if self.can_post() {
-                                        if ui.button("Reply").clicked() {
-                                            action = Some(Action::Reply)
-                                        }
-                                        if own && ui.button("Edit").clicked() {
-                                            action = Some(Action::Edit)
-                                        }
-                                        if ui
-                                            .button(if flag(m, "pinned") {
-                                                "Unpin"
-                                            } else {
-                                                "Pin message"
-                                            })
-                                            .clicked()
-                                        {
-                                            action = Some(Action::Pin)
-                                        }
-                                        if self.active["reactions_enabled"] != 0 {
-                                            ui.horizontal(|ui| {
-                                                for emoji in ["👍", "❤️", "😂", "🎉", "👀", "🔥"]
-                                                {
-                                                    if ui.small_button(emoji).clicked() {
-                                                        action = Some(Action::React(emoji.into()))
-                                                    }
-                                                }
-                                            });
-                                        }
-                                        if own
-                                            && ui
-                                                .button(
-                                                    eg::RichText::new("Delete…").color(p.danger),
-                                                )
-                                                .clicked()
-                                        {
-                                            action = Some(Action::Delete)
-                                        }
-                                    }
-                                    if action.is_some() {
-                                        ui.close_menu();
-                                    }
-                                });
-                            });
                         });
-                        if let Some(reply) = m.get("replyContext").filter(|v| v.is_object()) {
-                            ui.add(
-                                eg::Label::new(
-                                    eg::RichText::new(format!(
-                                        "↳  {}   {}",
-                                        s(reply, "username"),
-                                        preview(s(reply, "content"), 78)
-                                    ))
-                                    .color(p.muted)
-                                    .size(13.),
-                                )
-                                .truncate(),
-                            );
-                        }
-                        for file in text.lines().filter_map(crate::files::parse).take(10) {
-                            ui.horizontal_wrapped(|ui| {
-                                if file.image && ui.button("Preview").clicked() {
-                                    action = Some(Action::File(file.clone(), true));
-                                }
-                                if ui
-                                    .button(format!("Save  ·  {}", preview(&file.name, 44)))
-                                    .clicked()
-                                {
-                                    action = Some(Action::File(file.clone(), false));
-                                }
-                            });
-                        }
-                        let plain = text
-                            .lines()
-                            .filter(|line| crate::files::parse(line).is_none())
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        if !plain.is_empty() {
-                            let response = ui.add(
-                                eg::Label::new(
-                                    eg::RichText::new(&plain)
-                                        .color(p.secondary)
-                                        .size(if compact { 14. } else { 15.5 }),
-                                )
-                                .wrap()
-                                .selectable(true),
-                            );
-                            response.context_menu(|ui| {
-                                if ui.button("Copy text").clicked() {
-                                    action = Some(Action::Copy);
-                                    ui.close_menu();
-                                }
-                                if self.can_post() && ui.button("Reply").clicked() {
-                                    action = Some(Action::Reply);
-                                    ui.close_menu();
-                                }
-                            });
-                        }
-                        if let Some(rows) =
-                            m["reactions"].as_array().filter(|rows| !rows.is_empty())
-                        {
-                            let mut groups = BTreeMap::<&str, Vec<&str>>::new();
-                            for r in rows {
-                                groups
-                                    .entry(s(r, "emoji"))
-                                    .or_default()
-                                    .push(s(r, "username"));
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                for (emoji, names) in groups {
-                                    if ui
-                                        .small_button(format!("{}  {}", emoji, names.len()))
-                                        .on_hover_text(names.join(", "))
-                                        .clicked()
-                                        && self.can_post()
-                                    {
-                                        action = Some(Action::React(emoji.into()));
-                                    }
-                                }
-                            });
-                        }
-                    });
+                    }
+                    if let Some(a) = self.message_content(ui, p, m, if compact { 14. } else { 15. })
+                    {
+                        action = Some(a)
+                    }
+                    if m["edited_at"].is_string() {
+                        ui.label(R::new("Edited").size(11.).color(p.muted))
+                            .on_hover_text(time_ui::local(s(m, "edited_at")));
+                    }
+                    if let Some(a) = self.reactions(ui, p, m) {
+                        action = Some(a)
+                    }
                 });
-            })
-            .response;
+            });
+        }
+        let r = frame.allocate_space(ui);
+        let anchor = id.is_some() && id == self.nav.anchor;
+        let hovered = ui.rect_contains_pointer(r.rect) || menu_open;
+        frame.frame.fill = if anchor {
+            p.active
+        } else if hovered {
+            p.card
+        } else if layout == Layout::Braid {
+            p.input
+        } else {
+            C::TRANSPARENT
+        };
+        frame.paint(ui);
         if anchor {
-            rect.scroll_to_me(Some(eg::Align::Center))
+            r.scroll_to_me(Some(eg::Align::Center))
+        }
+        if id.is_some() && id == self.nav.previous_top {
+            r.scroll_to_me(Some(eg::Align::TOP))
+        }
+        if hovered {
+            if let Some(rect) = time {
+                ui.painter().text(
+                    rect.center(),
+                    eg::Align2::CENTER_CENTER,
+                    time_ui::clock(created),
+                    eg::FontId::proportional(if compact { 9. } else { 11. }),
+                    p.muted,
+                );
+            }
+            let post = self.can_post();
+            let react = post && self.active["reactions_enabled"] != 0;
+            let width = 30. * (1 + u8::from(post) + u8::from(react)) as f32 + 6.;
+            let pos = r.rect.right_top() + eg::vec2(-width - 6., if grouped { -5. } else { -3. });
+            let rect = eg::Rect::from_min_size(pos, eg::vec2(width, 32.));
+            let mut bar = ui.new_child(
+                eg::UiBuilder::new()
+                    .id_salt("message-tools")
+                    .max_rect(rect)
+                    .layout(eg::Layout::left_to_right(eg::Align::Center)),
+            );
+            bar.spacing_mut().item_spacing.x = 0.;
+            bar.painter().rect_filled(rect, 8, p.nav);
+            bar.painter()
+                .rect_stroke(rect, 8, w::stroke(p), eg::StrokeKind::Inside);
+            bar.add_space(3.);
+            if react
+                && w::tool_at(
+                    &mut bar,
+                    p,
+                    i::SMILE_PLUS,
+                    "Add reaction",
+                    false,
+                    30.,
+                    16.,
+                    p.secondary,
+                )
+                .clicked()
+            {
+                action = Some(Action::Pick)
+            }
+            if post
+                && w::tool_at(&mut bar, p, i::REPLY, "Reply", false, 30., 16., p.secondary)
+                    .clicked()
+            {
+                action = Some(Action::Reply)
+            }
+            let more = w::tool_at(
+                &mut bar,
+                p,
+                i::ELLIPSIS,
+                "More",
+                menu_open,
+                30.,
+                17.,
+                p.secondary,
+            );
+            if more.clicked() || ui.input(|s| s.pointer.secondary_clicked()) {
+                ui.memory_mut(|m| m.toggle_popup(menu))
+            }
+            let side = if more.rect.bottom() + 226. > ui.clip_rect().bottom() {
+                eg::AboveOrBelow::Above
+            } else {
+                eg::AboveOrBelow::Below
+            };
+            if let Some(Some(a)) = eg::popup::popup_above_or_below_widget(
+                ui,
+                menu,
+                &more,
+                side,
+                eg::PopupCloseBehavior::CloseOnClick,
+                |ui| self.message_menu(ui, p, m, search),
+            ) {
+                action = Some(a)
+            }
         }
         action
     }
@@ -493,8 +671,9 @@ impl App {
             }
             if self.nav.current_slice&&ui.button("Return to latest messages").clicked(){self.history(None,None)}
             let mut action=None;let mut older=None;let mut was_visible=false;
+            let scroll_latest=std::mem::take(&mut self.nav.scroll_latest)&&!searching&&!self.nav.current_slice;
             let rows=if searching{self.nav.lookup.as_ref().unwrap_or(&self.messages)}else{&self.messages};
-            let result=eg::ScrollArea::vertical().id_salt(("thread",s(&self.active,"code"),searching,self.nav.current_slice)).auto_shrink([false,false]).stick_to_bottom(!searching&&!self.nav.current_slice).show(ui,|ui|{
+            let result=eg::ScrollArea::vertical().id_salt(("thread",self.session_id,s(&self.active,"code"),searching,self.nav.current_slice)).auto_shrink([false,false]).stick_to_bottom(!searching&&!self.nav.current_slice).show(ui,|ui|{
                 if self.nav.loading{ui.spinner();}
                 if self.nav.older&&!searching&&!self.nav.loading&&ui.button("Load older messages").clicked(){older=self.messages.first().and_then(|v|v["id"].as_i64());}
                 if rows.is_empty()&&!self.nav.loading{
@@ -503,20 +682,46 @@ impl App {
                     ui.colored_label(p.muted,if searching{"Try another search."}else{"No messages yet."});
                 }
                 let mut date=String::new();
+                let mut last:Option<&Value>=None;
+                ui.spacing_mut().item_spacing.y=0.;
+                let mut matches=0;
                 for m in rows {
-                    if searching&&self.nav.lookup.is_none()&&!s(m,"content").to_lowercase().contains(&filter){continue}
-                    let current=s(m,"created_at").get(..10).unwrap_or_default();
-                    if !date.is_empty()&&current!=date{ui.separator();ui.colored_label(p.muted,current);}
-                    date=current.into();
-                    if let Some(a)=ui.push_id(m["id"].as_i64(),|ui|self.row(ui,p,layout,m,searching)).inner{action=Some((m.clone(),a));}
+                    if searching&&self.nav.lookup.is_none()&&!crate::dm::readable(m).to_lowercase().contains(&filter){continue}
+                    matches+=1;
+                    let current=time_ui::day(s(m,"created_at"));
+                    let new=!searching&&self.nav.unread_start.is_some()&&m["id"].as_i64()==self.nav.unread_start;
+                    let grouped=!searching&&!new&&current==date&&layout!=Layout::Braid&&last.is_some_and(|other|adjacent(other,m));
+                    if new||current!=date&&!current.is_empty(){
+                        let label=if new{"New messages"}else{current.as_str()};
+                        let fg=if new{p.danger}else{p.muted};
+                        let (rect,_)=ui.allocate_exact_size(eg::vec2(ui.available_width(),35.),eg::Sense::hover());
+                        let painter=ui.painter();
+                        let bounds=painter.text(rect.center(),eg::Align2::CENTER_CENTER,label,eg::FontId::new(11.5,eg::FontFamily::Name("Semibold".into())),fg).expand(12.);
+                        let line=eg::Stroke::new(1_f32,if new{p.danger.gamma_multiply(0.6)}else{p.line});
+                        painter.hline(rect.left()..=bounds.left(),rect.center().y,line);
+                        painter.hline(bounds.right()..=rect.right(),rect.center().y,line);
+                    }else if !grouped{ui.add_space(if layout==Layout::Compact{4.}else{p.gap});}
+                    date=current;
+                    if let Some(a)=ui.push_id((self.session_id,m["id"].as_i64(),matches),|ui|self.row(ui,p,layout,m,searching,grouped)).inner{action=Some((m.clone(),a));}
                     if self.nav.anchor.is_some()&&m["id"].as_i64()==self.nav.anchor{was_visible=true;}
-                    ui.add_space(if layout==Layout::Compact{1.}else{p.gap*0.7});
+                    last=Some(m);
                 }
+                if matches==0&&searching&&!rows.is_empty(){ui.colored_label(p.muted,"No matching messages.");}
+                if scroll_latest{ui.scroll_to_cursor(Some(eg::Align::BOTTOM));}
             });
+            self.nav.previous_top=None;
             if was_visible{self.nav.anchor=None}
             if let Some((m,a))=action{self.action(ctx,m,a)}
             if let Some(id)=older{self.history(Some(id),None)}
             let at_end=result.state.offset.y+result.inner_rect.height()+5.>=result.content_size.y;
+            if !searching&&!self.nav.current_slice&&!at_end&&result.content_size.y-result.state.offset.y-result.inner_rect.height()>85.{
+                let center=result.inner_rect.right_bottom()-eg::vec2(29.,26.);
+                let r=ui.interact(eg::Rect::from_center_size(center,eg::Vec2::splat(38.)),ui.id().with("latest"),eg::Sense::click());
+                ui.painter().circle_filled(center,19.,if r.hovered(){p.active}else{p.nav});
+                ui.painter().circle_stroke(center,19.,w::stroke(p));
+                w::icon(ui.painter(),center,i::ARROW_DOWN,20.,p.accent);
+                if w::hand(r).on_hover_text("Jump to latest").clicked(){self.nav.scroll_latest=true}
+            }
             if !searching&&!self.nav.current_slice&&at_end&&ctx.input(|i|i.focused)&&!self.addons.open&&!self.board.open{
                 if let Some(id)=self.messages.last().and_then(|m|m["id"].as_i64()).filter(|id|*id>self.nav.last_read){
                     self.nav.last_read=id;
@@ -588,7 +793,11 @@ impl App {
                     if ui.button("Cancel").clicked(){finish=true;}
                 });
             });
-            if let Some(data) = payload {
+            if let Some(mut data) = payload {
+                if let Err(e) = self.protect(&mut data) {
+                    self.status = e.into();
+                    return;
+                }
                 self.emit("edit-message", data);
             }
             if finish || response.should_close() {
@@ -599,7 +808,7 @@ impl App {
             let response = eg::Modal::new("delete".into()).show(ctx, |ui| {
                 ui.set_width(350.);
                 ui.label(bold("Delete this message?", 20.));
-                ui.label(preview(s(&msg, "content"), 160));
+                ui.label(preview(crate::dm::readable(&msg), 160));
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         self.nav.delete = None;

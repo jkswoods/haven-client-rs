@@ -1,5 +1,5 @@
 //! Attachments use explicitly selected local files and same-origin upload URLs.
-use crate::{chat::preview, eg, protocol, s, App};
+use crate::{chat::preview, dm::Cipher, flag, protocol, s, App};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,15 +10,32 @@ use std::{
 };
 const LIMIT: u64 = 32 * 1024 * 1024;
 
-fn valid(path: &str) -> bool {
-    path.strip_prefix("/uploads/").is_some_and(|v| {
-        !v.is_empty()
-            && !v.starts_with('.')
-            && !v.contains("..")
-            && v.len() <= 300
-            && v.bytes()
-                .all(|x| x.is_ascii_alphanumeric() || b".-_".contains(&x))
-    })
+pub fn valid(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/uploads/") else {
+        return false;
+    };
+    rest.len() <= 420
+        && rest.matches('/').count() <= 1
+        && rest.split('/').all(|segment| {
+            !segment.is_empty()
+                && segment.len() <= 250
+                && !segment.starts_with('.')
+                && !segment.contains("..")
+                && segment
+                    .bytes()
+                    .all(|x| x.is_ascii_alphanumeric() || b".-_".contains(&x))
+        })
+}
+
+pub fn image_path(path: &str) -> bool {
+    matches!(
+        path.rsplit('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "png" | "webp" | "jpg" | "jpeg" | "gif" | "bmp" | "svg"
+    )
 }
 fn safe_name(value: &str) -> String {
     let name = value
@@ -42,29 +59,76 @@ pub struct Attachment {
     pub name: String,
     pub path: String,
     pub image: bool,
+    pub encrypted: bool,
+    pub epoch: Option<u32>,
 }
+#[cfg(test)]
 pub fn parse(line: &str) -> Option<Attachment> {
+    parse_at(line, "")
+}
+pub fn parse_at(line: &str, host: &str) -> Option<Attachment> {
     let line = line.trim();
-    let (name, path) = if line.starts_with("/uploads/") {
-        (line.strip_prefix("/uploads/")?, line)
+    if let Some(payload) = line.strip_prefix("e2e-img:") {
+        let (mime, path) = payload.split_once(':')?;
+        let ext = match mime {
+            "image/jpeg" => "jpg",
+            "image/png" => "png",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            "image/svg+xml" => "svg",
+            _ => return None,
+        };
+        return valid(path).then(|| Attachment {
+            name: format!("image.{ext}"),
+            path: path.into(),
+            image: true,
+            encrypted: true,
+            epoch: None,
+        });
+    }
+    if let Some(payload) = line.strip_prefix("e2e-file:") {
+        let v: Value = serde_json::from_str(payload).ok()?;
+        let path = s(&v, "url");
+        return valid(path).then(|| Attachment {
+            name: safe_name(s(&v, "name")),
+            path: path.into(),
+            image: false,
+            encrypted: true,
+            epoch: None,
+        });
+    }
+    let (label, target) = if let Some(body) = line
+        .strip_prefix("[file:")
+        .or_else(|| line.strip_prefix("!["))
+    {
+        let (name, rest) = body.strip_suffix(')')?.split_once("](")?;
+        (Some(name), rest.split('|').next()?)
     } else {
-        let (name, target) = line
-            .strip_prefix("[file:")?
-            .strip_suffix(')')?
-            .split_once("](")?;
-        (name, target.split('|').next()?)
+        (None, line)
     };
+    let target = target.strip_prefix(host).unwrap_or(target);
+    // Some avatars and old uploads include a cache version. Never accept
+    // arbitrary query strings, fragments or redirects as authenticated paths.
+    let path = target
+        .split_once("?v=")
+        .filter(|(_, v)| {
+            !v.is_empty()
+                && v.len() < 40
+                && v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+        .map_or(target, |(p, _)| p);
     if !valid(path) {
         return None;
     }
-    let image = matches!(
-        path.rsplit('.').next()?.to_ascii_lowercase().as_str(),
-        "png" | "webp" | "jpg" | "jpeg" | "gif"
-    );
+    let name = label
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path.rsplit('/').next()?);
     Some(Attachment {
         name: safe_name(name),
         path: path.into(),
-        image,
+        image: image_path(path) || image_path(name),
+        encrypted: false,
+        epoch: None,
     })
 }
 fn mime(name: &str) -> &'static str {
@@ -79,6 +143,7 @@ fn mime(name: &str) -> &'static str {
         "webp" => "image/webp",
         "gif" => "image/gif",
         "png" => "image/png",
+        "svg" => "image/svg+xml",
         "txt" => "text/plain",
         "pdf" => "application/pdf",
         "mp3" => "audio/mpeg",
@@ -88,7 +153,24 @@ fn mime(name: &str) -> &'static str {
         _ => "application/octet-stream",
     }
 }
+#[cfg(test)]
 pub fn upload(host: &str, token: &str, file: &Path) -> Result<String, String> {
+    send_file(host, token, &Pending::Disk(file.into()), None)
+}
+#[derive(Clone)]
+pub enum Pending {
+    Disk(PathBuf),
+    Pasted(Vec<u8>),
+}
+impl Pending {
+    pub fn name(&self) -> String {
+        match self {
+            Self::Disk(file) => safe_name(&file.file_name().unwrap_or_default().to_string_lossy()),
+            Self::Pasted(_) => "pasted-image.png".into(),
+        }
+    }
+}
+fn read(file: &Path) -> Result<Vec<u8>, String> {
     let input = fs::File::open(file).map_err(|_| "Couldn’t open the file.")?;
     if !input
         .metadata()
@@ -104,14 +186,46 @@ pub fn upload(host: &str, token: &str, file: &Path) -> Result<String, String> {
     if bytes.len() as u64 > LIMIT || bytes.is_empty() {
         return Err("The attachment is empty or too large.".into());
     }
-    let name = safe_name(&file.file_name().unwrap_or_default().to_string_lossy());
+    Ok(bytes)
+}
+fn send_file(
+    host: &str,
+    token: &str,
+    file: &Pending,
+    key: Option<&Cipher>,
+) -> Result<String, String> {
+    let mut bytes = match file {
+        Pending::Disk(path) => read(path)?,
+        Pending::Pasted(bytes) => bytes.clone(),
+    };
+    if bytes.is_empty() || bytes.len() as u64 > LIMIT {
+        return Err("Select a file up to 32 MiB.".into());
+    }
+    let name = file.name();
+    let size = bytes.len();
+    let content_type = mime(&name);
+    let picture = content_type.starts_with("image/");
+    let (wire_name, media_type, scope) = if let Some(key) = key {
+        bytes = key.seal(&bytes)?;
+        (
+            if picture {
+                "e2e-image.enc"
+            } else {
+                "e2e-file.enc"
+            },
+            "application/octet-stream",
+            "dm",
+        )
+    } else {
+        (name.as_str(), content_type, "channel")
+    };
     let hash = Sha256::digest(&bytes)
         .iter()
         .take(16)
         .map(|v| format!("{v:02x}"))
         .collect::<String>();
     let boundary = format!("----Haven{hash}");
-    let mut body=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"scope\"\r\n\r\nchannel\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: {}\r\n\r\n",mime(&name)).into_bytes();
+    let mut body=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"scope\"\r\n\r\n{scope}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{wire_name}\"\r\nContent-Type: {media_type}\r\n\r\n").into_bytes();
     body.extend_from_slice(&bytes);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     let mut res = protocol::http()
@@ -136,6 +250,16 @@ pub fn upload(host: &str, token: &str, file: &Path) -> Result<String, String> {
             reply["error"].as_str().unwrap_or("Server refused upload."),
             200,
         ));
+    }
+    if key.is_some() {
+        return Ok(if picture {
+            format!("e2e-img:{content_type}:{url}")
+        } else {
+            format!(
+                "e2e-file:{}",
+                json!({"mime":content_type,"size":size,"url":url,"name":name})
+            )
+        });
     }
     if reply["isImage"] == true {
         Ok(url.into())
@@ -165,15 +289,16 @@ pub fn download(host: &str, token: &str, path: &str) -> Result<Vec<u8>, String> 
         .map_err(|_| "File unavailable or larger than 32 MiB.".into())
 }
 enum Done {
-    Uploaded(Value),
+    Uploaded(Value, Option<[u8; 32]>),
     Saved,
-    Picture(eg::ColorImage),
 }
 #[derive(Default)]
 pub struct Files {
-    pub pending: Option<PathBuf>,
+    pub pending: Option<Pending>,
+    pub backup: Option<(String, String)>,
     active: Option<Receiver<Result<Done, String>>>,
-    pub image: Option<eg::TextureHandle>,
+    uploading: Option<std::sync::Arc<Pending>>,
+    pub attachments: std::collections::HashMap<String, Pending>,
     pub note: String,
 }
 impl Files {
@@ -182,114 +307,124 @@ impl Files {
     }
 }
 impl App {
-    pub fn begin_upload(&mut self, path: PathBuf, mut body: Value) {
+    pub fn begin_upload(&mut self, path: Pending, mut body: Value) {
+        let cipher = self.dm.cipher(&self.active).cloned();
+        if flag(&self.active, "is_dm") && cipher.is_none() {
+            self.status = "Unlock this conversation first.".into();
+            return;
+        }
+        self.files.backup = Some((s(&body, "code").into(), s(&body, "content").into()));
         let host = self.host.clone();
         let token = self.token.clone();
         let (tx, rx) = mpsc::channel();
         self.files.active = Some(rx);
         self.files.note = "Uploading…".into();
+        let path = std::sync::Arc::new(path);
+        self.files.uploading = Some(path.clone());
 
         std::thread::spawn(move || {
-            let result = upload(&host, &token, &path).map(|line| {
+            let result = send_file(&host, &token, &path, cipher.as_ref()).map(|line| {
                 let content = s(&body, "content");
                 body["content"] = json!(if content.is_empty() {
                     line
                 } else {
                     format!("{content}\n{line}")
                 });
-                let _ = tx.send(Ok(Done::Uploaded(body)));
+                let _ = tx.send(Ok(Done::Uploaded(body, cipher.as_ref().map(Cipher::id))));
             });
             if let Err(e) = result {
                 let _ = tx.send(Err(e));
             }
         });
     }
-    pub fn retrieve(&mut self, file: Attachment, previewing: bool) {
+    pub fn retrieve(&mut self, file: Attachment) {
         if self.files.busy() {
             return;
         }
-        let destination = if previewing {
-            None
-        } else {
-            let Some(p) = rfd::FileDialog::new().set_file_name(&file.name).save_file() else {
-                return;
-            };
-            Some(p)
+        let Some(path) = rfd::FileDialog::new().set_file_name(&file.name).save_file() else {
+            return;
         };
         let host = self.host.clone();
         let token = self.token.clone();
+        let key = if file.encrypted {
+            self.dm.file_key(&self.active, file.epoch).cloned()
+        } else {
+            None
+        };
+        if file.encrypted && key.is_none() {
+            self.status = "Unlock this attachment first.".into();
+            return;
+        }
         self.files.note = "Downloading…".into();
         let (tx, rx) = mpsc::channel();
         self.files.active = Some(rx);
         std::thread::spawn(move || {
             let fetch = || -> Result<Done, String> {
                 let data = download(&host, &token, &file.path)?;
-                if let Some(path) = destination {
-                    let mut out = fs::File::create_new(path)
-                        .map_err(|_| "Choose an unused writable filename.")?;
-                    out.write_all(&data)
-                        .map_err(|_| "Could not save the complete file.")?;
-                    return Ok(Done::Saved);
-                }
-                let mut reader = image::ImageReader::new(std::io::Cursor::new(data))
-                    .with_guessed_format()
-                    .map_err(|_| "Not an image.")?;
-                let mut limits = image::Limits::default();
-                limits.max_image_width = Some(8192);
-                limits.max_image_height = Some(8192);
-                limits.max_alloc = Some(96 * 1024 * 1024);
-                reader.limits(limits);
-                let img = reader.decode().map_err(|_| "Cannot preview this image.")?;
-                let img = if img.width() > 1560 || img.height() > 1200 {
-                    img.thumbnail(1560, 1200)
+                let data = if let Some(key) = key {
+                    key.open(&data)?
                 } else {
-                    img
-                }
-                .to_rgba8();
-                Ok(Done::Picture(eg::ColorImage::from_rgba_unmultiplied(
-                    [img.width() as usize, img.height() as usize],
-                    img.as_raw(),
-                )))
+                    data
+                };
+                let mut out = fs::File::create_new(path)
+                    .map_err(|_| "Choose an unused writable filename.")?;
+                out.write_all(&data)
+                    .map_err(|_| "Could not save the complete file.")?;
+                Ok(Done::Saved)
             };
             let _ = tx.send(fetch());
         });
     }
-    pub fn poll_files(&mut self, ctx: &eg::Context) {
-        if let Some(outcome) = self.files.active.as_ref().and_then(|rx| rx.try_recv().ok()) {
-            self.files.active = None;
-            self.files.note.clear();
-            match outcome {
-                Ok(Done::Saved) => self.files.note = "File saved.".into(),
-                Ok(Done::Uploaded(payload)) => {
-                    if payload["code"] == self.active["code"] && self.can_post() {
-                        self.emit("send-message", payload);
-                    } else if let Some(ch) = payload["code"].as_str() {
-                        self.nav
-                            .drafts
-                            .entry(ch.into())
-                            .or_default()
-                            .push_str(s(&payload, "content"));
-                        self.files.note =
-                            "Channel changed. Attachment stored with the original draft.".into();
+    pub fn poll_files(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = &self.files.active else { return };
+        let outcome = match rx.try_recv() {
+            Ok(v) => v,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("File transfer was interrupted.".into()),
+        };
+        self.files.active = None;
+        self.files.note.clear();
+        let file = self.files.uploading.take();
+        let backup = self.files.backup.take();
+        self.files.note = match outcome {
+            Ok(Done::Saved) => "File saved.".into(),
+            Ok(Done::Uploaded(mut payload, expected)) => {
+                if payload["code"] == self.active["code"]
+                    && self.can_post()
+                    && self.dm.cipher(&self.active).map(Cipher::id) == expected
+                {
+                    match self.protect(&mut payload) {
+                        Ok(()) => {
+                            self.emit("send-message", payload);
+                            return;
+                        }
+                        Err(e) => e.into(),
                     }
+                } else {
+                    "Conversation changed. Attachment returned to its draft.".into()
                 }
-                Ok(Done::Picture(img)) => {
-                    self.files.image =
-                        Some(ctx.load_texture("file-preview", img, Default::default()))
-                }
-                Err(msg) => self.status = msg,
             }
-        }
-        if let Some(tex) = &self.files.image {
-            let response = eg::Modal::new("file".into()).show(ctx, |ui| {
-                let size = tex.size_vec2();
-                let max = ctx.screen_rect().size() - eg::vec2(70., 100.);
-                let scale = (max.x / size.x).min(max.y / size.y).min(1.);
-                ui.image((tex.id(), size * scale));
-                ui.button("Close").clicked()
-            });
-            if response.should_close() || response.inner {
-                self.files.image = None;
+            Err(msg) => msg,
+        };
+        if let Some((code, content)) = backup {
+            let here = self.active["code"] == code;
+            let draft = if here {
+                &mut self.draft
+            } else {
+                self.nav.drafts.entry(code.clone()).or_default()
+            };
+            if !draft.is_empty() && !content.is_empty() {
+                draft.insert(0, '\n')
+            }
+            draft.insert_str(0, &content);
+            if let Some(file) = file {
+                let value = std::sync::Arc::unwrap_or_clone(file);
+                if here {
+                    self.files.pending = Some(value)
+                } else {
+                    self.files.attachments.insert(code, value);
+                }
             }
         }
     }
@@ -307,4 +442,44 @@ fn attachment_paths() {
         assert!(parse(path).is_none())
     }
     assert_eq!(safe_name("../../a\\b.txt"), "ab.txt")
+}
+
+pub fn avatar_upload(host: &str, token: &str, file: &Path) -> Result<String, String> {
+    let bytes = read(file)?;
+    let ext = match image::guess_format(&bytes) {
+        Ok(image::ImageFormat::Png) => "png",
+        Ok(image::ImageFormat::Jpeg) => "jpg",
+        Ok(image::ImageFormat::Gif) => "gif",
+        Ok(image::ImageFormat::WebP) => "webp",
+        _ => return Err("Choose a PNG, JPEG, GIF or WebP image.".into()),
+    };
+    let name = format!("avatar.{ext}");
+    let boundary = format!("----Haven{}", &crate::dm::digest(&bytes)[..32]);
+    let mut body=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"{name}\"\r\nContent-Type: {}\r\n\r\n",mime(&name)).into_bytes();
+    body.extend_from_slice(&bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let mut res = protocol::http()
+        .post(format!("{host}/api/upload-avatar"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .send(&body)
+        .map_err(|_| "Couldn’t update the picture.")?;
+    let ok = res.status().is_success();
+    let data: Value = res
+        .body_mut()
+        .with_config()
+        .limit(65536)
+        .read_json()
+        .map_err(|_| "Unexpected upload response.")?;
+    if ok && valid(s(&data, "url")) {
+        Ok(s(&data, "url").to_string())
+    } else {
+        Err(preview(
+            data["error"].as_str().unwrap_or("Picture rejected."),
+            180,
+        ))
+    }
 }

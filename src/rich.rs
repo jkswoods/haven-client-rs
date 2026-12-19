@@ -1,0 +1,359 @@
+//! Native text selection and editing retain the original Unicode, including
+//! ZWJ sequences. Paint the matching colour image over its transparent run.
+use crate::{
+    eg, emoji,
+    media::{self, Media},
+    theme::Palette,
+    widgets as w, C,
+};
+use eg::text::{LayoutJob, TextFormat};
+use regex::Regex;
+use std::sync::{Arc, OnceLock};
+use unicode_segmentation::UnicodeSegmentation;
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Span<'a> {
+    Plain(&'a str),
+    Emoji(&'a str),
+    Link(&'a str, bool),
+    Mention(&'a str),
+    Code(&'a str),
+    Strong(&'a str),
+    Italic(&'a str),
+    Strike(&'a str),
+}
+fn trim_link(t: &str) -> &str {
+    let mut v = t;
+    loop {
+        let rest = v.trim_end_matches(['.', ',', '!', '?', ':', ';', '\'', '"', '…', '”', '’']);
+        let next = match rest.chars().next_back() {
+            Some(c @ (')' | ']' | '}')) => {
+                let opening = if c == ')' {
+                    '('
+                } else if c == ']' {
+                    '['
+                } else {
+                    '{'
+                };
+                if rest.matches(c).count() > rest.matches(opening).count() {
+                    &rest[..rest.len() - 1]
+                } else {
+                    rest
+                }
+            }
+            _ => rest,
+        };
+        if next == v {
+            return v;
+        }
+        v = next;
+    }
+}
+fn plain<'a>(media: &Media, s: &'a str, out: &mut Vec<Span<'a>>) {
+    if s.is_empty() {
+        return;
+    }
+    if s.is_ascii() {
+        out.push(Span::Plain(s));
+        return;
+    }
+    let mut at = 0;
+    for (n, g) in s.grapheme_indices(true) {
+        if !g.is_ascii() && emoji::known(media, g) {
+            if n > at {
+                out.push(Span::Plain(&s[at..n]));
+            }
+            out.push(Span::Emoji(g));
+            at = n + g.len();
+        }
+    }
+    if at < s.len() {
+        out.push(Span::Plain(&s[at..]));
+    }
+}
+fn parse<'a>(media: &Media, text: &'a str, editing: bool) -> Vec<Span<'a>> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?s:```.*?```)|`[^`\n]+`|(?i:https?://)[^\s<>`]+|",
+            r"<a?:[\w-]{1,64}:\d{15,25}>|:[a-zA-Z0-9_+\-]{1,64}:|",
+            r"@[\pL\pN_\-.]{1,48}|\*\*[^*\n]+\*\*|\*[^*\n]+\*|~~[^~\n]+~~"
+        ))
+        .unwrap()
+    });
+    let mut at = 0;
+    let mut out = vec![];
+    for mat in re.find_iter(text) {
+        let (start, end) = (mat.start(), mat.end());
+        plain(media, &text[at..start], &mut out);
+        let value = mat.as_str();
+        at = end;
+        let span = match value.as_bytes()[0] {
+            b':' | b'<' if emoji::known(media, value) => Span::Emoji(value),
+            b'h' | b'H' => {
+                let url = trim_link(value);
+                if media::external(url).is_none() {
+                    out.push(Span::Plain(value));
+                    continue;
+                }
+                let suppress = text[..start].ends_with('<') && text[end..].starts_with('>');
+                out.push(Span::Link(url, !suppress));
+                plain(media, &value[url.len()..], &mut out);
+                continue;
+            }
+            b'@' if text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric()) =>
+            {
+                Span::Mention(value)
+            }
+            b'`' if !editing => {
+                let n = if value.starts_with("```") { 3 } else { 1 };
+                Span::Code(&value[n..value.len() - n])
+            }
+            b'*' if !editing && value.starts_with("**") => Span::Strong(&value[2..value.len() - 2]),
+            b'*' if !editing => Span::Italic(&value[1..value.len() - 1]),
+            b'~' if !editing => Span::Strike(&value[2..value.len() - 2]),
+            _ => {
+                plain(media, value, &mut out);
+                continue;
+            }
+        };
+        out.push(span);
+    }
+    plain(media, &text[at..], &mut out);
+    out
+}
+
+enum Overlay {
+    Emoji(String, f32),
+    Link(String),
+}
+#[derive(Default)]
+pub struct Decor {
+    sections: Vec<Option<Overlay>>,
+    pub links: Vec<String>,
+}
+fn add_emoji(ui: &eg::Ui, job: &mut LayoutJob, decor: &mut Decor, code: &str, size: f32) {
+    // Give the first codepoint the width of one square. Keeping each character
+    // in the layout keeps cursor offsets and pasted text in sync with egui.
+    let ch = code.chars().next().unwrap();
+    let n = ch.len_utf8();
+    let width = ui.fonts(|f| f.glyph_width(&eg::FontId::proportional(24.), ch));
+    let font_size = (24. * (size + 2.) / width.max(5.)).clamp(2., 84.);
+    let fmt = |font_size| TextFormat {
+        font_id: eg::FontId::proportional(font_size),
+        line_height: Some(size + 4.),
+        color: C::TRANSPARENT,
+        ..Default::default()
+    };
+    decor
+        .sections
+        .push(Some(Overlay::Emoji(code.to_string(), size)));
+    job.append(&code[..n], 0., fmt(font_size));
+    if n < code.len() {
+        job.append(&code[n..], 0., fmt(0.1));
+        decor.sections.push(None);
+    }
+}
+pub fn layout(
+    ui: &eg::Ui,
+    media: &Media,
+    text: &str,
+    p: Palette,
+    size: f32,
+    width: f32,
+    editing: bool,
+) -> (Arc<eg::Galley>, Decor) {
+    let spans = parse(media, text, editing);
+    let large = !editing
+        && spans.iter().filter(|s| matches!(s, Span::Emoji(_))).count() <= 6
+        && spans.iter().all(|s| {
+            matches!(s, Span::Emoji(_)) || matches!(s,Span::Plain(v) if v.trim().is_empty())
+        });
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width.max(24.);
+    let mut decor = Decor::default();
+    let normal = TextFormat {
+        font_id: eg::FontId::proportional(size),
+        line_height: Some(size + 6.),
+        color: p.text,
+        ..Default::default()
+    };
+    for span in spans {
+        let mut fmt = normal.clone();
+        let mut overlay = None;
+        let value = match span {
+            Span::Emoji(code) => {
+                add_emoji(
+                    ui,
+                    &mut job,
+                    &mut decor,
+                    code,
+                    if large { 40. } else { size + 4. },
+                );
+                continue;
+            }
+            Span::Link(url, expand) => {
+                fmt.color = p.link;
+                overlay = Some(Overlay::Link(url.to_owned()));
+                if expand
+                    && !editing
+                    && decor.links.len() < 3
+                    && !decor.links.iter().any(|s| s == url)
+                {
+                    decor.links.push(url.to_owned());
+                }
+                url
+            }
+            Span::Mention(s) => {
+                fmt.color = p.accent;
+                fmt.background = p.active;
+                s
+            }
+            Span::Code(s) => {
+                fmt.font_id = eg::FontId::monospace(size - 1.);
+                fmt.background = p.rail;
+                fmt.color = p.secondary;
+                s
+            }
+            Span::Strong(s) => {
+                fmt.font_id.family = eg::FontFamily::Name("Semibold".into());
+                s
+            }
+            Span::Italic(s) => {
+                fmt.italics = true;
+                s
+            }
+            Span::Strike(s) => {
+                fmt.strikethrough = eg::Stroke::new(1_f32, p.text);
+                s
+            }
+            Span::Plain(s) => s,
+        };
+        job.append(value, 0., fmt);
+        decor.sections.push(overlay);
+    }
+    if job.sections.is_empty() {
+        job.append("", 0., normal);
+    }
+    (ui.fonts(|f| f.layout_job(job)), decor)
+}
+impl Decor {
+    pub fn paint(
+        &self,
+        ui: &eg::Ui,
+        media: &Media,
+        galley: &eg::Galley,
+        pos: eg::Pos2,
+        clip: eg::Rect,
+        active: bool,
+    ) {
+        let clip = clip.intersect(ui.clip_rect());
+        for (n, row) in galley.rows.iter().enumerate() {
+            let bounds = row.rect.translate(pos.to_vec2());
+            if !clip.intersects(bounds) {
+                continue;
+            }
+            let mut start = 0;
+            while start < row.glyphs.len() {
+                let first = &row.glyphs[start];
+                let section = first.section_index;
+                let mut end = start + 1;
+                while end < row.glyphs.len() && row.glyphs[end].section_index == section {
+                    end += 1
+                }
+                let x = pos.x + first.pos.x;
+                let region = eg::Rect::from_min_max(
+                    eg::pos2(x, bounds.top()),
+                    eg::pos2(pos.x + row.glyphs[end - 1].max_x(), bounds.bottom()),
+                )
+                .intersect(clip);
+                if let Some(Some(v)) = self.sections.get(section as usize) {
+                    match v {
+                        Overlay::Emoji(code, size) => {
+                            let rect = eg::Rect::from_center_size(
+                                eg::pos2(x + size * 0.5 + 1., bounds.center().y),
+                                eg::Vec2::splat(*size),
+                            );
+                            if clip.intersects(rect) {
+                                emoji::paint(ui, media, code, rect);
+                            }
+                        }
+                        Overlay::Link(url) if active && region.is_positive() => {
+                            let r = ui.interact(
+                                region,
+                                ui.id().with(("link", n, section)),
+                                eg::Sense::click(),
+                            );
+                            if r.hovered() {
+                                ui.painter().hline(
+                                    region.x_range(),
+                                    region.bottom() - 1.,
+                                    eg::Stroke::new(1_f32, ui.visuals().hyperlink_color),
+                                );
+                            }
+                            if w::hand(r).on_hover_text(url).clicked() {
+                                ui.ctx().open_url(eg::OpenUrl::new_tab(url));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                start = end;
+            }
+        }
+    }
+}
+pub fn show(ui: &mut eg::Ui, media: &Media, text: &str, p: Palette, size: f32) -> Vec<String> {
+    let (galley, decor) = layout(ui, media, text, p, size, ui.available_width(), false);
+    let r = ui.add(eg::Label::new(galley.clone()).selectable(true));
+    if ui.is_rect_visible(r.rect) {
+        decor.paint(ui, media, &galley, r.rect.min, ui.clip_rect(), true);
+    }
+    decor.links
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parsing_preserves_graphemes_and_suppression() {
+        let m = Media::default();
+        let result=parse(&m,"Hello 👋🏽👨‍👩‍👧‍👦 :heart: <https://example.org/no> (https://example.org/post_(1)). `https://example.org/a`",false);
+        assert_eq!(
+            result
+                .iter()
+                .filter(|s| matches!(s, Span::Emoji(_)))
+                .count(),
+            3
+        );
+        assert!(result.contains(&Span::Link("https://example.org/no", false)));
+        assert!(result.contains(&Span::Link("https://example.org/post_(1)", true)));
+        assert!(result.contains(&Span::Code("https://example.org/a")));
+        assert!(!result.contains(&Span::Link("https://example.org/a", true)));
+    }
+    #[test]
+    fn editor_offsets_and_coloured_emoji_wrap() {
+        let ctx = eg::Context::default();
+        crate::theme::fonts(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            eg::CentralPanel::default().show(ctx, |ui| {
+                let text = "**Bold** 😊 🎉 :wave: 👋🏽 a\nnext";
+                let (galley, d) = layout(
+                    ui,
+                    &Media::default(),
+                    text,
+                    Palette::default(),
+                    15.,
+                    100.,
+                    true,
+                );
+                assert_eq!(galley.job.text, text);
+                assert_eq!(galley.job.sections.len(), d.sections.len());
+                assert!(galley.rows.len() >= 2);
+                assert!(galley.rows.iter().all(|r| r.rect.height() < 30.));
+            });
+        });
+    }
+}

@@ -1,0 +1,709 @@
+//! Bounded, authenticated, per-session media. URL previews and off-site
+//! artwork go through Haven. The client never visits a pasted URL to embed it.
+use crate::{dm::Cipher, eg, files, protocol, s};
+use image::{AnimationDecoder, DynamicImage, ImageFormat, ImageReader};
+use serde_json::Value;
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    io::Cursor,
+    sync::{
+        mpsc::{self, Receiver, SyncSender},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+use url::Url;
+
+const MIB: usize = 1024 * 1024;
+type Error = String;
+type Result<T> = std::result::Result<T, Error>;
+type Frames = Vec<(eg::ColorImage, u32)>;
+
+pub fn external(text: &str) -> Option<Url> {
+    if text.len() > 2048
+        || text.contains(['\\', '\r', '\n', '\t'])
+        || text
+            .chars()
+            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+    {
+        return None;
+    }
+    let url = Url::parse(text).ok()?;
+    if !matches!(url.scheme(), "https" | "http")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !url.has_host()
+    {
+        return None;
+    }
+    Some(url)
+}
+fn param(url: &str) -> String {
+    url::form_urlencoded::byte_serialize(url.as_bytes()).collect()
+}
+fn bridge(path: &str) -> bool {
+    path.strip_prefix("/api/ferry/emote/")
+        .and_then(|v| v.rsplit_once('.'))
+        .is_some_and(|(id, ext)| {
+            matches!(ext, "gif" | "png")
+                && (15..=25).contains(&id.len())
+                && id.bytes().all(|b| b.is_ascii_digit())
+        })
+}
+#[derive(Clone)]
+pub struct Card {
+    pub host: String,
+    pub site: String,
+    pub title: String,
+    pub detail: String,
+    pub images: Vec<String>,
+    pub video: bool,
+}
+fn clean(s: &str, n: usize) -> String {
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        .take(n)
+        .collect()
+}
+impl Card {
+    fn parse(url: &str, v: &Value) -> Option<Self> {
+        let site = clean(s(v, "siteName"), 60);
+        let host = external(url)?
+            .host_str()?
+            .trim_start_matches("www.")
+            .to_owned();
+        let title = clean(s(v, "title"), 156);
+        let detail = clean(
+            if s(v, "text").is_empty() {
+                s(v, "description")
+            } else {
+                s(v, "text")
+            },
+            330,
+        );
+        let mut images = vec![];
+        for image in std::iter::once(&v["image"])
+            .chain(v["images"].as_array().into_iter().flatten())
+            .take(6)
+        {
+            if let Some(src) = image
+                .as_str()
+                .filter(|src| external(src).is_some() || files::valid(src))
+            {
+                if images.len() < 4 && !images.iter().any(|x| x == src) {
+                    images.push(src.to_owned())
+                }
+            }
+        }
+        if title.is_empty() && detail.is_empty() && images.is_empty() {
+            return None;
+        }
+        Some(Self {
+            site,
+            host,
+            title,
+            detail,
+            images,
+            video: v["video"].is_string() || v["kind"] == "youtube",
+        })
+    }
+}
+
+fn fit(img: DynamicImage, size: u32) -> eg::ColorImage {
+    let rgba = if img.width() > size || img.height() > size {
+        img.thumbnail(size, size)
+    } else {
+        img
+    }
+    .into_rgba8();
+    eg::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba)
+}
+fn svg(bytes: &[u8], size: u32) -> Result<Frames> {
+    // Allow only static self-contained vector artwork. The SVG backend is
+    // compiled without text or raster image loaders. No scripts or file I/O.
+    if bytes.len() > 384 * 1024 {
+        return Err("SVG too large.".into());
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "Invalid SVG.")?;
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains("<svg")
+        || lower.matches('<').count() > 4000
+        || [
+            "<!entity",
+            "<!doctype",
+            "<script",
+            "<image",
+            "<filter",
+            "<foreignobject",
+            "<use",
+            "<pattern",
+            "href=",
+            "@import",
+            "<animate",
+        ]
+        .iter()
+        .any(|tag| lower.contains(tag))
+    {
+        return Err("This SVG needs unsupported features.".into());
+    }
+    let tree = resvg::usvg::Tree::from_str(text, &resvg::usvg::Options::default())
+        .map_err(|_| "Invalid SVG.")?;
+    let dims = tree.size();
+    let scale = size.min(1280) as f32 / dims.width().max(dims.height());
+    if !scale.is_finite() {
+        return Err("Invalid SVG size.".into());
+    }
+    let w = (dims.width() * scale).round().clamp(1., 1280.) as u32;
+    let h = (dims.height() * scale).round().clamp(1., 1280.) as u32;
+    let mut pix = resvg::tiny_skia::Pixmap::new(w, h).ok_or("Invalid SVG size.")?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pix.as_mut(),
+    );
+    Ok(vec![(
+        eg::ColorImage::from_rgba_premultiplied([w as usize, h as usize], pix.data()),
+        0,
+    )])
+}
+pub fn decode(data: &[u8], size: u32) -> Result<Frames> {
+    let format = match image::guess_format(data) {
+        Ok(f) => f,
+        Err(_) => return svg(data, size),
+    };
+    let make = || ImageReader::with_format(Cursor::new(data), format);
+    let (w, h) = make().into_dimensions().map_err(|_| "Unreadable image.")?;
+    if w == 0 || h == 0 || w > 12288 || h > 12288 || u64::from(w) * u64::from(h) > 23_000_000 {
+        return Err("Image resolution is too high.".into());
+    }
+    if (w as u64) * (h as u64) <= 1_100_000
+        && matches!(format, ImageFormat::Gif | ImageFormat::WebP)
+    {
+        let frames = if format == ImageFormat::Gif {
+            image::codecs::gif::GifDecoder::new(Cursor::new(data))
+                .ok()
+                .map(|x| x.into_frames())
+        } else {
+            image::codecs::webp::WebPDecoder::new(Cursor::new(data))
+                .ok()
+                .filter(|d| d.has_animation())
+                .map(|x| x.into_frames())
+        };
+        if let Some(frames) = frames {
+            let mut out = Vec::new();
+            let mut pixels = 0;
+            for item in frames.take(100) {
+                let Ok(frame) = item else { break };
+                let (num, den) = frame.delay().numer_denom_ms();
+                let img = fit(DynamicImage::ImageRgba8(frame.into_buffer()), size.min(640));
+                pixels += img.pixels.len();
+                if pixels > 3_000_000 {
+                    break;
+                }
+                out.push((img, (num / den.max(1)).clamp(35, 5000)));
+            }
+            if !out.is_empty() {
+                return Ok(out);
+            }
+        }
+    }
+    let mut r = make();
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(100 * MIB as u64);
+    limits.max_image_width = Some(12288);
+    limits.max_image_height = Some(12288);
+    r.limits(limits);
+    Ok(vec![(
+        fit(r.decode().map_err(|_| "Couldn’t decode image.")?, size),
+        0,
+    )])
+}
+
+#[derive(Clone, Hash, Eq, PartialEq)]
+enum Key {
+    Image(String, Option<[u8; 32]>, u32),
+    Preview(String),
+    Custom,
+}
+struct Job {
+    key: Key,
+    cipher: Option<Cipher>,
+}
+enum Outcome {
+    Image(Frames),
+    Preview(Card),
+    Custom(Vec<(String, String)>),
+}
+struct Provider {
+    host: String,
+    token: String,
+    media: Mutex<Option<(Instant, String)>>,
+}
+impl Provider {
+    fn proxy(&self, url: &str, renew: bool) -> Result<String> {
+        let mut cache = self.media.lock().map_err(|_| "Media unavailable.")?;
+        if renew
+            || cache
+                .as_ref()
+                .is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(240))
+        {
+            let v = protocol::get_json(&self.host, "/api/media-token", Some(&self.token))?;
+            if v["enabled"] == false || s(&v, "token").is_empty() {
+                return Err("This server has disabled image proxying.".into());
+            }
+            *cache = Some((Instant::now(), s(&v, "token").into()));
+        }
+        Ok(format!(
+            "/api/media-proxy?url={}&mt={}",
+            param(url),
+            param(&cache.as_ref().unwrap().1)
+        ))
+    }
+    fn fetch(&self, src: &str) -> Result<Vec<u8>> {
+        if files::valid(src) {
+            return files::download(&self.host, &self.token, src);
+        }
+        let is_bridge = bridge(src);
+        if !is_bridge && external(src).is_none() {
+            return Err("Unsupported image address.".into());
+        }
+        for renew in [false, true] {
+            let path = if is_bridge {
+                src.to_string()
+            } else {
+                self.proxy(src, renew)?
+            };
+            let mut request = protocol::http().get(format!("{}{path}", self.host));
+            if is_bridge {
+                request = request.header("Authorization", format!("Bearer {}", self.token))
+            }
+            let mut res = request.call().map_err(|_| "Image unavailable.")?;
+            if res.status().as_u16() == 401 && !is_bridge && !renew {
+                continue;
+            }
+            if !res.status().is_success() {
+                return Err("This image is unavailable.".into());
+            }
+            return res
+                .body_mut()
+                .with_config()
+                .limit(16 * MIB as u64)
+                .read_to_vec()
+                .map_err(|_| "Remote image exceeds 16 MiB.".into());
+        }
+        Err("Remote image unavailable.".into())
+    }
+    fn run(&self, job: &Job) -> Result<Outcome> {
+        match &job.key {
+            Key::Image(src, _, size) => {
+                let mut data = self.fetch(src)?;
+                if let Some(key) = &job.cipher {
+                    data = key.open(&data)?
+                }
+                Ok(Outcome::Image(decode(&data, *size)?))
+            }
+            Key::Preview(url) => {
+                if external(url).is_none() {
+                    return Err("Invalid URL.".into());
+                }
+                let v = protocol::get_json(
+                    &self.host,
+                    &format!("/api/link-preview?url={}", param(url)),
+                    Some(&self.token),
+                )?;
+                Card::parse(url, &v)
+                    .map(Outcome::Preview)
+                    .ok_or_else(|| "No preview available.".to_string())
+            }
+            Key::Custom => {
+                let v = protocol::get_json(&self.host, "/api/emojis", Some(&self.token))?;
+                Ok(Outcome::Custom(
+                    v["emojis"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .take(3000)
+                        .filter_map(|item| {
+                            let (name, url) = (s(item, "name"), s(item, "url"));
+                            (!name.is_empty()
+                                && name.len() <= 100
+                                && !name.contains([':', ' ', '/'])
+                                && files::valid(url))
+                            .then(|| (name.to_owned(), url.into()))
+                        })
+                        .collect(),
+                ))
+            }
+        }
+    }
+}
+
+pub enum Load<T> {
+    Waiting,
+    Failed(String),
+    Ready(T),
+}
+struct Movie {
+    frames: Vec<(eg::TextureHandle, u32)>,
+    duration: u32,
+    pixels: usize,
+}
+impl Movie {
+    fn frame(&self, ctx: &eg::Context) -> eg::TextureHandle {
+        if self.frames.len() > 1 && self.duration > 0 {
+            let mut at = (ctx.input(|i| i.time) * 1000.) as u64 % self.duration as u64;
+            for (tex, delay) in &self.frames {
+                if at < *delay as u64 {
+                    ctx.request_repaint_after(Duration::from_millis((*delay as u64 - at).max(16)));
+                    return tex.clone();
+                }
+                at -= *delay as u64;
+            }
+        }
+        self.frames[0].0.clone()
+    }
+}
+enum Cached {
+    Pending,
+    Error(String),
+    Movie(Movie),
+    Info(Arc<Card>),
+}
+struct Entry {
+    value: Cached,
+    used: Instant,
+    created: Instant,
+}
+#[derive(Default)]
+pub struct Media {
+    store: RefCell<HashMap<Key, Entry>>,
+    queued: Option<SyncSender<Job>>,
+    rx: Option<Receiver<(Key, Result<Outcome>)>>,
+    pub emojis: Vec<(String, String)>,
+    pub emoji_version: u64,
+    pub viewer: Option<Viewer>,
+    pub folded: RefCell<std::collections::HashSet<eg::Id>>,
+}
+impl Media {
+    pub fn start(&mut self, host: String, token: String) {
+        if self.queued.is_some() {
+            return;
+        }
+        let provider = Arc::new(Provider {
+            host,
+            token,
+            media: Mutex::new(None),
+        });
+        let (tx, rx) = mpsc::sync_channel::<Job>(32);
+        let (result, done) = mpsc::sync_channel(5);
+        let rx = Arc::new(Mutex::new(rx));
+        for _ in 0..3 {
+            let rx = rx.clone();
+            let result = result.clone();
+            let provider = provider.clone();
+            std::thread::spawn(move || loop {
+                let Ok(job) = ({
+                    let Ok(lock) = rx.lock() else { break };
+                    lock.recv()
+                }) else {
+                    break;
+                };
+                let data = provider.run(&job);
+                if result.send((job.key, data)).is_err() {
+                    break;
+                }
+            });
+        }
+        self.queued = Some(tx);
+        self.rx = Some(done);
+        self.reload_emoji();
+    }
+    pub fn reload_emoji(&self) {
+        self.store.borrow_mut().remove(&Key::Custom);
+        self.queue(Key::Custom, None);
+    }
+    fn queue(&self, key: Key, cipher: Option<Cipher>) {
+        let mut store = self.store.borrow_mut();
+        let now = Instant::now();
+        if let Some(item) = store.get_mut(&key) {
+            item.used = now;
+            let expired = match &item.value {
+                Cached::Info(_) => item.created.elapsed() > Duration::from_secs(600),
+                Cached::Error(_) => item.created.elapsed() > Duration::from_secs(120),
+                Cached::Pending => item.created.elapsed() > Duration::from_secs(90),
+                _ => false,
+            };
+            if !expired {
+                return;
+            }
+        }
+        if self.queued.as_ref().is_some_and(|tx| {
+            tx.try_send(Job {
+                key: key.clone(),
+                cipher,
+            })
+            .is_ok()
+        }) {
+            store.insert(
+                key,
+                Entry {
+                    value: Cached::Pending,
+                    used: now,
+                    created: now,
+                },
+            );
+        }
+    }
+    pub fn poll(&mut self, ctx: &eg::Context) {
+        for _ in 0..4 {
+            let Some((key, res)) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+                break;
+            };
+            let store = self.store.get_mut();
+            let Some(entry) = store.get_mut(&key) else {
+                continue;
+            };
+            entry.created = Instant::now();
+            entry.value = match res {
+                Ok(Outcome::Image(frames)) => {
+                    let pixels = frames.iter().map(|(v, _)| v.pixels.len()).sum();
+                    let duration = frames.iter().map(|(_, d)| *d).sum();
+                    let frames = frames
+                        .into_iter()
+                        .map(|(img, delay)| {
+                            (
+                                ctx.load_texture("Haven media", img, eg::TextureOptions::LINEAR),
+                                delay,
+                            )
+                        })
+                        .collect();
+                    Cached::Movie(Movie {
+                        frames,
+                        duration,
+                        pixels,
+                    })
+                }
+                Ok(Outcome::Preview(v)) => Cached::Info(Arc::new(v)),
+                Ok(Outcome::Custom(list)) => {
+                    self.emojis = list;
+                    self.emoji_version += 1;
+                    store.remove(&key);
+                    continue;
+                }
+                Err(e) => Cached::Error(e),
+            };
+            let weight = |entry: &Entry| match &entry.value {
+                Cached::Movie(m) => m.pixels,
+                _ => 0,
+            };
+            let mut pixels: usize = store.values().map(weight).sum();
+            while pixels > 20 * MIB || store.len() > 320 {
+                let Some(k) = store
+                    .iter()
+                    .filter(|(k, e)| **k != key && !matches!(e.value, Cached::Pending))
+                    .min_by_key(|(_, v)| v.used)
+                    .map(|(k, _)| k.clone())
+                else {
+                    break;
+                };
+                if let Some(old) = store.remove(&k) {
+                    pixels = pixels.saturating_sub(weight(&old))
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+    pub fn image(
+        &self,
+        ctx: &eg::Context,
+        url: &str,
+        cipher: Option<&Cipher>,
+        size: u32,
+        request: bool,
+    ) -> Load<eg::TextureHandle> {
+        let key = Key::Image(url.to_owned(), cipher.map(Cipher::id), size);
+        if request {
+            self.queue(key.clone(), cipher.cloned());
+        }
+        match self.store.borrow().get(&key).map(|i| &i.value) {
+            Some(Cached::Movie(m)) => Load::Ready(if request {
+                m.frame(ctx)
+            } else {
+                m.frames[0].0.clone()
+            }),
+            Some(Cached::Error(e)) => Load::Failed(e.clone()),
+            _ => Load::Waiting,
+        }
+    }
+    pub fn preview(&self, url: &str, request: bool) -> Load<Arc<Card>> {
+        let key = Key::Preview(url.to_string());
+        if request {
+            self.queue(key.clone(), None);
+        }
+        match self.store.borrow().get(&key).map(|i| &i.value) {
+            Some(Cached::Info(card)) => Load::Ready(card.clone()),
+            Some(Cached::Error(e)) => Load::Failed(e.clone()),
+            _ => Load::Waiting,
+        }
+    }
+    pub fn retry(&self, url: &str) {
+        self.store.borrow_mut().retain(|k, v| {
+            !(matches!(k,Key::Image(path,..)|Key::Preview(path) if path==url)
+                && matches!(v.value, Cached::Error(_)))
+        })
+    }
+}
+
+pub struct Viewer {
+    pub slides: Vec<(eg::TextureHandle, Option<files::Attachment>)>,
+    pub current: usize,
+    pub zoom: f32,
+    pub pan: eg::Vec2,
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn no_foreign_auth_or_non_http_cards() {
+        for url in [
+            "javascript:alert(1)",
+            "file:///tmp/abc",
+            "//bad.invalid",
+            "https://user@bad.invalid",
+            "data:text/html,text",
+        ] {
+            assert!(external(url).is_none())
+        }
+        assert!(bridge("/api/ferry/emote/123456789123456789.gif"));
+        assert!(!bridge("/api/ferry/emote/../../bad.gif"));
+        let c=Card::parse("https://example.org/watch?a=1&b=2",&serde_json::json!({"siteName":"  Example ","text":" See   this! ","image":"file:///tmp/secret","images":["https://example.org/image.jpg","https://example.org/image.jpg","javascript:alert(1)"]})).unwrap();
+        assert_eq!(c.site, "Example");
+        assert_eq!(c.detail, "See this!");
+        assert_eq!(c.images, ["https://example.org/image.jpg"]);
+        assert_eq!(param("a?x=2&b=+"), "a%3Fx%3D2%26b%3D%2B");
+    }
+    #[test]
+    fn raster_and_vector_limits() {
+        let img = decode(include_bytes!("../assets/icon.png"), 128).unwrap();
+        assert_eq!(img[0].0.size, [128, 128]);
+        let safe=br#"<svg width="20" height="10" xmlns="http://www.w3.org/2000/svg"><rect width="20" height="10" fill="red"/></svg>"#;
+        assert_eq!(decode(safe, 64).unwrap()[0].0.size, [64, 32]);
+        assert!(decode(br#"<svg><image href="file:///bad"/></svg>"#, 64).is_err());
+        assert!(decode(b"broken image", 512).is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "binds a disposable loopback HTTP fixture"]
+fn preview_and_authenticated_images() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        time::Duration,
+    };
+    const LINK: &str = "https://example.org/news?id=4&x=2";
+    const PHOTO: &str = "https://example.org/header.png";
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let provider = Provider {
+        host: format!("http://{}", listener.local_addr().unwrap()),
+        token: "fixture-only".into(),
+        media: Mutex::new(None),
+    };
+    let server = std::thread::spawn(move || {
+        let preview=serde_json::json!({"title":"Photo of the day","siteName":"Example","description":"Our favourite view.","image":PHOTO}).to_string();
+        let png = include_bytes!("../assets/icon.png").as_slice();
+        let token = "/api/media-token".to_string();
+        let proxy = format!("/api/media-proxy?url={}&mt=", param(PHOTO));
+        for (path, bearer, status, data) in [
+            (
+                format!("/api/link-preview?url={}", param(LINK)),
+                true,
+                "200 OK",
+                preview.as_bytes(),
+            ),
+            (
+                token.clone(),
+                true,
+                "200 OK",
+                br#"{"token":"old","enabled":true}"#,
+            ),
+            (
+                format!("{proxy}old"),
+                false,
+                "401 Unauthorized",
+                b"" as &[u8],
+            ),
+            (token, true, "200 OK", br#"{"token":"new","enabled":true}"#),
+            (format!("{proxy}new"), false, "200 OK", png),
+            ("/uploads/header.png".to_string(), true, "200 OK", png),
+            (
+                "/uploads/denied.png".to_string(),
+                true,
+                "403 Forbidden",
+                b"" as &[u8],
+            ),
+            (
+                "/uploads/moved.png".to_string(),
+                true,
+                "302 Found",
+                b"" as &[u8],
+            ),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(4)))
+                .unwrap();
+            let mut reader = BufReader::new(&stream).lines();
+            assert_eq!(
+                reader.next().unwrap().unwrap(),
+                format!("GET {path} HTTP/1.1")
+            );
+            let headers = reader
+                .map(|s| s.unwrap().to_lowercase())
+                .take_while(|s| !s.is_empty())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                headers.iter().any(|s| s.starts_with("authorization:")),
+                bearer
+            );
+            if bearer {
+                assert!(headers
+                    .iter()
+                    .any(|s| s == "authorization: bearer fixture-only"))
+            }
+            let redirect = if status.starts_with("302") {
+                "Location: https://invalid.invalid/blocked\r\n"
+            } else {
+                ""
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\n{redirect}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                data.len()
+            )
+            .unwrap();
+            stream.write_all(data).unwrap();
+        }
+    });
+    let get = |key| provider.run(&Job { key, cipher: None });
+    let Outcome::Preview(card) = get(Key::Preview(LINK.into())).unwrap() else {
+        panic!()
+    };
+    assert_eq!(card.title, "Photo of the day");
+    assert_eq!(card.detail, "Our favourite view.");
+    assert_eq!(card.images, [PHOTO]);
+    for url in [&card.images[0], "/uploads/header.png"] {
+        let Outcome::Image(pics) = get(Key::Image(url.into(), None, 96)).unwrap() else {
+            panic!()
+        };
+        assert_eq!(pics[0].0.size, [96, 96]);
+    }
+    assert!(provider.fetch("/uploads/denied.png").is_err());
+    assert!(provider.fetch("/uploads/moved.png").is_err());
+    server.join().unwrap();
+}

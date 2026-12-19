@@ -6,6 +6,7 @@ install -Dm755 "$2" "$root/usr/bin/haven-native"
 install -Dm644 assets/icon.png "$root/usr/share/icons/hicolor/512x512/apps/haven-native.png"
 install -Dm644 LICENSE "$root/usr/share/doc/haven-native/copyright"
 install -Dm644 assets/Inter-OFL.txt "$root/usr/share/doc/haven-native/Inter-OFL.txt"
+install -Dm644 THIRD-PARTY-NOTICES.txt "$root/usr/share/doc/haven-native/THIRD-PARTY-NOTICES.txt"
 mkdir -p "$root/usr/share/applications" "$root/DEBIAN" dist
 cat > "$root/usr/share/applications/haven-native.desktop" <<'ENTRY'
 [Desktop Entry]
@@ -27,4 +28,4 @@ CONTROL
 ldd "$2"
 if ldd "$2" | grep -Eq 'not found|webkit'; then exit 1; fi
 dpkg-deb --build --root-owner-group "$root" dist/Haven-Native-Linux-x86_64.deb
-tar czf dist/Haven-Native-Linux-x86_64.tar.gz -C "$root/usr/bin" haven-native -C "$PWD" LICENSE
+tar czf dist/Haven-Native-Linux-x86_64.tar.gz -C "$root/usr/bin" haven-native -C "$PWD" LICENSE THIRD-PARTY-NOTICES.txt

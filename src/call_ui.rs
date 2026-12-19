@@ -1,23 +1,468 @@
 use crate::{
-    eg, flag, s,
+    configuration, eg, flag, icons as i, s,
     theme::{bold, Palette},
-    voice::{audio, Devices, Voice},
-    App,
+    voice::{audio, test_audio, Devices, Voice},
+    widgets as w, App, R,
 };
-use std::sync::atomic::Ordering::Relaxed;
-#[derive(Default)]
+use serde::{Deserialize, Serialize};
+use std::{fs, sync::atomic::Ordering::Relaxed, time::Duration};
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(default)]
+struct Saved {
+    devices: Devices,
+    volume: u32,
+    key: String,
+}
+impl Default for Saved {
+    fn default() -> Self {
+        Self {
+            devices: Devices::default(),
+            volume: 100,
+            key: "F8".into(),
+        }
+    }
+}
+impl Saved {
+    fn load() -> Self {
+        let mut value: Self = fs::read(configuration().join("voice.json"))
+            .ok()
+            .and_then(|v| serde_json::from_slice(&v).ok())
+            .unwrap_or_default();
+        value.volume = value.volume.min(200);
+        value.devices.input.clamp();
+        if eg::Key::from_name(&value.key).is_none() {
+            value.key = "F8".into()
+        }
+        value
+    }
+}
 pub struct CallSettings {
     pub devices: Devices,
-    pub volume: Option<u32>,
-    pub inputs: Vec<String>,
-    pub outputs: Vec<String>,
+    volume: u32,
+    key: String,
+    inputs: Vec<String>,
+    outputs: Vec<String>,
     pub open: bool,
+    test: Option<test_audio::Test>,
+    note: String,
+    binding: bool,
+    tab: u8,
+    dirty: bool,
+    meter: f32,
+}
+impl Default for CallSettings {
+    fn default() -> Self {
+        let v = Saved::load();
+        Self {
+            devices: v.devices,
+            volume: v.volume,
+            key: v.key,
+            inputs: vec![],
+            outputs: vec![],
+            open: false,
+            test: None,
+            note: String::new(),
+            binding: false,
+            tab: 0,
+            dirty: false,
+            meter: -90.,
+        }
+    }
+}
+impl CallSettings {
+    fn value(&self) -> Saved {
+        Saved {
+            devices: self.devices.clone(),
+            volume: self.volume,
+            key: self.key.clone(),
+        }
+    }
+    fn refresh(&mut self) {
+        self.inputs = audio::names(true);
+        self.outputs = audio::names(false);
+        self.inputs.sort();
+        self.inputs.dedup();
+        self.outputs.sort();
+        self.outputs.dedup();
+    }
+    pub fn save(&mut self) {
+        self.dirty = false;
+        if fs::create_dir_all(configuration())
+            .and_then(|_| {
+                fs::write(
+                    configuration().join("voice.json"),
+                    serde_json::to_vec(&self.value())?,
+                )
+            })
+            .is_err()
+        {
+            self.note = "Couldn’t save audio settings on this device.".into()
+        }
+    }
+    pub fn close(&mut self) {
+        self.open = false;
+        self.test = None;
+        self.binding = false;
+        if self.dirty {
+            self.save()
+        }
+    }
+    fn meter(&mut self, ui: &mut eg::Ui, p: Palette, call: Option<&Voice>) {
+        let source = call.map(|v| v.audio.as_ref()).or_else(|| {
+            self.test
+                .as_ref()
+                .filter(|t| t.microphone)
+                .map(|t| t.controls.as_ref())
+        });
+        let level = source.map_or(-90, |c| c.db.load(Relaxed)) as f32;
+        let gate = source.is_some_and(|c| c.gate_open.load(Relaxed));
+        let config = self.devices.input;
+        let mark = if config.automatic {
+            source.map_or(-55, |c| c.threshold.load(Relaxed))
+        } else {
+            config.threshold
+        };
+        self.meter = level.max(self.meter - 3.).clamp(-90., 0.);
+        let (rect, _) =
+            ui.allocate_exact_size(eg::vec2(ui.available_width(), 13.), eg::Sense::hover());
+        let count = 48;
+        let step = rect.width() / count as f32;
+        for n in 0..count {
+            let fraction = (n + 1) as f32 / count as f32;
+            let db = fraction * 80. - 80.;
+            let color = if db > self.meter {
+                p.input
+            } else if db > -4. {
+                p.danger
+            } else if !gate {
+                p.muted
+            } else {
+                p.success
+            };
+            let bar = eg::Rect::from_min_size(
+                rect.min + eg::vec2(step * n as f32, 1.),
+                eg::vec2(step - 2., 11.),
+            );
+            ui.painter().rect_filled(bar, 2, color);
+        }
+        if !config.push {
+            ui.painter().vline(
+                rect.left() + (mark + 80) as f32 / 80. * rect.width(),
+                rect.expand(2.).y_range(),
+                eg::Stroke::new(2_f32, p.text),
+            );
+        }
+        ui.horizontal(|ui| {
+            let db = if self.meter > -80. {
+                format!("{:.0} dB", self.meter)
+            } else {
+                "Silent".to_owned()
+            };
+            ui.label(
+                R::new(if source.is_none() {
+                    "Start a test or join voice to see your level".into()
+                } else {
+                    db
+                })
+                .size(12.)
+                .color(p.muted),
+            );
+            ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                ui.label(
+                    R::new(if config.push {
+                        if gate {
+                            "Talking"
+                        } else {
+                            "Push to talk"
+                        }
+                    } else if gate {
+                        "Voice detected"
+                    } else {
+                        "Voice activity"
+                    })
+                    .size(12.)
+                    .color(if gate { p.success } else { p.muted }),
+                );
+            });
+        });
+    }
+    fn devices_tab(
+        &mut self,
+        ui: &mut eg::Ui,
+        p: Palette,
+        call: Option<&Voice>,
+        another_call: bool,
+    ) {
+        w::dim(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            title(ui, p, i::MIC, "Microphone");
+            select(ui, "input-device", &self.inputs, &mut self.devices.mic, p);
+            volume(ui, p, "Input volume", &mut self.devices.input.gain, 250);
+            ui.add_space(3.);
+            self.meter(ui, p, call);
+            if let Some(test) = &self.test {
+                let caption = if test.microphone && test.started.elapsed() < Duration::from_secs(4)
+                {
+                    "Recording locally…"
+                } else {
+                    "Playing locally…"
+                };
+                ui.horizontal(|ui| {
+                    ui.label(bold(caption, 13.).color(p.accent));
+                    if w::labeled(ui, p, i::SQUARE_STOP, "Stop", false, 96., 31.).clicked() {
+                        self.test = None;
+                    }
+                });
+                ui.ctx().request_repaint_after(Duration::from_millis(45));
+            } else if call.is_none() && !another_call {
+                if w::labeled(
+                    ui,
+                    p,
+                    i::AUDIO_LINES,
+                    "Record 4 seconds and play back",
+                    false,
+                    ui.available_width(),
+                    36.,
+                )
+                .clicked()
+                {
+                    self.note.clear();
+                    self.test = Some(test_audio::Test::start(
+                        true,
+                        self.devices.clone(),
+                        self.volume,
+                    ));
+                }
+                ui.label(
+                    R::new("The recording stays in memory and is discarded after playback.")
+                        .size(12.)
+                        .color(p.muted),
+                );
+            }
+            w::hand(ui.checkbox(
+                &mut self.devices.listen_only,
+                "Join voice with my microphone muted",
+            ));
+        });
+        ui.add_space(4.);
+        w::dim(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            title(ui, p, i::HEADPHONES, "Speakers or headphones");
+            select(
+                ui,
+                "output-device",
+                &self.outputs,
+                &mut self.devices.output,
+                p,
+            );
+            volume(ui, p, "Output volume", &mut self.volume, 200);
+            if self.test.is_none()
+                && w::labeled(
+                    ui,
+                    p,
+                    i::PLAY,
+                    "Play test sound",
+                    false,
+                    ui.available_width(),
+                    35.,
+                )
+                .clicked()
+            {
+                self.note.clear();
+                if let Some(c) = call {
+                    if c.audio.deaf.load(Relaxed) {
+                        self.note = "Undeafen to test the output.".into()
+                    } else {
+                        c.audio.mixer.lock().unwrap().preview = test_audio::chime().into();
+                    }
+                } else {
+                    self.test = Some(test_audio::Test::start(
+                        false,
+                        self.devices.clone(),
+                        self.volume,
+                    ))
+                }
+            }
+        });
+        ui.add_space(3.);
+        ui.label(
+            R::new("Use headphones to avoid echo. Your server may allow direct peer connections.")
+                .size(12.)
+                .color(p.muted),
+        );
+    }
+    fn mode_tab(&mut self, ui: &mut eg::Ui, p: Palette, call: Option<&Voice>) {
+        w::dim(p).show(ui,|ui|{
+            ui.set_width(ui.available_width());
+            title(ui,p,i::RADIO,"Input mode");
+            ui.horizontal_wrapped(|ui|{
+                w::hand(ui.selectable_value(&mut self.devices.input.push,false,"Voice activity"));
+                w::hand(ui.selectable_value(&mut self.devices.input.push,true,"Push to talk"));
+            });
+            if self.devices.input.push{
+                ui.add_space(6.);
+                if self.binding{
+                    ui.colored_label(p.accent,"Press a key to bind it. Escape cancels.");
+                    if let Some(key)=ui.input(|s|s.events.iter().find_map(|v|match v{
+                        eg::Event::Key{key,pressed:true,repeat:false,..}=>Some(*key),_=>None
+                    })){
+                        if key!=eg::Key::Escape{self.key=key.name().into();}
+                        self.binding=false;
+                    }
+                }else if w::labeled(ui,p,i::KEYBOARD,&format!("Hold {} to talk  ·  Change key",self.key),false,ui.available_width(),39.).clicked(){self.binding=true}
+                ui.label(R::new("Hold the key while Haven has focus. Transmission stops when you release it, open a dialog or switch apps.").size(13.).color(p.muted));
+            }else{
+                ui.add_space(4.);
+                self.meter(ui,p,call);
+                w::hand(ui.checkbox(&mut self.devices.input.automatic,"Adjust sensitivity to background sound"));
+                if !self.devices.input.automatic{
+                    ui.label(R::new("Voice threshold").size(13.).color(p.secondary));
+                    ui.spacing_mut().slider_width=(ui.available_width()-110.).max(110.);
+                    ui.add(eg::Slider::new(&mut self.devices.input.threshold,-80..= -12).suffix(" dB"));
+                    ui.label(R::new("Lower the threshold to pick up quieter speech.").size(12.).color(p.muted));
+                }
+                ui.label(R::new("Keep transmitting after speech").size(13.).color(p.secondary));
+                ui.spacing_mut().slider_width=(ui.available_width()-110.).max(110.);
+                ui.add(eg::Slider::new(&mut self.devices.input.hold_ms,0..=800).step_by(20.).suffix(" ms"));
+            }
+        });
+        ui.add_space(5.);
+        w::dim(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            title(ui, p, i::SLIDERS_HORIZONTAL, "Voice processing");
+            w::hand(ui.checkbox(
+                &mut self.devices.input.high_pass,
+                "Reduce low-frequency rumble",
+            ));
+            w::hand(ui.checkbox(
+                &mut self.devices.input.auto_level,
+                "Automatically balance microphone volume",
+            ));
+        });
+        ui.add_space(7.);
+        ui.horizontal_wrapped(|ui| {
+            w::keycap(ui, p, &w::shortcut("Shift + M"));
+            ui.label("Mute");
+            w::keycap(ui, p, &w::shortcut("Shift + D"));
+            ui.label("Deafen");
+        });
+    }
+}
+fn title(ui: &mut eg::Ui, p: Palette, g: char, label: &str) {
+    ui.horizontal(|ui| {
+        ui.label(w::glyph(g, 17., p.accent));
+        ui.label(bold(label, 15.5));
+    });
+}
+fn volume(ui: &mut eg::Ui, p: Palette, label: &str, value: &mut u32, max: u32) {
+    ui.horizontal(|ui| {
+        ui.label(R::new(label).size(13.).color(p.secondary));
+        ui.spacing_mut().slider_width = (ui.available_width() - 96.).max(96.);
+        ui.add(eg::Slider::new(value, 0..=max).suffix("%"));
+    });
+}
+fn select(ui: &mut eg::Ui, id: &str, options: &[String], current: &mut String, p: Palette) {
+    let width = ui.available_width();
+    let name = if current.is_empty() {
+        "System default"
+    } else {
+        current.as_str()
+    }
+    .to_owned();
+    w::hand(
+        eg::ComboBox::from_id_salt(id)
+            .width(width)
+            .truncate()
+            .selected_text(name)
+            .show_ui(ui, |ui| {
+                ui.set_min_width(width - 16.);
+                w::hand(ui.selectable_value(current, String::new(), "System default"));
+                for item in options {
+                    w::hand(ui.selectable_value(current, item.clone(), item));
+                }
+            })
+            .response,
+    );
+    if !current.is_empty() && !options.contains(current) {
+        ui.colored_label(
+            p.danger,
+            "Device unavailable. Select another device or refresh.",
+        );
+    }
+}
+
+fn participants(ui: &mut eg::Ui, p: Palette, call: &Voice, own: &serde_json::Value) {
+    let snap = call.snapshot();
+    title(ui, p, i::HEADSET, &call.name);
+    ui.colored_label(
+        p.muted,
+        format!(
+            "{} connected  ·  {}  ·  {} packets received",
+            snap.links
+                .values()
+                .filter(|s| s.as_str() == "connected")
+                .count(),
+            if snap.relay {
+                "Relay required"
+            } else {
+                "Direct connections allowed"
+            },
+            snap.received
+        ),
+    );
+    if !snap.warning.is_empty() {
+        ui.colored_label(p.danger, &snap.warning);
+    }
+    ui.add_space(7.);
+    w::caption(ui, p, "Participant volume");
+    let mut empty = true;
+    for u in &call.roster {
+        let Some(id) = u["id"].as_i64().filter(|id| own["id"] != *id) else {
+            continue;
+        };
+        empty = false;
+        w::dim(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let talking = snap
+                .last_sound
+                .get(&id)
+                .is_some_and(|t| t.elapsed().as_millis() < 420);
+            let state = if flag(u, "isDeafened") {
+                "Deafened"
+            } else if flag(u, "isMuted") {
+                "Muted"
+            } else if talking {
+                "Speaking"
+            } else {
+                snap.links.get(&id).map_or("Connecting", String::as_str)
+            };
+            ui.horizontal(|ui| {
+                ui.label(bold(s(u, "username"), 14.));
+                ui.colored_label(if talking { p.success } else { p.muted }, state);
+            });
+            let mut percent = call.audio.mixer.lock().unwrap().volume(id);
+            let old = percent;
+            volume(ui, p, "Volume", &mut percent, 200);
+            if percent != old {
+                call.audio.mixer.lock().unwrap().set_volume(id, percent)
+            }
+        });
+    }
+    if empty {
+        ui.label("You’re the only person here.");
+    }
+    ui.label(
+        R::new("These levels only affect what you hear during this call.")
+            .size(12.)
+            .color(p.muted),
+    );
 }
 impl App {
     pub fn process_voice(&mut self, event: &str, data: &serde_json::Value) {
         if let Some(call) = &mut self.call {
             let affected = s(data, "code") == call.code || s(data, "channelCode") == call.code;
-            if (event == "voice-channel-gone" || event == "voice-kicked") && affected {
+            if matches!(event, "voice-channel-gone" | "voice-kicked") && affected {
                 self.call = None;
                 self.status = "Voice connection ended by the server.".into();
             } else if event == "error-msg" && !call.snapshot().joined {
@@ -27,175 +472,196 @@ impl App {
             }
         }
     }
-    fn audio_devices(&mut self, ctx: &eg::Context) {
-        let prefs = &mut self.devices;
-        if !prefs.open {
+    pub fn voice_keys(&mut self, ctx: &eg::Context, foreground: bool) {
+        let Some(c) = &self.call else { return };
+        let snap = c.snapshot();
+        if !snap.error.is_empty() {
+            self.status = snap.error;
+            self.call = None;
             return;
         }
-        eg::Window::new("Voice settings").collapsible(false).resizable(false).open(&mut prefs.open).default_width(370.).show(ctx,|ui|{
-            ui.add_enabled_ui(self.call.is_none(),|ui|{
-                for (label,devices,current) in [("Microphone",&prefs.inputs,&mut prefs.devices.mic),("Output",&prefs.outputs,&mut prefs.devices.output)]{
-                    ui.label(label);
-                    eg::ComboBox::from_id_salt(label).width(330.).selected_text(if current.is_empty(){"System default"}else{current.as_str()}).show_ui(ui,|ui|{
-                        ui.selectable_value(current,String::new(),"System default");
-                        for item in devices{ui.selectable_value(current,item.clone(),item);}
-                    });
-                }
-                ui.checkbox(&mut prefs.devices.listen_only,"Join with microphone muted");
-            });
-            if self.call.is_some(){ui.small("Leave voice to switch audio devices.");}
-            ui.add_space(8.);
-            let gain=prefs.volume.get_or_insert(100);
-            if ui.add(eg::Slider::new(gain,0..=150).text("Output volume").suffix("%")).changed(){
-                if let Some(call)=&self.call{call.audio.volume.store(*gain,Relaxed);}
+        let focused = ctx.input(|s| s.focused) && ctx.memory(|m| m.top_modal_layer().is_none());
+        if focused {
+            if ctx.input_mut(|s| {
+                s.consume_key(eg::Modifiers::COMMAND | eg::Modifiers::SHIFT, eg::Key::M)
+            }) {
+                c.mute(!c.audio.mute.load(Relaxed));
             }
-            ui.small("Use headphones to avoid echo. Voice calls may connect directly to other participants, depending on the server’s relay settings.");
-        });
-    }
-    pub fn call_bar(&mut self, ctx: &eg::Context, p: Palette) {
-        if let Some(call) = &self.call {
-            let snap = call.snapshot();
-            if !snap.error.is_empty() {
-                self.status = snap.error;
-                self.call = None;
+            if ctx.input_mut(|s| {
+                s.consume_key(eg::Modifiers::COMMAND | eg::Modifiers::SHIFT, eg::Key::D)
+            }) {
+                c.deafen(!c.audio.deaf.load(Relaxed));
             }
         }
-        self.audio_devices(ctx);
-        eg::TopBottomPanel::bottom("voice")
-            .frame(
-                eg::Frame::new()
-                    .fill(p.rail)
-                    .inner_margin(eg::Margin::symmetric(14, 10)),
-            )
+        let push = self.devices.devices.input.push;
+        let key = eg::Key::from_name(&self.devices.key);
+        let typing = ctx.wants_keyboard_input()
+            && key.is_some_and(|k| !k.name().starts_with('F') || k.name().len() == 1);
+        let held = push
+            && foreground
+            && focused
+            && !typing
+            && !self.devices.open
+            && !self.addons.open
+            && !self.board.open
+            && !c.audio.silent()
+            && key.is_some_and(|key| ctx.input(|s| s.key_down(key)));
+        c.audio.hold(held);
+        if held {
+            ctx.request_repaint_after(Duration::from_millis(43));
+        }
+    }
+    pub fn call_bar(&mut self, ctx: &eg::Context, p: Palette) {
+        if !self.devices.open {
+            return;
+        }
+        let prefs = &mut self.devices;
+        let call = self.call.as_ref();
+        let before = prefs.value();
+        let mut close = false;
+        let mut refresh = false;
+        if let Some(done) = prefs.test.as_ref().and_then(|t| t.done.try_recv().ok()) {
+            prefs.note = match done {
+                Ok(()) => "Test complete.".into(),
+                Err(e) => e,
+            };
+            prefs.test = None;
+        }
+        let response = eg::Modal::new("audio-preferences".into())
+            .frame(w::panel(p))
             .show(ctx, |ui| {
+                let width = (ctx.screen_rect().width() - 72.).clamp(295., 524.);
+                ui.set_width(width);
+                ui.horizontal(|ui| {
+                    ui.label(bold("Voice settings", 21.));
+                    ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                        close = w::tool(ui, p, i::X, "Close", false).clicked();
+                        refresh = w::tool(
+                            ui,
+                            p,
+                            i::REFRESH_CW,
+                            "Refresh and retry audio devices",
+                            false,
+                        )
+                        .clicked();
+                    });
+                });
                 ui.horizontal_wrapped(|ui| {
-                    if let Some(call) = &self.call {
-                        let snap = call.snapshot();
-                        let muted = call.audio.mute.load(Relaxed);
-                        let deaf = call.audio.deaf.load(Relaxed);
-                        let fault = call.audio.mic_fault.load(Relaxed);
-                        let count = snap
-                            .links
-                            .values()
-                            .filter(|s| s.as_str() == "connected")
-                            .count();
-                        let label = if !snap.joined {
-                            "Joining…"
-                        } else if snap.relay {
-                            "Voice · Relay"
-                        } else {
-                            "Voice"
-                        };
-                        ui.label(bold(format!("{label}  /  {}", call.name), 14.).color(p.success));
-                        ui.label(format!("{} linked", count)).on_hover_ui(|ui| {
-                            for person in &call.roster {
-                                let id = person["id"].as_i64().unwrap_or_default();
-                                let speaking = snap
-                                    .last_sound
-                                    .get(&id)
-                                    .is_some_and(|t| t.elapsed().as_millis() < 400);
-                                let state = if flag(person, "isDeafened") {
-                                    "deafened"
-                                } else if flag(person, "isMuted") {
-                                    "muted"
-                                } else if speaking {
-                                    "speaking"
-                                } else {
-                                    snap.links.get(&id).map_or("you", String::as_str)
-                                };
-                                ui.colored_label(
-                                    if speaking { p.success } else { p.text },
-                                    format!("{} · {}", s(person, "username"), state),
-                                );
-                            }
-                        });
-                        ui.add(
-                            eg::ProgressBar::new(call.audio.level.load(Relaxed) as f32 / 100.)
-                                .desired_width(55.)
-                                .desired_height(6.)
-                                .fill(p.success),
-                        );
-                        if ui
-                            .add_enabled(
-                                !fault && !deaf,
-                                eg::Button::new(if muted || deaf || fault {
-                                    "Unmute"
-                                } else {
-                                    "Mute"
-                                }),
-                            )
-                            .clicked()
-                        {
-                            call.mute(!muted);
-                        }
-                        if ui
-                            .button(if deaf { "Undeafen" } else { "Deafen" })
-                            .clicked()
-                        {
-                            call.deafen(!deaf);
-                        }
-                        let seconds = call.start.elapsed().as_secs();
-                        ui.colored_label(p.muted, format!("{}:{:02}", seconds / 60, seconds % 60));
-                        if fault {
-                            ui.colored_label(p.danger, "Mic unavailable · listening only");
-                        }
-                        if !snap.warning.is_empty() {
-                            ui.colored_label(p.danger, snap.warning);
-                        }
-                        if ui
-                            .button(bold("Leave voice", 13.).color(p.danger))
-                            .clicked()
-                        {
-                            self.call = None;
-                        }
-                    } else {
-                        let available = self.active["code"].is_string()
-                            && self.active["voice_enabled"] != 0
-                            && self.active["voice_enabled"] != false;
-                        if ui
-                            .add_enabled(
-                                available,
-                                eg::Button::new(bold("Join voice", 14.).color(p.on_accent))
-                                    .fill(p.accent),
-                            )
-                            .on_hover_text("Connect to voice in this channel")
-                            .clicked()
-                        {
-                            if let Some(tx) = self.tx.clone() {
-                                self.status.clear();
-                                self.call = Some(Voice::start(
-                                    self.host.clone(),
-                                    self.token.clone(),
-                                    &self.active,
-                                    tx,
-                                    self.devices.devices.clone(),
-                                    self.devices.volume.unwrap_or(100),
-                                ));
-                            }
-                        }
-                        ui.colored_label(
-                            p.muted,
-                            if available {
-                                s(&self.active, "name")
-                            } else {
-                                "Voice unavailable for this channel"
-                            },
-                        );
+                    if prefs.tab == 2 && call.is_none() {
+                        prefs.tab = 0;
                     }
-                    if self.addons.wheel()
-                        && ui
-                            .button("Soundboard")
-                            .on_hover_text("Alt + Shift + S")
-                            .clicked()
+                    for (idx, label) in ["Devices", "Input mode", "In call"]
+                        .iter()
+                        .enumerate()
+                        .take(if call.is_some() { 3 } else { 2 })
                     {
-                        self.board.open = true;
-                    }
-                    if ui.button("Voice settings").clicked() {
-                        self.devices.open = true;
-                        self.devices.inputs = audio::names(true);
-                        self.devices.outputs = audio::names(false);
+                        if w::hand(ui.selectable_value(&mut prefs.tab, idx as u8, *label)).clicked()
+                        {
+                            prefs.binding = false;
+                            prefs.test = None;
+                        }
                     }
                 });
+                if let Some(call) = call {
+                    if call.audio.mic_fault.load(Relaxed) {
+                        ui.colored_label(
+                            p.danger,
+                            "Microphone unavailable. Check permissions, then refresh.",
+                        );
+                    }
+                    if call.audio.output_fault.load(Relaxed) {
+                        ui.colored_label(
+                            p.danger,
+                            "Output disconnected. Choose another device or refresh.",
+                        );
+                    }
+                }
+                if !prefs.note.is_empty() {
+                    ui.colored_label(p.secondary, &prefs.note);
+                }
+                eg::ScrollArea::vertical()
+                    .id_salt(("voice-settings", prefs.tab))
+                    .max_height((ctx.screen_rect().height() - 252.).max(170.))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        match prefs.tab {
+                            0 => prefs.devices_tab(ui, p, call, self.nav.other_voice),
+                            1 => prefs.mode_tab(ui, p, call),
+                            _ => {
+                                if let Some(c) = call {
+                                    participants(ui, p, c, &self.identity)
+                                }
+                            }
+                        }
+                    });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Reset to defaults").clicked() {
+                        let v = Saved::default();
+                        prefs.devices = v.devices;
+                        prefs.volume = v.volume;
+                        prefs.key = v.key;
+                    }
+                    ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                        if w::labeled(ui, p, i::CHECK, "Done", true, 100., 35.).clicked() {
+                            close = true
+                        }
+                    });
+                });
             });
+        if refresh {
+            prefs.refresh();
+            prefs.note.clear();
+        }
+        let after = prefs.value();
+        if before != after || refresh {
+            prefs.dirty = true;
+            let reopen = refresh
+                || before.devices.mic != prefs.devices.mic
+                || before.devices.output != prefs.devices.output;
+            if reopen {
+                prefs.test = None;
+            }
+            if let Some(call) = call {
+                call.apply(&prefs.devices, prefs.volume, reopen)
+            }
+            if let Some(test) = &prefs.test {
+                test.controls.volume.store(prefs.volume, Relaxed);
+                *test.controls.input.lock().unwrap() = prefs.devices.input;
+            }
+        }
+        if prefs.dirty && !ctx.input(|s| s.pointer.primary_down()) {
+            prefs.save()
+        }
+        if close || response.should_close() {
+            prefs.close()
+        }
+    }
+    pub fn open_voice(&mut self) {
+        self.devices.open = true;
+        self.devices.refresh();
+        self.devices.note.clear();
+    }
+    pub fn join_voice(&mut self) {
+        if self.call.is_some()
+            || self.nav.other_voice
+            || self.active["voice_enabled"] == 0
+            || self.active["voice_enabled"] == false
+            || !self.active["code"].is_string()
+        {
+            return;
+        }
+        if let Some(tx) = self.tx.clone() {
+            self.status.clear();
+            self.devices.close();
+            self.call = Some(Voice::start(
+                self.host.clone(),
+                self.token.clone(),
+                &self.active,
+                tx,
+                self.devices.devices.clone(),
+                self.devices.volume,
+            ));
+        }
     }
 }

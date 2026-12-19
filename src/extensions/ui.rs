@@ -3,17 +3,6 @@ use crate::{eg, theme::bold};
 
 impl Manager {
     pub fn controls(&mut self, ui: &mut eg::Ui) {
-        let p = self.palette;
-        if ui
-            .add(
-                eg::Button::new(bold("Themes & plugins", 13.).color(p.secondary))
-                    .min_size(eg::vec2(ui.available_width(), 32.)),
-            )
-            .clicked()
-        {
-            self.open = true;
-            self.search.clear();
-        }
         let mut actions = vec![];
         for (key, proc) in &self.scripts {
             for name in &proc.actions {

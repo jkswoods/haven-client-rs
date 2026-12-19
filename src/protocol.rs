@@ -33,6 +33,9 @@ pub fn origin(s: &str) -> Result<String, String> {
     Ok(u.origin().ascii_serialization())
 }
 pub(crate) fn http() -> ureq::Agent {
+    http_for(Duration::from_secs(15))
+}
+pub(crate) fn http_for(timeout: Duration) -> ureq::Agent {
     // WebRTC and the HTTP transport can select different rustls backends.
     static TLS: std::sync::Once = std::sync::Once::new();
     TLS.call_once(|| {
@@ -46,7 +49,7 @@ pub(crate) fn http() -> ureq::Agent {
         )
         .max_redirects(0)
         .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(15)))
+        .timeout_global(Some(timeout))
         .build()
         .new_agent()
 }

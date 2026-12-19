@@ -1,0 +1,1015 @@
+//! Server-authoritative member lists. Channel membership is for mentions,
+//! never a substitute for a presence event.
+use crate::{
+    chat::preview,
+    eg, files, flag, icons as i,
+    media::{Load, Viewer},
+    rich, s,
+    theme::{self, bold, Palette},
+    widgets as w, App, C, R,
+};
+use serde_json::{json, Value};
+use std::{collections::HashMap, sync::mpsc, time::Instant};
+
+#[derive(Default)]
+pub struct Profiles {
+    mode: String,
+    dm: HashMap<String, Value>,
+    pub card: Option<Value>,
+    requested: Option<Instant>,
+    pub new_dm: bool,
+    pub find: String,
+    editing: bool,
+    status: String,
+    text: String,
+    bio: String,
+    shape: String,
+    upload: Option<mpsc::Receiver<Result<String, String>>>,
+    note: String,
+}
+#[derive(PartialEq, Eq, Copy, Clone, Debug)]
+pub enum Status {
+    Online,
+    Away,
+    Dnd,
+    Invisible,
+    Offline,
+    Unknown,
+}
+impl Status {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Online => "Online",
+            Self::Away => "Away",
+            Self::Dnd => "Do not disturb",
+            Self::Invisible => "Invisible",
+            Self::Offline => "Offline",
+            Self::Unknown => "Status unavailable",
+        }
+    }
+    fn connected(self) -> bool {
+        !matches!(self, Self::Offline | Self::Unknown | Self::Invisible)
+    }
+    fn color(self, p: Palette) -> C {
+        match self {
+            Self::Online => p.success,
+            Self::Away => C::from_rgb(244, 187, 87),
+            Self::Dnd => p.danger,
+            _ => p.muted,
+        }
+    }
+    pub fn paint(self, at: &eg::Painter, center: eg::Pos2, r: f32, p: Palette, back: C) {
+        if self == Self::Unknown {
+            return;
+        }
+        at.circle_filled(center, r + 1.8, back);
+        at.circle_filled(center, r, self.color(p));
+        match self {
+            Self::Away => {
+                at.circle_filled(center - eg::vec2(r * 0.46, r * 0.46), r * 0.79, back);
+            }
+            Self::Dnd => {
+                at.rect_filled(
+                    eg::Rect::from_center_size(center, eg::vec2(1.32 * r, r * 0.42)),
+                    2,
+                    back,
+                );
+            }
+            Self::Invisible | Self::Offline => {
+                at.circle_filled(center, r * 0.48, back);
+            }
+            _ => {}
+        }
+    }
+}
+fn status(u: &Value, own: bool) -> Status {
+    let st = s(u, "status");
+    if st == "offline" || u["online"] == false || u["online"] == 0 {
+        return Status::Offline;
+    }
+    if st == "invisible" {
+        return if own {
+            Status::Invisible
+        } else {
+            Status::Offline
+        };
+    }
+    if !flag(u, "online") && (!own || st.is_empty()) {
+        return Status::Unknown;
+    }
+    match st {
+        "away" | "idle" => Status::Away,
+        "dnd" => Status::Dnd,
+        _ => Status::Online,
+    }
+}
+pub fn display(u: &Value) -> &str {
+    u["displayName"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| s(u, "username"))
+}
+pub fn tint(name: &str, p: Palette) -> C {
+    let colors = [
+        p.accent,
+        p.link,
+        p.success,
+        p.danger,
+        C::from_rgb(171, 153, 242),
+        C::from_rgb(245, 178, 105),
+    ];
+    colors[name
+        .bytes()
+        .fold(0usize, |a, c| a.wrapping_mul(31).wrapping_add(c as usize))
+        % colors.len()]
+}
+fn role(user: &Value) -> &Value {
+    if user["role"].is_object() {
+        &user["role"]
+    } else {
+        user["roles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .max_by_key(|v| v["level"].as_i64().unwrap_or(0))
+            .unwrap_or(&Value::Null)
+    }
+}
+fn role_color(role: &Value, p: Palette) -> Option<C> {
+    let c = theme::color(s(role, "color"))?;
+    let lum =
+        |c: C| (u32::from(c.r()) * 299 + u32::from(c.g()) * 587 + u32::from(c.b()) * 114) / 1000;
+    let diff = lum(c).abs_diff(lum(p.bg));
+    if diff >= 74 {
+        return Some(c);
+    }
+    let mix = |a: u8, b: u8| ((u16::from(a) * 5 + u16::from(b) * 4) / 9) as u8;
+    Some(C::from_rgb(
+        mix(c.r(), p.text.r()),
+        mix(c.g(), p.text.g()),
+        mix(c.b(), p.text.b()),
+    ))
+}
+fn portrait(painter: &eg::Painter, rect: eg::Rect, tex: &eg::TextureHandle, shape: &str) {
+    if matches!(shape, "hex" | "diamond") {
+        let uv = w::cover(tex.size_vec2(), rect.size());
+        let mut mesh = eg::Mesh::with_texture(tex.id());
+        let n = if shape == "hex" { 6 } else { 4 };
+        mesh.vertices.push(eg::epaint::Vertex {
+            pos: rect.center(),
+            uv: uv.center(),
+            color: C::WHITE,
+        });
+        for j in 0..n {
+            let d = eg::Vec2::angled(std::f32::consts::TAU * (j as f32 / n as f32 - 0.25)) * 0.5;
+            mesh.vertices.push(eg::epaint::Vertex {
+                pos: rect.center() + rect.size() * d,
+                uv: uv.center() + uv.size() * d,
+                color: C::WHITE,
+            });
+            mesh.add_triangle(0, j + 1, (j + 1) % n + 1);
+        }
+        painter.add(mesh);
+    } else {
+        let factor = match shape {
+            "rounded" => 0.21,
+            "squircle" => 0.34,
+            "square" => 0.05,
+            _ => 0.5,
+        };
+        w::picture(painter, rect, tex, (rect.width() * factor).round() as u8);
+    }
+}
+fn role_tag(ui: &mut eg::Ui, p: Palette, r: &Value) {
+    let color = role_color(r, p).unwrap_or(p.muted);
+    eg::Frame::new()
+        .fill(p.card)
+        .inner_margin(eg::Margin::symmetric(8, 4))
+        .corner_radius(6)
+        .stroke(w::stroke(p))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.;
+                let (rect, _) = ui.allocate_exact_size(eg::Vec2::splat(9.), eg::Sense::hover());
+                ui.painter().circle_filled(rect.center(), 4.5, color);
+                ui.label(bold(preview(s(r, "name"), 36), 12.).color(p.secondary));
+                if flag(r, "hiddenOnProfile") {
+                    ui.label(w::glyph(i::EYE_OFF, 13., p.muted))
+                        .on_hover_text("Hidden on public profiles");
+                }
+            });
+        });
+}
+fn update_list(list: &mut Vec<Value>, event: &str, data: &Value) {
+    if data["visibilityMode"] == "none" {
+        list.clear();
+        return;
+    }
+    if event == "online-users" {
+        *list = data["users"].as_array().cloned().unwrap_or_default();
+    } else {
+        let remove = data["remove"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        list.retain(|v| !remove.contains(&v["id"]));
+        for next in data["upsert"].as_array().into_iter().flatten() {
+            if let Some(u) = list.iter_mut().find(|u| u["id"] == next["id"]) {
+                *u = next.clone()
+            } else {
+                list.push(next.clone())
+            }
+        }
+    }
+    list.retain(|v| v["id"].is_number());
+    list.sort_by_cached_key(|u| {
+        (
+            !status(u, false).connected(),
+            std::cmp::Reverse(role(u)["level"].as_i64().unwrap_or_default()),
+            s(role(u), "name").to_lowercase(),
+            display(u).to_lowercase(),
+        )
+    });
+}
+impl App {
+    pub fn presence(&mut self, event: &str, data: &Value) {
+        match event {
+            "online-users" | "online-users-delta" => {
+                let code = s(data, "channelCode");
+                if code.is_empty() {
+                    return;
+                }
+                if let Some(ch) = self
+                    .channels
+                    .iter()
+                    .find(|c| c["code"] == code && flag(c, "is_dm"))
+                {
+                    let target = &ch["dm_target"]["id"];
+                    if data["visibilityMode"] == "none"
+                        || event == "online-users"
+                        || data["remove"]
+                            .as_array()
+                            .is_some_and(|a| a.contains(target))
+                    {
+                        self.profiles.dm.remove(code);
+                    }
+                    if data["visibilityMode"] != "none" {
+                        let field = if event == "online-users" {
+                            "users"
+                        } else {
+                            "upsert"
+                        };
+                        if let Some(u) = data[field]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .find(|v| v["id"] == *target)
+                        {
+                            self.profiles.dm.insert(code.into(), u.clone());
+                        }
+                    }
+                }
+                if self.active["code"] != code {
+                    return;
+                }
+                self.profiles.mode = s(data, "visibilityMode").into();
+                update_list(&mut self.people, event, data);
+                if let Some(card) = &mut self.profiles.card {
+                    if let Some(next) = self.people.iter().find(|u| u["id"] == card["id"]) {
+                        for key in ["online", "status", "statusText", "avatar", "avatarShape"] {
+                            card[key] = next[key].clone()
+                        }
+                    } else {
+                        card["online"] = Value::Null;
+                        card["status"] = Value::Null;
+                    }
+                }
+            }
+            "user-profile"
+                if data["id"].is_number()
+                    && self
+                        .profiles
+                        .card
+                        .as_ref()
+                        .is_some_and(|u| u["id"] == data["id"]) =>
+            {
+                self.profiles.requested = None;
+                self.profiles.card = Some(data.clone());
+            }
+            "status-updated" | "bio-updated" | "avatar-shape-updated" => {
+                let own = &self.identity["id"].clone();
+                for u in std::iter::once(&mut self.identity)
+                    .chain(self.people.iter_mut())
+                    .chain(self.profiles.card.iter_mut())
+                    .filter(|v| v["id"] == *own)
+                {
+                    match event {
+                        "bio-updated" => u["bio"] = data["bio"].clone(),
+                        "avatar-shape-updated" => u["avatarShape"] = data["shape"].clone(),
+                        _ => {
+                            u["status"] = data["status"].clone();
+                            u["statusText"] = data["statusText"].clone();
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    pub fn reset_profile(&mut self) {
+        self.profiles.mode.clear();
+        self.profiles.card = None;
+        self.profiles.new_dm = false;
+        self.profiles.editing = false;
+    }
+    pub fn person(&self, id: &Value) -> Option<&Value> {
+        if !id.is_number() {
+            return None;
+        }
+        self.people
+            .iter()
+            .find(|u| u["id"] == *id)
+            .or_else(|| (&self.identity["id"] == id).then_some(&self.identity))
+    }
+    pub fn online(&self) -> usize {
+        self.people
+            .iter()
+            .filter(|u| status(u, u["id"] == self.identity["id"]).connected())
+            .count()
+    }
+    pub fn dm_person<'a>(&'a self, ch: &'a Value) -> &'a Value {
+        self.profiles
+            .dm
+            .get(s(ch, "code"))
+            .or_else(|| self.person(&ch["dm_target"]["id"]))
+            .unwrap_or(&ch["dm_target"])
+    }
+    pub fn status_of(&self, u: &Value) -> Status {
+        status(u, u["id"] == self.identity["id"])
+    }
+    pub fn name_color(&self, id: &Value, p: Palette) -> C {
+        self.person(id)
+            .filter(|u| role(u)["level"].as_i64().unwrap_or(2) > 1)
+            .and_then(|u| role_color(role(u), p))
+            .unwrap_or(if *id == self.identity["id"] {
+                p.accent
+            } else {
+                p.text
+            })
+    }
+    pub fn open_profile(&mut self, id: i64) {
+        if id <= 0 {
+            return;
+        }
+        let mut card = self
+            .person(&json!(id))
+            .cloned()
+            .unwrap_or_else(|| json!({"id":id}));
+        if self.identity["id"] == id {
+            card = self.identity.clone();
+        }
+        self.profiles.card = Some(card);
+        self.profiles.requested = Some(Instant::now());
+        self.profiles.note.clear();
+        self.profiles.editing = false;
+        self.emit("get-user-profile", json!({"userId":id}))
+    }
+    pub fn start_dm(&mut self, id: i64) {
+        if id <= 0 {
+            return;
+        }
+        self.profiles.card = None;
+        self.profiles.new_dm = false;
+        self.nav.selected = 1;
+        if let Some(ch) = self
+            .channels
+            .iter()
+            .find(|v| flag(v, "is_dm") && !flag(v, "is_group") && v["dm_target"]["id"] == id)
+        {
+            self.select(ch.clone());
+            self.nav.composer_focus = true;
+        } else {
+            self.nav.dm_request = Some(id);
+            self.emit("start-dm", json!({"targetUserId":id}));
+        }
+    }
+
+    pub fn avatar_at(
+        &self,
+        ui: &eg::Ui,
+        p: Palette,
+        u: &Value,
+        rect: eg::Rect,
+        back: C,
+        presence: bool,
+    ) {
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        let name = display(u);
+        let size = rect.width();
+        let color = tint(name, p);
+        let shape = u["avatarShape"]
+            .as_str()
+            .unwrap_or_else(|| s(u, "avatar_shape"));
+        let img =
+            self.profile_picture(ui.ctx(), s(u, "avatar"), if size > 52. { 384 } else { 128 });
+        if let Some(tex) = img {
+            portrait(ui.painter(), rect, &tex, shape);
+        } else {
+            ui.painter()
+                .circle_filled(rect.center(), size * 0.5, color.gamma_multiply(0.16));
+            let initial = name
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string();
+            ui.painter().text(
+                rect.center(),
+                eg::Align2::CENTER_CENTER,
+                initial,
+                eg::FontId::new(size * 0.42, eg::FontFamily::Name("Semibold".into())),
+                color,
+            );
+        }
+        if let Some(tex) = self.profile_picture(ui.ctx(), s(u, "border"), 180) {
+            ui.painter().image(
+                tex.id(),
+                rect.expand(size * 0.08),
+                eg::Rect::from_min_max(eg::Pos2::ZERO, eg::pos2(1., 1.)),
+                C::WHITE,
+            );
+        }
+        if presence {
+            let at = rect.center() + eg::Vec2::splat(size * 0.36);
+            self.status_of(u)
+                .paint(ui.painter(), at, (size * 0.15).clamp(3., 9.), p, back);
+        }
+    }
+    pub fn profile_picture(
+        &self,
+        ctx: &eg::Context,
+        path: &str,
+        size: u32,
+    ) -> Option<eg::TextureHandle> {
+        if path.is_empty() {
+            return None;
+        }
+        let file = files::parse_at(path, &self.host)?;
+        if file.encrypted {
+            return None;
+        }
+        if let Load::Ready(tex) = self.media.image(ctx, &file.path, None, size, true) {
+            Some(tex)
+        } else {
+            None
+        }
+    }
+    pub fn member_list(&self, ui: &mut eg::Ui, p: Palette) -> Option<i64> {
+        if self.people.is_empty() {
+            ui.colored_label(
+                p.muted,
+                if self.profiles.mode == "none" {
+                    "Member list hidden"
+                } else if self.profiles.mode.is_empty() {
+                    "Waiting for members…"
+                } else {
+                    "No visible members"
+                },
+            );
+            return None;
+        }
+        let mut chosen = None;
+        let mut last = None;
+        let key = |u: &Value| -> String {
+            if !self.status_of(u).connected() {
+                return "Offline".into();
+            }
+            let name = s(role(u), "name");
+            if name.is_empty() || name == "User" {
+                "Online".into()
+            } else {
+                name.into()
+            }
+        };
+        let mut counts = HashMap::new();
+        for u in &self.people {
+            *counts.entry(key(u)).or_insert(0) += 1;
+        }
+        ui.spacing_mut().item_spacing.y = 2.;
+        for u in &self.people {
+            let label = key(u);
+            if last.as_ref() != Some(&label) {
+                ui.add_space(10.);
+                let caption = format!(
+                    "{}   ·   {}",
+                    preview(&label, 25).to_uppercase(),
+                    counts[&label]
+                );
+                ui.add(eg::Label::new(bold(caption, 11.).color(p.muted)).truncate());
+                ui.add_space(4.);
+                last = Some(label);
+            }
+            let st = self.status_of(u);
+            let name = display(u);
+            let (rect, r) =
+                ui.allocate_exact_size(eg::vec2(ui.available_width(), 43.), eg::Sense::click());
+            if !ui.is_rect_visible(rect) {
+                continue;
+            }
+            let back = if r.hovered() || r.has_focus() {
+                p.hover
+            } else {
+                p.nav
+            };
+            ui.painter().rect_filled(rect, 7, back);
+            let face = eg::Rect::from_center_size(
+                rect.left_center() + eg::vec2(22., 0.),
+                eg::Vec2::splat(32.),
+            );
+            self.avatar_at(ui, p, u, face, back, true);
+            let mut line = if st.connected() {
+                s(u, "statusText")
+            } else {
+                ""
+            };
+            if line.is_empty() && st.connected() {
+                line = s(&u["activity"]["game"], "name")
+            }
+            if line.is_empty() && matches!(st, Status::Away | Status::Dnd | Status::Invisible) {
+                line = st.label()
+            }
+            let fg = if st.connected() || r.hovered() {
+                self.name_color(&u["id"], p)
+            } else {
+                p.muted
+            };
+            let x = rect.left() + 49.;
+            let y = rect.center().y;
+            let painter = ui.painter_at(rect.shrink(2.));
+            let name_rect = painter.text(
+                eg::pos2(x, if line.is_empty() { y } else { y - 8. }),
+                eg::Align2::LEFT_CENTER,
+                preview(name, 32),
+                eg::FontId::new(14., eg::FontFamily::Name("Semibold".into())),
+                fg,
+            );
+            if flag(u, "bot") {
+                w::icon(
+                    &painter,
+                    name_rect.right_center() + eg::vec2(11., 0.),
+                    i::BOT,
+                    14.,
+                    p.link,
+                );
+            }
+            if !line.is_empty() {
+                painter.text(
+                    eg::pos2(x, y + 9.),
+                    eg::Align2::LEFT_CENTER,
+                    preview(line, 34),
+                    eg::FontId::proportional(12.),
+                    p.muted,
+                );
+            }
+            if w::hand(r)
+                .on_hover_text(format!("{name} · {}", st.label()))
+                .clicked()
+            {
+                chosen = u["id"].as_i64()
+            }
+        }
+        chosen
+    }
+    pub fn poll_avatar(&mut self) {
+        let Some(done) = self
+            .profiles
+            .upload
+            .as_ref()
+            .and_then(|r| r.try_recv().ok())
+        else {
+            return;
+        };
+        self.profiles.upload = None;
+        match done {
+            Ok(url) => {
+                self.profiles.note = "Profile picture updated.".into();
+                let id = self.identity["id"].clone();
+                self.identity["avatar"] = json!(url);
+                for v in self
+                    .people
+                    .iter_mut()
+                    .chain(self.profiles.card.iter_mut())
+                    .filter(|v| v["id"] == id)
+                {
+                    v["avatar"] = json!(url)
+                }
+                self.emit("set-avatar", json!({"url":url}));
+                self.emit("get-channels", json!({}));
+            }
+            Err(e) => self.profiles.note = e,
+        }
+    }
+    pub fn profile_dialog(&mut self, ctx: &eg::Context, p: Palette) {
+        if self.profiles.new_dm {
+            self.new_dm_dialog(ctx, p)
+        }
+        let Some(u) = self.profiles.card.clone() else {
+            return;
+        };
+        let own = u["id"] == self.identity["id"];
+        let Some(id) = u["id"].as_i64() else { return };
+        let mut close = false;
+        let mut message = false;
+        let mut zoom = None;
+        let modal = eg::Modal::new("person".into())
+            .frame(w::panel(p))
+            .show(ctx, |ui| {
+                let width = (ctx.screen_rect().width() - 80.).clamp(294., 370.);
+                ui.set_width(width);
+                eg::ScrollArea::vertical()
+                    .id_salt(("profile", id))
+                    .max_height(ctx.screen_rect().height() - 100.)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let (rect, _) = ui.allocate_exact_size(
+                            eg::vec2(ui.available_width(), 92.),
+                            eg::Sense::hover(),
+                        );
+                        if let Some(tex) = self.profile_picture(ctx, s(&u, "banner"), 820) {
+                            w::picture(ui.painter(), rect, &tex, 11);
+                        } else {
+                            let color = theme::color(s(&u, "bannerColor"))
+                                .or_else(|| role_color(role(&u), p))
+                                .unwrap_or_else(|| tint(display(&u), p));
+                            ui.painter()
+                                .rect_filled(rect, 11, color.gamma_multiply(0.45));
+                        }
+                        let at = rect.right_top() + eg::vec2(-19., 19.);
+                        let r = ui.interact(
+                            eg::Rect::from_center_size(at, eg::Vec2::splat(30.)),
+                            ui.id().with("close"),
+                            eg::Sense::click(),
+                        );
+                        ui.painter().circle_filled(
+                            at,
+                            14.,
+                            C::from_black_alpha(if r.hovered() { 195 } else { 130 }),
+                        );
+                        w::icon(ui.painter(), at, i::X, 17., C::WHITE);
+                        close = w::hand(r).on_hover_text("Close").clicked();
+                        let face = eg::Rect::from_center_size(
+                            rect.left_bottom() + eg::vec2(51., 0.),
+                            eg::Vec2::splat(77.),
+                        );
+                        ui.painter().circle_filled(face.center(), 43., p.bg);
+                        self.avatar_at(ui, p, &u, face, p.bg, true);
+                        if let Some(tex) = self.profile_picture(ctx, s(&u, "avatar"), 384) {
+                            if ui
+                                .interact(face, ui.id().with("photo"), eg::Sense::click())
+                                .on_hover_cursor(eg::CursorIcon::ZoomIn)
+                                .clicked()
+                            {
+                                zoom = Some(tex)
+                            }
+                        }
+                        ui.add_space(33.);
+                        ui.label(bold(display(&u), 21.).color(p.text));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                R::new(format!("@{}", s(&u, "username")))
+                                    .size(13.)
+                                    .color(p.secondary),
+                            );
+                            ui.label(R::new(self.status_of(&u).label()).size(13.).color(p.muted));
+                        });
+                        if self
+                            .profiles
+                            .requested
+                            .is_some_and(|t| t.elapsed().as_secs() > 6)
+                            && ui.button("Retry profile").clicked()
+                        {
+                            self.open_profile(id)
+                        }
+                        if own && self.profiles.editing {
+                            self.edit_profile(ui, p);
+                        } else {
+                            if !s(&u, "statusText").is_empty() {
+                                rich::show(ui, &self.media, s(&u, "statusText"), p, 14.);
+                            }
+                            if !s(&u, "bio").is_empty() {
+                                ui.add_space(4.);
+                                w::caption(ui, p, "About");
+                                rich::show(ui, &self.media, s(&u, "bio"), p, 14.);
+                            }
+                            if let Some(roles) = u["roles"].as_array().filter(|a| !a.is_empty()) {
+                                ui.add_space(5.);
+                                w::caption(ui, p, "Roles");
+                                ui.horizontal_wrapped(|ui| {
+                                    for r in roles {
+                                        role_tag(ui, p, r)
+                                    }
+                                });
+                            }
+                            if let Some(badges) = u["badges"].as_array().filter(|a| !a.is_empty()) {
+                                ui.horizontal_wrapped(|ui| {
+                                    for badge in badges {
+                                        if let Some(label) =
+                                            badge["name"].as_str().or(badge["label"].as_str())
+                                        {
+                                            ui.label(w::glyph(i::BADGE_CHECK, 16., p.link));
+                                            ui.label(bold(label, 12.));
+                                        }
+                                    }
+                                });
+                            }
+                            if let Some(date) = s(&u, "createdAt").get(..10) {
+                                ui.colored_label(p.muted, format!("Member since {date}"));
+                            }
+                            ui.add_space(8.);
+                            if own {
+                                if w::labeled(
+                                    ui,
+                                    p,
+                                    i::USER_ROUND_PEN,
+                                    "Edit profile and status",
+                                    true,
+                                    ui.available_width(),
+                                    39.,
+                                )
+                                .clicked()
+                                {
+                                    self.profiles.editing = true;
+                                    self.profiles.text = s(&self.identity, "statusText").to_owned();
+                                    self.profiles.status = s(&self.identity, "status").to_owned();
+                                    self.profiles.bio = s(&self.identity, "bio").to_owned();
+                                    self.profiles.shape =
+                                        s(&self.identity, "avatarShape").to_owned();
+                                }
+                                if w::labeled(
+                                    ui,
+                                    p,
+                                    i::LOCK_KEYHOLE,
+                                    "Direct message keys",
+                                    false,
+                                    ui.available_width(),
+                                    36.,
+                                )
+                                .clicked()
+                                {
+                                    close = true;
+                                    self.dm.show(&self.active);
+                                }
+                            }
+                            if w::labeled(
+                                ui,
+                                p,
+                                i::MESSAGE_CIRCLE,
+                                if own { "Message yourself" } else { "Message" },
+                                !own,
+                                ui.available_width(),
+                                39.,
+                            )
+                            .clicked()
+                            {
+                                message = true
+                            }
+                        }
+                        if !self.profiles.note.is_empty() {
+                            ui.colored_label(p.secondary, &self.profiles.note);
+                        }
+                    });
+            });
+        if modal.should_close() || close {
+            self.profiles.card = None;
+        }
+        if message {
+            self.start_dm(id)
+        }
+        if let Some(tex) = zoom {
+            self.media.viewer = Some(Viewer {
+                slides: vec![(tex, None)],
+                current: 0,
+                zoom: 1.,
+                pan: eg::Vec2::ZERO,
+            })
+        }
+    }
+
+    fn edit_profile(&mut self, ui: &mut eg::Ui, p: Palette) {
+        let q = &mut self.profiles;
+        let w = ui.available_width();
+        if q.upload.is_some() {
+            ui.spinner();
+        } else if w::labeled(ui, p, i::IMAGE, "Change profile picture…", false, w, 35.).clicked()
+        {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Picture", &["png", "jpg", "jpeg", "webp", "gif"])
+                .pick_file()
+            {
+                let host = self.host.clone();
+                let token = self.token.clone();
+                let (tx, rx) = mpsc::channel();
+                q.upload = Some(rx);
+                std::thread::spawn(move || {
+                    let _ = tx.send(files::avatar_upload(&host, &token, &path));
+                });
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("Picture shape");
+            eg::ComboBox::from_id_salt("profile-shape")
+                .selected_text(&q.shape)
+                .show_ui(ui, |ui| {
+                    for t in ["circle", "rounded", "squircle", "hex", "diamond"] {
+                        ui.selectable_value(&mut q.shape, t.to_string(), t);
+                    }
+                });
+        });
+        w::caption(ui, p, "Status");
+        ui.horizontal_wrapped(|ui| {
+            for (key, st) in [
+                ("online", Status::Online),
+                ("away", Status::Away),
+                ("dnd", Status::Dnd),
+                ("invisible", Status::Invisible),
+            ] {
+                if w::hand(ui.selectable_label(key == q.status, st.label())).clicked() {
+                    q.status = key.to_string();
+                }
+            }
+        });
+        ui.add(
+            eg::TextEdit::singleline(&mut q.text)
+                .char_limit(128)
+                .desired_width(w - 16.)
+                .hint_text("Set a custom status")
+                .margin(8),
+        );
+        w::caption(ui, p, "About");
+        ui.add(
+            eg::TextEdit::multiline(&mut q.bio)
+                .char_limit(190)
+                .desired_width(w - 16.)
+                .desired_rows(2)
+                .margin(8),
+        );
+        let mut save = false;
+        ui.horizontal(|ui| {
+            if w::labeled(ui, p, i::X, "Cancel", false, (w - 8.) * 0.42, 37.).clicked() {
+                q.editing = false;
+            }
+            save =
+                w::labeled(ui, p, i::CHECK, "Save changes", true, (w - 8.) * 0.58, 37.).clicked();
+        });
+        if save {
+            q.editing = false;
+            let q = &self.profiles;
+            if q.status != s(&self.identity, "status") || q.text != s(&self.identity, "statusText")
+            {
+                self.emit("set-status", json!({"status":q.status,"statusText":q.text}));
+            }
+            if !q.shape.is_empty() && q.shape != s(&self.identity, "avatarShape") {
+                self.emit("set-avatar-shape", json!({"shape":q.shape}));
+            }
+            if q.bio != s(&self.identity, "bio") {
+                self.emit("set-bio", json!({"bio":q.bio}));
+            }
+        }
+    }
+    fn new_dm_dialog(&mut self, ctx: &eg::Context, p: Palette) {
+        let mut chosen = None;
+        let modal = eg::Modal::new("new-dm".into())
+            .frame(w::panel(p))
+            .show(ctx, |ui| {
+                ui.set_width((ctx.screen_rect().width() - 75.).clamp(280., 368.));
+                ui.horizontal(|ui| {
+                    ui.label(bold("New message", 19.));
+                    ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                        if w::tool(ui, p, i::X, "Close", false).clicked() {
+                            self.profiles.new_dm = false
+                        }
+                    });
+                });
+                let r = ui.add(
+                    eg::TextEdit::singleline(&mut self.profiles.find)
+                        .hint_text("Find a person")
+                        .desired_width(ui.available_width() - 18.)
+                        .margin(9),
+                );
+                if !r.has_focus() {
+                    r.request_focus()
+                }
+                let filter = self.profiles.find.trim().to_lowercase();
+                let mut users = std::collections::BTreeMap::new();
+                for u in self
+                    .nav
+                    .mentions
+                    .iter()
+                    .chain(
+                        self.channels
+                            .iter()
+                            .filter(|v| flag(v, "is_dm") && !flag(v, "is_group"))
+                            .map(|v| &v["dm_target"]),
+                    )
+                    .chain(self.people.iter())
+                    .chain(std::iter::once(&self.identity))
+                {
+                    if let Some(id) = u["id"].as_i64() {
+                        users.insert(id, u);
+                    }
+                }
+                let mut users = users
+                    .into_iter()
+                    .filter(|(_, u)| {
+                        display(u).to_lowercase().contains(&filter)
+                            || s(u, "username").to_lowercase().contains(&filter)
+                    })
+                    .collect::<Vec<_>>();
+                users.sort_by_cached_key(|(_, u)| display(u).to_lowercase());
+                w::caption(ui, p, "This channel and existing contacts");
+                if users.is_empty() {
+                    ui.colored_label(
+                        p.muted,
+                        "No matches. Open a shared channel to find someone.",
+                    );
+                }
+                let enter = ui.input(|k| k.key_pressed(eg::Key::Enter));
+                eg::ScrollArea::vertical()
+                    .max_height((ctx.screen_rect().height() - 220.).clamp(120., 330.))
+                    .show(ui, |ui| {
+                        for (index, (id, u)) in users.into_iter().enumerate() {
+                            let (rect, r) = ui.allocate_exact_size(
+                                eg::vec2(ui.available_width(), 39.),
+                                eg::Sense::click(),
+                            );
+                            if r.hovered() {
+                                ui.painter().rect_filled(rect, 8, p.hover);
+                            }
+                            self.avatar_at(
+                                ui,
+                                p,
+                                u,
+                                eg::Rect::from_center_size(
+                                    rect.left_center() + eg::vec2(20., 0.),
+                                    eg::Vec2::splat(30.),
+                                ),
+                                p.bg,
+                                true,
+                            );
+                            ui.painter_at(rect).text(
+                                rect.left_center() + eg::vec2(48., 0.),
+                                eg::Align2::LEFT_CENTER,
+                                display(u),
+                                eg::FontId::proportional(15.),
+                                p.text,
+                            );
+                            if w::hand(r).clicked() || (enter && index == 0) {
+                                chosen = Some(id)
+                            }
+                        }
+                    });
+            });
+        if modal.should_close() {
+            self.profiles.new_dm = false
+        }
+        if let Some(id) = chosen {
+            self.start_dm(id)
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn statuses_are_authoritative() {
+        let mut a = App {
+            active: json!({"code":"a"}),
+            identity: json!({"id":4}),
+            ..Default::default()
+        };
+        a.presence("online-users",&json!({"channelCode":"a","visibilityMode":"all","users":[
+            {"id":1,"online":false,"status":"online"},{"id":2,"online":true,"status":"away"},
+            {"id":3,"online":true,"status":"invisible"},{"id":4,"online":true,"status":"invisible"}
+        ]}));
+        assert_eq!(a.online(), 1);
+        assert_eq!(a.status_of(a.person(&json!(3)).unwrap()), Status::Offline);
+        assert_eq!(a.status_of(a.person(&json!(4)).unwrap()), Status::Invisible);
+        a.presence(
+            "online-users-delta",
+            &json!({"channelCode":"b","remove":[1,2]}),
+        );
+        assert_eq!(a.people.len(), 4);
+        a.presence("online-users-delta",&json!({"channelCode":"a","visibilityMode":"all","remove":[2],"upsert":[{"id":1,"online":true,"status":"dnd","role":{"name":"Moderator","level":10}}]}));
+        assert_eq!(a.online(), 1);
+        assert_eq!(a.people.len(), 3);
+        assert_eq!(role(&a.people[0])["name"], "Moderator");
+        a.presence(
+            "online-users",
+            &json!({"channelCode":"a","visibilityMode":"none","users":[{"id":5,"online":true}]}),
+        );
+        assert!(a.people.is_empty());
+        assert_eq!(status(&json!({"status":"online"}), false), Status::Unknown);
+    }
+}

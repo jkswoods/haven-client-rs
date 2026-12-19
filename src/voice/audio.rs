@@ -7,7 +7,7 @@ use cpal::{
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed},
         Arc, Mutex,
     },
 };
@@ -27,12 +27,29 @@ pub struct Controls {
     pub level: AtomicU32,
     pub volume: AtomicU32,
     pub mixer: Mutex<Mixer>,
+    pub input: Mutex<super::process::Input>,
+    pub switch: Mutex<Option<super::Devices>>,
+    pub db: AtomicI32,
+    pub threshold: AtomicI32,
+    pub gate_open: AtomicBool,
+    pub push_at: Mutex<Option<std::time::Instant>>,
+    pub push_mode: AtomicBool,
 }
 impl Controls {
+    pub fn hold(&self, down: bool) {
+        *self.push_at.lock().unwrap() = down.then(std::time::Instant::now)
+    }
+    pub fn held(&self) -> bool {
+        self.push_at
+            .lock()
+            .unwrap()
+            .is_some_and(|t| t.elapsed().as_millis() < 280)
+    }
     pub fn silent(&self) -> bool {
         self.mute.load(Relaxed)
             || self.deaf.load(Relaxed)
             || self.mic_fault.load(Relaxed)
+            || self.output_fault.load(Relaxed)
             || self.stop.load(Relaxed)
     }
     pub fn enqueue(&self, id: i64, data: &[f32]) {
@@ -48,6 +65,7 @@ impl Controls {
 struct Playout {
     buf: VecDeque<f32>,
     ready: bool,
+    gain: Option<f32>,
 }
 #[derive(Default)]
 pub struct Mixer {
@@ -64,6 +82,12 @@ impl Mixer {
         self.prev = 0.;
         self.next = 0.;
         self.phase = 0.;
+    }
+    pub fn set_volume(&mut self, id: i64, percent: u32) {
+        self.peers.entry(id).or_default().gain = Some(percent.min(200) as f32 * 0.01);
+    }
+    pub fn volume(&self, id: i64) -> u32 {
+        (self.peers.get(&id).and_then(|p| p.gain).unwrap_or(1.) * 100.).round() as u32
     }
     pub fn remove(&mut self, id: i64) {
         self.peers.remove(&id);
@@ -86,7 +110,7 @@ impl Mixer {
                 continue;
             }
             if let Some(x) = p.buf.pop_front() {
-                total += x
+                total += x * p.gain.unwrap_or(1.)
             } else {
                 p.ready = false
             }
@@ -153,7 +177,12 @@ where
     dev.build_input_stream(
         cfg,
         move |data: &[T], _| {
-            let muted = controls.silent();
+            let muted = controls.silent()
+                || (controls.push_mode.load(Relaxed)
+                    && !controls
+                        .push_at
+                        .try_lock()
+                        .is_ok_and(|time| time.is_some_and(|t| t.elapsed().as_millis() < 280)));
             for frame in data.chunks_exact(n) {
                 let mono = if muted {
                     0.
