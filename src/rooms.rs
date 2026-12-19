@@ -900,7 +900,7 @@ impl App {
             && self.active["voice_enabled"] != false;
         let voice = self.call.is_some();
         let compact_call = if narrow || self.nav.folded {
-            crate::call_ui::CallMenu::for_app(self)
+            crate::call_ui::CallMenu::for_app(self).filter(|menu| menu.available())
         } else {
             None
         };
@@ -937,11 +937,12 @@ impl App {
             }
             let available = ui.available_width();
             let tight = available < 435.;
-            let more = compact_call.is_some_and(|menu| menu.available(tight));
+            // Keep the waveform beside More whenever the call strip is hidden.
+            let show_sounds = sounds && (voice || !tight);
             let controls = (if voice || voice_ok { 34. } else { 0. })
                 + (if dm { 34. } else { 0. })
-                + (if more { 34. } else { 0. })
-                + if !tight && sounds { 34. } else { 0. };
+                + (if compact_call.is_some() { 34. } else { 0. })
+                + if show_sounds { 34. } else { 0. };
             let find_w = if show_find && !tight {
                 (available * 0.21).clamp(112., 180.)
             } else {
@@ -1050,11 +1051,10 @@ impl App {
                 {
                     self.dm.show(&self.active)
                 }
-                if more {
-                    self.header_call_menu(ui, p, tight);
+                if let Some(menu) = compact_call {
+                    self.header_call_menu(ui, p, menu);
                 }
-                if !tight
-                    && sounds
+                if show_sounds
                     && w::tool(
                         ui,
                         p,

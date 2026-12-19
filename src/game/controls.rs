@@ -169,7 +169,7 @@ impl Panel {
                     .stroke(w::stroke(p))
                     .inner_margin(eg::Margin::symmetric(11, 8));
                 eg::CentralPanel::default().frame(frame).show(ctx, |ui| {
-                    if self.more && menu.available(false) {
+                    if self.more && menu.available() {
                         let size = ui.available_size();
                         ui.allocate_ui_with_layout(
                             size,
@@ -188,7 +188,7 @@ impl Panel {
                                     eg::vec2(ui.available_width(), size.y),
                                     eg::Layout::top_down(eg::Align::Min),
                                     |ui| {
-                                        if let Some(op) = menu.entries(ui, p, false, true) {
+                                        if let Some(op) = menu.entries(ui, p, true) {
                                             self.more = false;
                                             match op {
                                                 CallAction::Share => reply = Some(Return::Share),
@@ -198,9 +198,6 @@ impl Panel {
                                                     call.audio.enable_clips(false)
                                                 }
                                                 CallAction::StopSound => app.board.stop(Some(call)),
-                                                CallAction::OpenSounds => {
-                                                    reply = Some(Return::Sounds)
-                                                }
                                             }
                                         }
                                     },
@@ -320,7 +317,7 @@ impl Panel {
                         });
                     });
                     ui.horizontal(|ui| {
-                        let more = menu.available(false);
+                        let more = menu.available();
                         let n = 3. + f32::from(sounds) + f32::from(more);
                         let gap = 7.;
                         ui.spacing_mut().item_spacing.x = gap;

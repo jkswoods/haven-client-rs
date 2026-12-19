@@ -52,7 +52,7 @@ Use the pop-out button beside **Leave call** to pin the floating controls. Drag 
 
 **Settings → Call overlays** previews a translucent list of callers. Speakers light up as they talk. Choose a corner, size, opacity and whether to show only speakers. **Full screen** uses window dimensions, so it can also appear over a full-screen video. Choose **Other apps** for windowed games. The list hides during screen sharing in Haven. Exclusive full-screen games can block overlays. The in-game list requires X11 on Linux.
 
-[Call menu](docs/call-menu.png) · [Overlay settings](docs/call-overlays.png)
+[Call menu](docs/call-menu.png) · [Compact window](docs/call-compact.png) · [Overlay settings](docs/call-overlays.png)
 
 ### Save a moment to the soundboard
 

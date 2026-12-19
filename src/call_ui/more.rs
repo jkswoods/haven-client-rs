@@ -9,7 +9,6 @@ pub(crate) enum CallAction {
     StopShare,
     Clip,
     StopClips,
-    OpenSounds,
     StopSound,
 }
 
@@ -20,7 +19,6 @@ pub(crate) struct CallMenu {
     sharing: bool,
     clips: bool,
     pub buffering: bool,
-    sounds: bool,
     playing: bool,
 }
 impl CallMenu {
@@ -32,14 +30,12 @@ impl CallMenu {
             sharing: call.screen.live() || call.screen.requesting(),
             clips: app.can_clip(),
             buffering: call.audio.clipping(),
-            sounds: app.addons.wheel(),
             playing: app.board.playing(),
         })
     }
-    fn items(self, include_sounds: bool) -> impl Iterator<Item = CallAction> {
+    fn items(self) -> impl Iterator<Item = CallAction> {
         use CallAction::*;
         [
-            (include_sounds && self.sounds).then_some(OpenSounds),
             (self.sharing || self.share).then_some(if self.sharing { StopShare } else { Share }),
             self.clips.then_some(Clip),
             self.buffering.then_some(StopClips),
@@ -48,27 +44,21 @@ impl CallMenu {
         .into_iter()
         .flatten()
     }
-    pub fn available(self, include_sounds: bool) -> bool {
-        self.items(include_sounds).next().is_some()
+    pub fn available(self) -> bool {
+        self.items().next().is_some()
     }
 
-    pub fn entries(
-        self,
-        ui: &mut eg::Ui,
-        p: Palette,
-        include_sounds: bool,
-        mini: bool,
-    ) -> Option<CallAction> {
+    pub fn entries(self, ui: &mut eg::Ui, p: Palette, mini: bool) -> Option<CallAction> {
         use CallAction::*;
         let mut picked = None;
         ui.spacing_mut().item_spacing.y = 2.;
-        let n = self.items(include_sounds).count().max(1);
+        let n = self.items().count().max(1);
         let height = if mini {
             ((ui.available_height() + 2.) / n as f32 - 2.).min(38.)
         } else {
             36.
         };
-        for action in self.items(include_sounds) {
+        for action in self.items() {
             let (icon, label, help) = match action {
                 Share => (
                     i::MONITOR,
@@ -90,7 +80,6 @@ impl CallMenu {
                     "Stop buffering",
                     "Stop and clear the last 30 seconds",
                 ),
-                OpenSounds => (i::AUDIO_LINES, "Soundboard", "Open soundboard"),
                 StopSound => (i::VOLUME_X, "Stop sound", "Stop soundboard playback"),
             };
             let stop = matches!(action, StopShare | StopClips);
@@ -135,7 +124,6 @@ impl CallMenu {
         ui: &mut eg::Ui,
         p: Palette,
         button: &eg::Response,
-        include_sounds: bool,
         above: bool,
     ) -> Option<CallAction> {
         let id = button.id.with(("call-actions", self.start));
@@ -152,10 +140,8 @@ impl CallMenu {
             eg::AboveOrBelow::Below
         };
         let mut anchor = button.clone();
-        // Align the menu's right edge with the row in the sidebar.
-        if above {
-            anchor.rect.min.x = (button.rect.right() - 224.).max(ui.ctx().screen_rect().left());
-        }
+        // Align the menu with its trigger in either the header or sidebar.
+        anchor.rect.min.x = (button.rect.right() - 224.).max(ui.ctx().screen_rect().left() + 8.);
         eg::popup_above_or_below_widget(
             ui,
             id,
@@ -164,7 +150,7 @@ impl CallMenu {
             eg::PopupCloseBehavior::CloseOnClick,
             |ui| {
                 ui.set_width(210.);
-                self.entries(ui, p, include_sounds, false)
+                self.entries(ui, p, false)
             },
         )
         .flatten()
@@ -214,14 +200,15 @@ impl App {
         let Some(menu) = CallMenu::for_app(self) else {
             return;
         };
-        let more = menu.available(false);
-        if !more && !menu.sounds {
+        let more = menu.available();
+        let sounds = self.addons.wheel();
+        if !more && !sounds {
             return;
         }
         let mut action = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
-            if menu.sounds {
+            if sounds {
                 let width = if more {
                     (ui.available_width() - 6.) * 0.5
                 } else {
@@ -237,7 +224,8 @@ impl App {
                 )
                 .clicked()
                 {
-                    action = Some(CallAction::OpenSounds);
+                    self.nav.narrow = false;
+                    self.board.open_list();
                 }
             }
             if more {
@@ -249,17 +237,14 @@ impl App {
                     "More call actions",
                     menu.buffering || menu.sharing,
                 );
-                action = menu.popup(ui, p, &button, false, true).or(action);
+                action = menu.popup(ui, p, &button, true);
             }
         });
         if let Some(op) = action {
             self.call_action(ui.ctx(), menu, op);
         }
     }
-    pub(crate) fn header_call_menu(&mut self, ui: &mut eg::Ui, p: Palette, include_sounds: bool) {
-        let Some(menu) = CallMenu::for_app(self) else {
-            return;
-        };
+    pub(crate) fn header_call_menu(&mut self, ui: &mut eg::Ui, p: Palette, menu: CallMenu) {
         let more = w::tool(
             ui,
             p,
@@ -267,7 +252,7 @@ impl App {
             "More call actions",
             menu.sharing || menu.buffering,
         );
-        if let Some(op) = menu.popup(ui, p, &more, include_sounds, false) {
+        if let Some(op) = menu.popup(ui, p, &more, false) {
             self.call_action(ui.ctx(), menu, op);
         }
     }
@@ -275,7 +260,7 @@ impl App {
         let Some(current) = CallMenu::for_app(self) else {
             return;
         };
-        if current.start != original.start || !current.items(true).any(|v| v == op) {
+        if current.start != original.start || !current.items().any(|v| v == op) {
             return;
         }
         let Some(call) = &mut self.call else { return };
@@ -288,10 +273,6 @@ impl App {
             StopShare => call.screen.stop(),
             Clip => self.call_clip(),
             StopClips => call.audio.enable_clips(false),
-            OpenSounds => {
-                self.nav.narrow = false;
-                self.board.open_list();
-            }
             StopSound => self.board.stop(Some(call)),
         }
     }
@@ -309,22 +290,20 @@ mod tests {
             sharing: false,
             clips: false,
             buffering: false,
-            sounds: true,
             playing: false,
         };
-        assert!(!menu.available(false));
-        assert_eq!(menu.items(true).collect::<Vec<_>>(), vec![OpenSounds]);
+        assert!(!menu.available());
         menu.share = true;
-        assert_eq!(menu.items(false).collect::<Vec<_>>(), vec![Share]);
+        assert_eq!(menu.items().collect::<Vec<_>>(), vec![Share]);
         menu.clips = true;
-        assert_eq!(menu.items(false).collect::<Vec<_>>(), vec![Share, Clip]);
+        assert_eq!(menu.items().collect::<Vec<_>>(), vec![Share, Clip]);
         menu.sharing = true;
         menu.buffering = true;
         assert_eq!(
-            menu.items(false).collect::<Vec<_>>(),
+            menu.items().collect::<Vec<_>>(),
             vec![StopShare, Clip, StopClips]
         );
         menu.playing = true;
-        assert_eq!(menu.items(false).last(), Some(StopSound));
+        assert_eq!(menu.items().last(), Some(StopSound));
     }
 }
