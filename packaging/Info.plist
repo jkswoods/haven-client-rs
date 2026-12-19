@@ -8,6 +8,6 @@
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.0.2</string>
 <key>CFBundleVersion</key><string>6</string>
-<key>NSMicrophoneUsageDescription</key><string>Haven uses the microphone when you test your microphone or join voice with input enabled.</string>
+<key>NSMicrophoneUsageDescription</key><string>Haven uses your microphone for voice calls, mic tests, recordings and learning the soundboard phrases you choose.</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

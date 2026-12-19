@@ -9,6 +9,7 @@ pub(crate) enum CallAction {
     StopShare,
     Clip,
     StopClips,
+    PauseTriggers(bool),
     StopSound,
 }
 
@@ -19,6 +20,7 @@ pub(crate) struct CallMenu {
     sharing: bool,
     clips: bool,
     pub buffering: bool,
+    pause_triggers: Option<bool>,
     playing: bool,
 }
 impl CallMenu {
@@ -30,6 +32,10 @@ impl CallMenu {
             sharing: call.screen.live() || call.screen.requesting(),
             clips: app.can_clip(),
             buffering: call.audio.clipping(),
+            pause_triggers: app
+                .board
+                .trigger_pause_option()
+                .filter(|_| app.owns_trigger_input() && app.board_ready()),
             playing: app.board.playing(),
         })
     }
@@ -39,6 +45,7 @@ impl CallMenu {
             (self.sharing || self.share).then_some(if self.sharing { StopShare } else { Share }),
             self.clips.then_some(Clip),
             self.buffering.then_some(StopClips),
+            self.pause_triggers.map(PauseTriggers),
             self.playing.then_some(StopSound),
         ]
         .into_iter()
@@ -47,18 +54,26 @@ impl CallMenu {
     pub fn available(self) -> bool {
         self.items().next().is_some()
     }
+    fn visible(mut self, mini: bool) -> impl Iterator<Item = CallAction> {
+        // The floating panel fits four rows. Keep Stop sound reachable
+        // while playing, then bring back the trigger shortcut.
+        if mini && self.items().count() > 4 {
+            self.pause_triggers = None;
+        }
+        self.items()
+    }
 
     pub fn entries(self, ui: &mut eg::Ui, p: Palette, mini: bool) -> Option<CallAction> {
         use CallAction::*;
         let mut picked = None;
         ui.spacing_mut().item_spacing.y = 2.;
-        let n = self.items().count().max(1);
+        let n = self.visible(mini).count().max(1);
         let height = if mini {
             ((ui.available_height() + 2.) / n as f32 - 2.).min(38.)
         } else {
             36.
         };
-        for action in self.items() {
+        for action in self.visible(mini) {
             let (icon, label, help) = match action {
                 Share => (
                     i::MONITOR,
@@ -79,6 +94,16 @@ impl CallMenu {
                     i::SQUARE_STOP,
                     "Stop buffering",
                     "Stop and clear the last 30 seconds",
+                ),
+                PauseTriggers(true) => (
+                    i::PAUSE,
+                    "Pause voice triggers",
+                    "Stop automatic sounds on this server until you resume them",
+                ),
+                PauseTriggers(false) => (
+                    i::PLAY,
+                    "Resume voice triggers",
+                    "Use your enabled soundboard phrases on this server",
                 ),
                 StopSound => (i::VOLUME_X, "Stop sound", "Stop soundboard playback"),
             };
@@ -273,6 +298,7 @@ impl App {
             StopShare => call.screen.stop(),
             Clip => self.call_clip(),
             StopClips => call.audio.enable_clips(false),
+            PauseTriggers(pause) => self.board.pause_triggers(pause, Some(call)),
             StopSound => self.board.stop(Some(call)),
         }
     }
@@ -290,6 +316,7 @@ mod tests {
             sharing: false,
             clips: false,
             buffering: false,
+            pause_triggers: None,
             playing: false,
         };
         assert!(!menu.available());
@@ -305,5 +332,12 @@ mod tests {
         );
         menu.playing = true;
         assert_eq!(menu.items().last(), Some(StopSound));
+        menu.pause_triggers = Some(true);
+        assert!(menu.visible(false).any(|op| op == PauseTriggers(true)));
+        assert_eq!(menu.visible(true).count(), 4);
+        assert_eq!(menu.visible(true).last(), Some(StopSound));
+        menu.playing = false;
+        menu.pause_triggers = Some(false);
+        assert_eq!(menu.visible(true).last(), Some(PauseTriggers(false)));
     }
 }

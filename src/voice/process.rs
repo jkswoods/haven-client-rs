@@ -140,6 +140,7 @@ impl Processor {
     pub fn render(&mut self, block: &mut Block, controls: &Controls, local_test: bool) {
         let prefs = *controls.input.lock().unwrap();
         if controls.silent() || prefs.push && !local_test && !controls.held() {
+            controls.words.reset();
             block.fill(0.);
             controls.gate_open.store(false, Relaxed);
             controls.db.store(-90, Relaxed);
@@ -204,6 +205,13 @@ impl Processor {
         if !open {
             self.effects.clear();
             block.fill(0.);
+        }
+        // Only gated mic audio, before effects, outgoing clips and the
+        // playout mixer. Private tests and training never feed live rules.
+        if !local_test {
+            controls.words.push(block);
+        }
+        if !open {
             return;
         }
         if prefs.auto_level && active && rms > 0.004 {

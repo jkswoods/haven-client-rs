@@ -202,6 +202,9 @@ impl Panel {
                                                 CallAction::StopClips => {
                                                     call.audio.enable_clips(false)
                                                 }
+                                                CallAction::PauseTriggers(pause) => {
+                                                    app.board.pause_triggers(pause, Some(call))
+                                                }
                                                 CallAction::StopSound => app.board.stop(Some(call)),
                                             }
                                         }

@@ -705,15 +705,17 @@ impl App {
                     ui.horizontal(|ui| {
                         for (tab, label) in [
                             (Tab::Library, "Sounds"),
-                            (Tab::Wheel, "My wheel"),
+                            (Tab::Wheel, if width < 410. { "Wheel" } else { "My wheel" }),
                             (Tab::Game, "In game"),
-                            (Tab::Add, "Add sound"),
+                            (Tab::Triggers, "Triggers"),
+                            (Tab::Add, if width < 410. { "Add" } else { "Add sound" }),
                         ] {
                             if tab == Tab::Add && !scope.manage {
                                 continue;
                             }
                             if w::hand(ui.selectable_value(&mut b.tab, tab, label)).changed() {
                                 b.assigning = false;
+                                b.prepared = false;
                             }
                         }
                         ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
@@ -728,17 +730,17 @@ impl App {
                     });
                 }
                 ui.add_space(6.);
-                let height = height
-                    + if b.tab == Tab::Library {
-                        44.
-                    } else if editing {
-                        38.
-                    } else {
-                        0.
-                    };
+                let height = match b.tab {
+                    Tab::Library => height + 44.,
+                    Tab::Triggers => b.triggers.height(height + 86.),
+                    _ if editing => height + 38.,
+                    _ => height,
+                };
                 ui.allocate_ui(eg::vec2(width, height), |ui| {
                     if b.tab == Tab::Game {
                         b.game_panel(ui, p, height, talk);
+                    } else if b.tab == Tab::Triggers {
+                        b.trigger_panel(ui, p, height, &scope);
                     } else if b.tab == Tab::Add {
                         b.add_panel(ui, p, height, &scope);
                     } else if b.tab == Tab::Library {
@@ -761,7 +763,7 @@ impl App {
                         });
                     }
                 });
-                if b.tab == Tab::Add {
+                if matches!(b.tab, Tab::Add | Tab::Triggers) {
                     return;
                 }
                 ui.add_space(6.);
@@ -771,6 +773,8 @@ impl App {
         if response.should_close() {
             if b.recording() {
                 b.cancel_recording();
+            } else if b.tab == Tab::Triggers && b.triggers.back() {
+                b.prepared = false;
             } else if b.assigning {
                 b.assigning = false
             } else if b.editor.editing() && !b.busy() {
@@ -784,7 +788,10 @@ impl App {
             b.recorder = Default::default();
         }
         if !b.open || b.tab != Tab::Add {
-            b.cancel_recording();
+            b.cancel_editor_recording();
+        }
+        if !b.open || b.tab != Tab::Triggers {
+            b.triggers.close();
         }
         if b.prefs != before {
             b.dirty = true;

@@ -29,6 +29,14 @@ struct State {
 
 impl Recording {
     pub fn start(devices: Devices, call: Option<&Voice>) -> Self {
+        Self::open(devices, call, false)
+    }
+    pub fn word(mut devices: Devices, call: Option<&Voice>) -> Self {
+        // Teach and test the same unmodified voice heard by the call's tap.
+        devices.input.effect = Default::default();
+        Self::open(devices, call, true)
+    }
+    fn open(devices: Devices, call: Option<&Voice>, word: bool) -> Self {
         let shared = Arc::new(State::default());
         *shared.controls.input.lock().unwrap() = devices.input;
         shared.controls.db.store(-90, Relaxed);
@@ -36,7 +44,7 @@ impl Recording {
         let (send, result) = mpsc::sync_channel(1);
         let state = shared.clone();
         std::thread::spawn(move || {
-            let result = capture(&state, &devices);
+            let result = capture(&state, &devices, word);
             drop(privacy);
             let _ = send.send(result);
         });
@@ -65,7 +73,7 @@ impl Drop for Recording {
     }
 }
 
-fn capture(state: &State, devices: &Devices) -> Result<Vec<f32>, String> {
+fn capture(state: &State, devices: &Devices, word: bool) -> Result<Vec<f32>, String> {
     if state.controls.stop.load(Relaxed) {
         return Err("Recording cancelled.".into());
     }
@@ -80,7 +88,11 @@ fn capture(state: &State, devices: &Devices) -> Result<Vec<f32>, String> {
     let mut last = start;
     let mut pcm = Vec::with_capacity(RATE as usize * 3);
     let mut chain = Processor::default();
-    while pcm.len() + FRAME <= MAX && start.elapsed() < Duration::from_secs(u64::from(SECONDS) + 1)
+    let limit = if word { 5 } else { SECONDS };
+    let mut speech = 0;
+    let mut quiet = 0u8;
+    while pcm.len() + FRAME <= (limit * RATE) as usize
+        && start.elapsed() < Duration::from_secs(u64::from(limit) + 1)
     {
         if state.controls.stop.load(Relaxed) {
             return Err("Recording cancelled.".into());
@@ -107,6 +119,17 @@ fn capture(state: &State, devices: &Devices) -> Result<Vec<f32>, String> {
         if let Some(mut block) = block {
             last = Instant::now();
             append(&mut pcm, &mut block, &mut chain, state);
+            if word {
+                if super::mix::rms(&block) > 0.0025 {
+                    speech += 1;
+                    quiet = 0;
+                } else {
+                    quiet = quiet.saturating_add(1);
+                }
+                if speech >= 10 && quiet >= super::words::PAUSE_FRAMES {
+                    break;
+                }
+            }
         } else {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -184,7 +207,7 @@ mod tests {
         };
         devices.input.suppression = crate::voice::process::Suppression::Off;
         devices.input.effect.preset = crate::voice::effects::Preset::Deep;
-        devices.input.effect.semitones = 5;
+        *devices.input.effect.amount_mut() = 5;
         let recording = Recording::start(devices, None);
         let start = Instant::now();
         while recording.seconds() < 0.8 {

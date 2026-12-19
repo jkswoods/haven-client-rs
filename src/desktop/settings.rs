@@ -15,6 +15,15 @@ enum Page {
     Updates,
     Server(Section),
 }
+fn effect_search(query: &str) -> bool {
+    !query.is_empty()
+        && (matches!(
+            query,
+            "voice changer" | "pitch" | "effect" | "effects" | "8bit" | "8 bit"
+        ) || crate::voice::effects::Preset::ALL[1..]
+            .iter()
+            .any(|preset| preset.label().to_ascii_lowercase().contains(query)))
+}
 impl Page {
     const LOCAL: [Page; 7] = [
         Self::Account,
@@ -89,6 +98,7 @@ impl Page {
         }
         let (label, _, hint) = self.info();
         match self{
+            Self::Voice if effect_search(query) => true,
             Self::Server(section)=>section.matches(query,&app.access_rights)||app.nav.server.to_lowercase().contains(query),
             _=>[label,hint,match self{
                 Self::Account=>"add server sign out profile status account appearance themes extensions privacy plugins security encryption keys passwords",
@@ -538,6 +548,11 @@ impl Desktop {
             }
             self.options.menu = false;
             if page == self.options.page && self.options.live {
+                if page == Page::Voice && effect_search(&self.options.search.trim().to_lowercase())
+                {
+                    self.active.open_voice_effects();
+                    self.options.reset_scroll = true;
+                }
                 return;
             }
         }
@@ -557,7 +572,9 @@ impl Desktop {
             self.options.leaving = None;
             self.options.reset_scroll = true;
             if page == Page::Voice {
-                if !self.active.devices.open {
+                if effect_search(&self.options.search.trim().to_lowercase()) {
+                    self.active.open_voice_effects();
+                } else if !self.active.devices.open {
                     self.active.open_voice();
                 }
             } else {
@@ -857,6 +874,10 @@ mod tests {
         );
         assert!(!Page::Server(Section::Network).matches(&app, "voice"));
         assert!(Page::Voice.matches(&app, "noise"));
+        for preset in &crate::voice::effects::Preset::ALL[1..] {
+            assert!(Page::Voice.matches(&app, &preset.label().to_ascii_lowercase()));
+        }
+        assert!(Page::Voice.matches(&app, "8bit"));
         assert!(Page::Game.matches(&app, "overlay"));
         app.packet("roles-updated", &json!({"globalPermissions":[]}));
         assert!(!Page::Server(Section::Emoji).matches(&app, "emoji"));

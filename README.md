@@ -2,9 +2,9 @@
 
 An independent desktop client for self-hosted Haven. Rust and egui draw the native interface. The client connects directly to Haven over HTTPS and Socket.IO. It uses WebRTC and Opus for voice. No Electron, browser or system WebView is required.
 
-**[Download Haven Native 0.0.2-alpha.5](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.5)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
+**[Download Haven Native 0.0.2-alpha.6](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.6)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
 
-**Alpha.6 development preview** · The `native` branch adds an [Inbox](#inbox), saved collections, reminders, [Undo send and Streamer Mode](#chat-and-privacy), [quick screenshots](#edit-an-image-before-sending) and [call mix controls](#call-quality). These run on the client and work with the existing Haven server. The release downloads below are still alpha.5.
+**New in alpha.6** · Try 11 new [voice effects](#voice-changer), trigger [soundboard clips with a phrase](#voice-triggers) and [lower clip volume during speech](#call-quality). Chat adds an [Inbox](#inbox), saved collections, reminders, [Undo send and Streamer Mode](#chat-and-privacy) and a [screenshot editor](#edit-an-image-before-sending). No server changes are needed.
 
 ![Haven Native showing the server sidebar, a channel with a shared photo, emoji and the member list](docs/preview.png)
 
@@ -14,12 +14,12 @@ An independent desktop client for self-hosted Haven. Rust and egui draw the nati
 
 | System | Installer or disk image | Portable or unpacked build |
 | --- | --- | --- |
-| Windows x64 | [Setup](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-Windows-x64-Setup.exe) | [Portable EXE](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-Windows-x64.exe) |
-| Mac with Apple silicon | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-macOS-arm64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-macOS-arm64.zip) |
-| Mac with Intel | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-macOS-x86_64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-macOS-x86_64.zip) |
-| Linux x86-64 | [Debian package](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-Linux-x86_64.deb) | [Tarball](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/Haven-Native-Linux-x86_64.tar.gz) |
+| Windows x64 | [Setup](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-Windows-x64-Setup.exe) | [Portable EXE](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-Windows-x64.exe) |
+| Mac with Apple silicon | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-macOS-arm64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-macOS-arm64.zip) |
+| Mac with Intel | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-macOS-x86_64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-macOS-x86_64.zip) |
+| Linux x86-64 | [Debian package](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-Linux-x86_64.deb) | [Tarball](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-Linux-x86_64.tar.gz) |
 
-The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare the file’s SHA-256 digest with the [published checksums](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.5/SHA256SUMS.txt). Linux builds target Ubuntu 24.04 and compatible distributions.
+The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare the file’s SHA-256 digest with the [published checksums](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/SHA256SUMS.txt). Linux builds target Ubuntu 24.04 and compatible distributions.
 
 On Windows, run **Setup** to add Haven Native to the Start menu and create an optional desktop shortcut. The portable EXE runs directly from a writable folder. On macOS, drag the app out of the disk image before opening it.
 
@@ -147,13 +147,22 @@ The sender targets up to 720p at 15 frames per second. Select **High detail** fo
 
 ## Voice changer
 
-Right-click the microphone beside your name for quick changes. Choose **Adjust and test** or open **Settings → Voice & audio → Effects**. **Deep** and **Bright** shift pitch by one to eight semitones. **Robot** and **Radio** have a strength control. Choose **Off** for your normal voice. A highlighted effect name in the call takes you straight back here.
+Right-click the mic beside your name to switch effects or choose **Off**. For a private preview, choose **Adjust and test** or go to **Settings → Voice & audio → Effects**. You can also search settings for a preset by name or click the active effect in a call.
 
-Choose **Test my voice** to record up to four seconds privately. In a call, **Mute and test my voice** mutes you first and leaves you muted. Play the same take through different effects or choose **Original** to compare without changing your selected preset. **New take** records again. The trash button, switching tabs and closing settings discard the recording.
+<img src="docs/effects.png" width="780" alt="Haven Native voice changer showing the four preset rows, the Shrek pitch slider and private playback controls" />
 
-Effects run on the microphone locally after noise suppression. They leave soundboard playback alone and reset to Off on restart.
+| Group | What to try |
+| --- | --- |
+| Pitch | **Deep** and **Bright** move your voice down or up by 1–8 semitones. **Helium** raises it by 9–12 semitones. |
+| Voices | **Girl** adds a higher, lighter tone. **Shrek** adds a low, rough ogre sound. **Scouser** adds a bright twang and bends pitch with each syllable. **Monster** layers a growl under your voice. |
+| Digital | **Robot** adds a metallic buzz, **Radio** narrows the frequency range, **Alien** sweeps the pitch and **8-bit** adds arcade crunch. |
+| Space | **Chorus** doubles your voice, **Echo** adds two fading repeats, **Ghost** adds high reflections and **Underwater** muffles and wobbles your voice. |
 
-<img src="docs/effects.png" width="440" alt="Voice changer with the Bright preset and the private microphone test" />
+**Test my voice** records up to four seconds on this device. **Mute and test my voice** mutes you first in a live call and leaves you muted. Pick an effect, press **Play** and use **Original** to compare the same take. **New take** records again. Discard the recording with the trash button or by leaving the tab.
+
+**Girl** and **Shrek** also have a pitch slider. The other character, digital and space effects have a strength slider. Each preset keeps its own adjustment until you reset all effects or quit. Restarting always starts with **Off**.
+
+These are local microphone filters. Your words and accent stay your own. No voice model, network service or server change is needed. Effects run after noise suppression and voice trigger detection, before soundboard mixing. Muting or releasing push-to-talk cuts off delayed audio immediately.
 
 ## Call quality
 
@@ -211,6 +220,22 @@ Open **Settings → Shortcuts → Set wheel shortcut** or **Soundboard → In ga
 
 Use a windowed or borderless game. Exclusive fullscreen and some games can hide the overlay. On Linux, global shortcuts require X11. You can still use the soundboard inside Haven on Wayland.
 
+### Voice triggers
+
+Play a sound hands-free when you say a particular word or phrase. Triggers start off and work independently of the in-game wheel.
+
+1. Open **Soundboard → Triggers → Add trigger**. Name the phrase and choose a sound from this server. You can select a sound in **Sounds** first.
+2. Record three examples. Try a distinct phrase like “drum roll” in your usual voice, with a short pause before and after. Keep it under 2½ seconds. Haven learns what you say aloud. The name is just a reminder.
+3. Use **Test privately** to check the match, then **Save & enable**. Recording or testing during a call mutes you and leaves you muted. Unmute when you’re ready.
+
+<img src="docs/voice-trigger-setup.png" width="390" alt="Teaching Haven the phrase Drum roll and choosing a snare roll sound" /> <img src="docs/voice-triggers.png" width="390" alt="Three voice triggers with individual switches, Edit, Delete and Pause all" />
+
+Only your live microphone in a soundboard-enabled call feeds the matcher. With push-to-talk, hold the key through the phrase. Matching happens before voice effects. The call hears your mic with the selected effect and the matched sound with its own trim and volume settings. Triggers wait at least five seconds between plays. Use **⋯ → Pause voice triggers** in the call or **Pause all** in the soundboard. Resume when you want them back.
+
+Use the pencil to change a sound, test it again or retrain the phrase. Each account can keep up to eight triggers per server on this device. Haven stores the name, sound path and voice patterns in the local profile. It discards the training audio and sends no samples to a speech service. Deleting a trigger removes its saved patterns.
+
+Short words, similar phrases and speech embedded in sentences can miss or fire the wrong clip. The matcher doesn’t listen to the incoming call mix or verify a person’s identity. A nearby speaker, echo or recording picked up by your mic could trigger a sound. Headphones help.
+
 ## Saved sign-in
 
 Each server gets a separate session in the system credential store (Windows Credential Manager, macOS Keychain or Linux Secret Service). Sign out or remove the server to forget the session. If the session expires or the credential store is unavailable, sign in manually. Haven Native saves neither your password nor an unlocked encryption key. After reopening, you may need to unlock **Encryption** in a private conversation.
@@ -225,9 +250,9 @@ Private conversations use local search over loaded messages. Public link cards a
 
 ## Updating
 
-On alpha.2 or later, open **Updates**, keep **Include pre-releases** enabled and choose **Check for updates**. In alpha.5, find Updates under **Settings**. If automatic downloads are off, choose **Download update**. Automatic checks contact GitHub at startup and every six hours.
+On alpha.2 or later, open **Updates** (under **Settings** from alpha.5 onwards), enable **Include pre-releases** and choose **Check for updates**. If automatic downloads are off, choose **Download update**. Automatic checks contact GitHub at startup and every six hours.
 
-For older versions, [download the build for your system](#choose-a-build) and install it manually once. If you already run the alpha.5 preview from GitHub Actions, the updater skips equal versions. Use the release download to replace that preview.
+For older versions, [download the build for your system](#choose-a-build) and install it manually once. If you already run an alpha.6 preview from GitHub Actions or a local build, download the release directly. The updater skips builds with the same version number.
 
 **Install and restart** verifies the signed manifest, version, platform, size and SHA-256 digest, then tests the new executable before replacing the old one. Finish any calls and save drafts before restarting. Use a writable app folder on macOS, the per-user installation or portable executable on Windows, or a writable binary on Linux. For managed Linux installations, download and install the new package from Releases.
 

@@ -1,5 +1,6 @@
 //! The soundboard fetches the same authenticated library as Haven. A private
-//! preview never enters the capture queue. Sharing is a separate user action.
+//! preview never enters the capture queue. Sharing requires manual playback
+//! or an explicitly trained local voice trigger.
 mod deck;
 mod decoder;
 #[cfg(test)]
@@ -12,6 +13,7 @@ mod panel;
 pub(crate) mod platform;
 mod radial;
 mod talk;
+mod triggers;
 mod upload;
 use crate::{
     eg, icons as i, protocol, s,

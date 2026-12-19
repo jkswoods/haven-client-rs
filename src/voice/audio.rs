@@ -24,6 +24,9 @@ pub type Block = [f32; FRAME];
 
 #[derive(Default)]
 pub struct Controls {
+    #[cfg(test)]
+    pub(crate) simulated_mic: Mutex<Option<VecDeque<Block>>>,
+    pub(super) words: super::words::Tap,
     pub(super) recovery: Recovery,
     pub(super) speech: Speech,
     pub mute: AtomicBool,
@@ -88,7 +91,11 @@ impl Controls {
             > 0
     }
     pub fn hold(&self, down: bool) {
-        *self.push_at.lock().unwrap() = down.then(std::time::Instant::now)
+        let mut held = self.push_at.lock().unwrap();
+        if !down && held.is_some() {
+            self.words.reset();
+        }
+        *held = down.then(std::time::Instant::now)
     }
     pub fn held(&self) -> bool {
         self.push_at

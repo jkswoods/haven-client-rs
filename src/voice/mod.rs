@@ -14,6 +14,7 @@ mod reception;
 pub mod recording;
 pub mod screen;
 pub mod test_audio;
+pub mod words;
 use crate::{
     protocol::{get_json, Command},
     s,
@@ -86,6 +87,7 @@ impl Devices {
 }
 type Clip = Arc<Mutex<Option<mix::Sound>>>;
 pub struct Voice {
+    owner_host: String,
     pub panel: crate::game::Pin,
     pub code: String,
     pub name: String,
@@ -156,6 +158,7 @@ impl Voice {
         let clip = Clip::default();
         let (incoming, rx) = mpsc::channel(512);
         let v = Self {
+            owner_host: host.clone(),
             panel: Default::default(),
             code,
             name: crate::title(channel),
@@ -213,6 +216,9 @@ impl Voice {
         v
     }
     pub fn apply(&self, devices: &Devices, volume: u32, reopen: bool) {
+        if reopen || devices.input.push != self.audio.push_mode.load(Relaxed) {
+            self.audio.words.reset();
+        }
         self.audio.configure(devices.playback);
         self.audio.volume.store(volume.min(200), Relaxed);
         self.audio.push_mode.store(devices.input.push, Relaxed);
@@ -224,6 +230,9 @@ impl Voice {
     }
     pub fn joined(&self) -> bool {
         self.state.lock().unwrap().joined
+    }
+    pub fn owned_by(&self, host: &str, id: i64) -> bool {
+        id > 0 && self.wire.local_id == id && !host.is_empty() && self.owner_host == host
     }
     pub fn error(&self) -> Option<String> {
         let state = self.state.lock().unwrap();
@@ -281,6 +290,7 @@ impl Voice {
             .send("voice-mute-state", json!({"muted":self.audio.silent()}));
     }
     pub fn stop_sound(&self) {
+        self.audio.words.reset();
         self.clip.lock().unwrap().take();
         let mut mixer = self.audio.mixer.lock().unwrap();
         mixer.board = None;
@@ -478,6 +488,7 @@ impl Worker {
                         self.wire.send("voice-deafen-state",json!({"deafened":self.audio.deaf.load(Relaxed)}));
                     }
                     if self.audio.recovery.reset_capture(){
+                        self.audio.words.reset();
                         while frames.try_recv().is_ok(){}
                         processor=process::Processor::default();
                     }
@@ -489,7 +500,14 @@ impl Worker {
                     if silent {while frames.try_recv().is_ok(){}}
                     let mut frame=frames.try_recv().unwrap_or([0.;FRAME]);
                     #[cfg(test)]
-                    if simulation{for (i,x) in frame.iter_mut().enumerate(){*x=0.15*(std::f32::consts::TAU*500.*i as f32/RATE as f32).sin()}}
+                    if simulation {
+                        let mut test_input = self.audio.simulated_mic.lock().unwrap();
+                        if let Some(blocks) = test_input.as_mut() {
+                            frame = blocks.pop_front().unwrap_or([0.; FRAME]);
+                        } else {
+                            for (i,x) in frame.iter_mut().enumerate(){*x=0.15*(std::f32::consts::TAU*500.*i as f32/RATE as f32).sin()}
+                        }
+                    }
                     processor.render(&mut frame,&self.audio,false);
                     let mut level=mix::rms(&frame);
                     self.audio.speech.tick(level,&mut speech_hold);

@@ -343,6 +343,19 @@ fn native_voice_round_trip() {
     for (preset, expected) in [
         (Preset::Deep, 374.58_f32),
         (Preset::Bright, 667.42),
+        (Preset::Girl, 707.11),
+        (Preset::Shrek, 374.58),
+        (Preset::Helium, 1000.),
+        (Preset::Monster, 314.98),
+        (Preset::Ghost, 749.15),
+        (Preset::Scouser, 500.),
+        (Preset::EightBit, 500.),
+        (Preset::Echo, 500.),
+        (Preset::Robot, 571.),
+        (Preset::Radio, 500.),
+        (Preset::Alien, 0.),
+        (Preset::Chorus, 0.),
+        (Preset::Underwater, 0.),
         (Preset::Off, 500.),
     ] {
         prefs.input.effect.preset = preset;
@@ -350,20 +363,36 @@ fn native_voice_round_trip() {
         a.pump_for(&mut b, 620, true);
         let packets = b.voice.audio.mixer.lock().unwrap().loopback_samples();
         assert!(packets.len() >= 1920);
-        let power = |hz: f32| {
+        let power = |samples: &[f32], hz: f32| {
             let angle = std::f32::consts::TAU * hz / 48000.;
             let (mut re, mut im) = (0., 0.);
-            for (n, x) in packets.iter().enumerate() {
+            for (n, x) in samples.iter().enumerate() {
                 let (s, c) = (n as f32 * angle).sin_cos();
                 re += c * *x;
                 im -= s * *x;
             }
-            re.hypot(im) / packets.len() as f32
+            re.hypot(im) / samples.len() as f32
         };
-        let level = power(expected);
+        // A moving pitch has no single reference frequency. Check the
+        // decoded speech band over short windows to avoid phase cancellation.
+        if matches!(preset, Preset::Alien | Preset::Chorus | Preset::Underwater) {
+            let mut peak = 0_f32;
+            for frame in packets.as_chunks::<960>().0 {
+                for hz in (300..=700).step_by(25) {
+                    peak = peak.max(power(frame, hz as f32));
+                }
+            }
+            assert!(peak > 0.015, "Missing {preset:?} after decode");
+            println!("Remote {preset:?} moving pitch measured {peak:.3}");
+            continue;
+        }
+        let level = power(&packets, expected);
         assert!(level > 0.015, "Missing {preset:?} at {expected} Hz");
-        if preset != Preset::Off {
-            assert!(level > power(500.) * 3.);
+        if preset.pitch_range().is_some() {
+            assert!(
+                level > power(&packets, 500.) * 3.,
+                "Pitch not shifted for {preset:?}"
+            );
         }
         println!("Remote {preset:?} {expected} Hz measured {level:.3}");
     }

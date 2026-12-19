@@ -85,6 +85,7 @@ impl Controls {
             return;
         }
         self.mute.store(true, Release);
+        self.words.reset();
         if self.recovery.deafen.load(Relaxed) {
             self.deaf.store(true, Release);
         }

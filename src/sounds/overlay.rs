@@ -23,7 +23,7 @@ impl Route {
             || !app.addons.wheel()
             || !b.prefs.enabled
             || b.recorder.active()
-            || (b.open && b.tab == Tab::Add)
+            || (b.open && matches!(b.tab, Tab::Add | Tab::Triggers))
         {
             return None;
         }

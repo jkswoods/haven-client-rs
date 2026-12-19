@@ -153,9 +153,13 @@ impl Editor {
 
 impl Board {
     pub fn recording(&self) -> bool {
-        self.editor.recording.is_some()
+        self.editor.recording.is_some() || self.triggers.recording()
     }
     pub fn cancel_recording(&mut self) {
+        self.triggers.cancel();
+        self.cancel_editor_recording();
+    }
+    pub(in crate::sounds) fn cancel_editor_recording(&mut self) {
         self.editor.recording = None;
     }
     pub(super) fn record(&mut self, scope: &Scope<'_>) {

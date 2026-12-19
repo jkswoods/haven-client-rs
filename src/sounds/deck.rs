@@ -97,7 +97,7 @@ pub(super) struct Audio {
     pub peaks: [f32; 13],
 }
 impl Audio {
-    fn decode(mut samples: Vec<f32>) -> Self {
+    pub(super) fn decode(mut samples: Vec<f32>) -> Self {
         let clipped = samples.len() > decoder::PLAY_LIMIT;
         samples.truncate(decoder::PLAY_LIMIT);
         let mut peaks = [0f32; 13];
@@ -131,6 +131,7 @@ pub(super) enum Tab {
     #[default]
     Library,
     Game,
+    Triggers,
     Add,
 }
 #[derive(Default)]
@@ -143,6 +144,8 @@ pub struct Board {
     pub(super) selected: Option<usize>,
     pending_play: Option<PlayRequest>,
     pub(super) editor: editor::Editor,
+    pub(super) triggers: triggers::Triggers,
+    profile: Option<(String, i64)>,
     pub(super) clipping: editor::call::Clipping,
     visible: Vec<usize>,
     pub(super) assigning: bool,
@@ -151,7 +154,7 @@ pub struct Board {
     pub(super) shortcut_note: String,
     pub(super) recorder: platform::Recorder,
     pub(super) cache: HashMap<String, Sample>,
-    prepared: bool,
+    pub(super) prepared: bool,
     resolved: [Option<usize>; COUNT],
     pub(super) revision: u64,
     pub(super) dirty: bool,
@@ -180,6 +183,9 @@ impl Board {
         } else {
             self.recorder = Default::default();
         }
+    }
+    pub(super) fn manual_pending(&self) -> bool {
+        self.pending_play.is_some()
     }
     pub fn playing(&self) -> bool {
         self.playback.is_some()
@@ -243,6 +249,7 @@ impl Board {
         if self.loading.is_some() {
             return;
         }
+        self.triggers.detach();
         self.cache.retain(|_, s| matches!(s, Sample::Loading(_)));
         self.list.clear();
         self.visible.clear();
@@ -251,6 +258,7 @@ impl Board {
         self.load(host, token)
     }
     pub fn invalidate(&mut self) {
+        self.triggers.detach();
         self.fetched = false;
         self.playback = None;
         self.preview = None;
@@ -358,7 +366,13 @@ impl Board {
         let wanted = self
             .selected
             .into_iter()
-            .chain((0..COUNT).filter_map(|i| self.slot(i)))
+            .filter(|_| self.open)
+            .chain(self.trigger_sounds())
+            .chain(
+                (0..COUNT)
+                    .filter(|_| self.open && self.tab != Tab::Triggers || self.prefs.enabled)
+                    .filter_map(|i| self.slot(i)),
+            )
             .chain(self.visible.iter().copied().take(10))
             .filter_map(|id| self.list.get(id).map(|c| c.path.clone()))
             .collect::<Vec<_>>();
@@ -411,6 +425,7 @@ impl Board {
         }
     }
     pub(crate) fn stop(&mut self, call: Option<&Voice>) {
+        self.triggers.interrupt();
         self.pending_play = None;
         self.preview = None;
         self.editor.audition = None;
@@ -426,6 +441,7 @@ impl Board {
         output: &str,
         data: Vec<f32>,
     ) -> Result<(), String> {
+        self.triggers.interrupt();
         self.preview = None;
         self.playback = None;
         self.editor.audition = None;
@@ -535,6 +551,7 @@ impl Board {
             return Err("Sound is silent.".into());
         }
         let duration = data.len() as f32 / RATE as f32;
+        self.triggers.interrupt();
         self.preview = None;
         if private {
             self.listen(call, output, data)?;
@@ -547,7 +564,15 @@ impl Board {
     }
 }
 impl App {
-    pub(super) fn board_ready(&self) -> bool {
+    pub(crate) fn owns_trigger_input(&self) -> bool {
+        !self.prefs.streamer
+            && !self.nav.other_voice
+            && self.retry.is_none()
+            && self.call.as_ref().is_some_and(|c| {
+                c.owned_by(&self.host, self.identity["id"].as_i64().unwrap_or_default())
+            })
+    }
+    pub(crate) fn board_ready(&self) -> bool {
         self.connected
             && self.addons.wheel()
             && self.call.as_ref().is_some_and(|call| {
@@ -568,7 +593,19 @@ impl App {
             .is_some_and(|(_, _, _, private)| !private);
         let allowed = self.board_ready();
         let voice = (self.board.prefs.enabled || sharing) && allowed;
+        let account = self.identity["id"].as_i64().unwrap_or_default();
+        let trigger_call = self
+            .call
+            .as_ref()
+            .filter(|_| allowed && self.owns_trigger_input());
         let b = &mut self.board;
+        if b.profile
+            .as_ref()
+            .is_some_and(|(host, id)| host != &self.host || *id != account)
+        {
+            b.stop(self.call.as_ref());
+            *b = Board::default();
+        }
         if (b.pending_play.is_some() || b.playback.is_some() || b.editor.audition.is_some())
             && self
                 .call
@@ -585,6 +622,10 @@ impl App {
                 .join(format!("{name}-sounds.json"));
             b.prefs = Settings::load(&path);
             b.file = Some(path);
+            b.profile = Some((self.host.clone(), account));
+            if account > 0 && !self.host.is_empty() {
+                b.triggers = triggers::Triggers::load(&name);
+            }
         }
         if b.dirty && !ctx.input(|i| i.pointer.primary_down()) {
             b.save()
@@ -598,9 +639,14 @@ impl App {
         if b.playback
             .is_some_and(|(_, t, len, _)| t.elapsed().as_secs_f32() >= len)
         {
-            b.playback = None
+            b.playback = None;
+            b.triggers.interrupt();
         }
-        if sharing && (!voice || self.call.as_ref().is_some_and(|v| v.audio.silent())) {
+        if sharing
+            && (!voice
+                || self.call.as_ref().is_some_and(|v| v.audio.silent())
+                || b.triggers.automatic.is_some() && trigger_call.is_none())
+        {
             b.stop(self.call.as_ref());
         }
         if !b.open
@@ -609,7 +655,18 @@ impl App {
             || self.nav.other_voice
             || !upload::allowed(&self.identity)
         {
-            b.cancel_recording();
+            b.cancel_editor_recording();
+        }
+        if !b.open || b.tab != Tab::Triggers || !permitted || self.prefs.streamer {
+            b.triggers.close();
+        } else if self.nav.other_voice
+            || self.devices.open
+            || self
+                .call
+                .as_ref()
+                .is_some_and(|c| c.audio.deaf.load(Relaxed) || c.audio.unavailable())
+        {
+            b.triggers.cancel();
         }
         if let Some(result) = b.editor.poll(ctx) {
             match result {
@@ -622,6 +679,7 @@ impl App {
                             }
                         }
                         b.prefs.edits.remove(old);
+                        b.triggers.replace(old, &receipt.path);
                         b.dirty = true;
                     }
                     b.invalidate();
@@ -648,7 +706,8 @@ impl App {
             b.open = false;
             b.preview = None;
         }
-        if !b.open && !(voice && b.prefs.enabled) {
+        let triggers_on = b.trigger_cache(trigger_call.is_some());
+        if !b.open && !(voice && b.prefs.enabled) && !triggers_on {
             if b.idle.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(90) {
                 b.prepared = false;
                 b.cache.clear()
@@ -691,6 +750,9 @@ impl App {
         }
         b.prepare(&self.host, &self.token, ctx);
         b.play_ready(self.call.as_ref(), &self.devices.devices.output, allowed);
+        if let Some(call) = trigger_call.filter(|_| triggers_on) {
+            b.pump_triggers(ctx, call);
+        }
     }
 }
 

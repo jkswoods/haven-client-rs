@@ -2241,6 +2241,7 @@ dependencies = [
  "opus",
  "p256",
  "raw-window-handle",
+ "realfft",
  "regex",
  "resvg",
  "rfd",

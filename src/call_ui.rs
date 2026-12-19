@@ -1,3 +1,4 @@
+mod effects;
 mod more;
 use crate::{
     configuration, eg, flag, icons as i, s,
@@ -120,7 +121,7 @@ impl CallSettings {
     ) -> bool {
         let mut more = false;
         mic.context_menu(|ui| {
-            ui.set_width(203.);
+            ui.set_width((ui.ctx().screen_rect().width() - 32.).clamp(200., 376.));
             ui.horizontal(|ui| {
                 ui.label(w::glyph(i::WAND_SPARKLES, 16., p.accent));
                 ui.label(bold("Voice changer", 14.));
@@ -132,19 +133,11 @@ impl CallSettings {
             };
             ui.label(R::new(hint).size(12.).color(p.muted));
             ui.separator();
-            for preset in Preset::ALL {
-                let selected = self.devices.input.effect.preset == preset;
-                let item = ui.add_sized(
-                    [ui.available_width(), 27.],
-                    eg::SelectableLabel::new(selected, preset.label()),
-                );
-                if w::hand(item).on_hover_text(preset.description()).clicked() {
-                    self.devices.input.effect.preset = preset;
-                    if let Some(call) = call {
-                        call.apply(&self.devices, self.volume, false);
-                    }
-                    ui.close_menu();
+            if effects::picker(ui, p, &mut self.devices.input.effect.preset) {
+                if let Some(call) = call {
+                    call.apply(&self.devices, self.volume, false);
                 }
+                ui.close_menu();
             }
             ui.separator();
             if w::hand(ui.button("Adjust and test…")).clicked() {
@@ -529,50 +522,8 @@ impl CallSettings {
             if self.test.as_ref().is_some_and(test_audio::Test::recording) {
                 ui.disable();
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.;
-                for preset in Preset::ALL {
-                    w::hand(ui.selectable_value(&mut options.preset, preset, preset.label()))
-                        .on_hover_text(preset.description());
-                }
-            });
-            ui.label(
-                R::new(options.preset.description())
-                    .size(13.)
-                    .color(p.secondary),
-            );
-            match options.preset {
-                Preset::Off => {}
-                Preset::Deep | Preset::Bright => {
-                    ui.horizontal(|ui| {
-                        ui.label("Pitch");
-                        ui.spacing_mut().slider_width =
-                            (ui.available_width() - 124.).clamp(72., 228.);
-                        ui.add(eg::Slider::new(&mut options.semitones, 1..=8).show_value(false));
-                        let sign = if options.preset == Preset::Deep {
-                            "−"
-                        } else {
-                            "+"
-                        };
-                        let unit = if options.semitones == 1 {
-                            "semitone"
-                        } else {
-                            "semitones"
-                        };
-                        ui.label(
-                            R::new(format!("{sign}{} {unit}", options.semitones)).color(p.accent),
-                        );
-                    });
-                }
-                Preset::Radio | Preset::Robot => {
-                    ui.horizontal(|ui| {
-                        ui.label("Strength");
-                        ui.spacing_mut().slider_width =
-                            (ui.available_width() - 98.).clamp(82., 228.);
-                        ui.add(eg::Slider::new(&mut options.mix, 5..=100).suffix("%"));
-                    });
-                }
-            }
+            effects::picker(ui, p, &mut options.preset);
+            effects::adjust(ui, p, options);
         });
         if *options != before {
             self.test = None;
@@ -626,7 +577,7 @@ impl CallSettings {
                 } else {
                     preset.label()
                 };
-                if w::labeled(ui, p, i::PLAY, &format!("Play {name}"), true, 129., 33.).clicked() {
+                if w::labeled(ui, p, i::PLAY, &format!("Play {name}"), true, 152., 33.).clicked() {
                     play = Some(false);
                 }
                 if preset != Preset::Off
@@ -674,14 +625,14 @@ impl CallSettings {
         }
         let text = if self.take.is_some() {
             if in_call {
-                "Try another effect on the same take. Leaving this tab discards it. Your mic stays muted."
+                "Compare effects privately. Your mic stays muted."
             } else {
-                "Try another effect on the same take. Leaving this tab discards the recording."
+                "Compare effects on this take. Leaving this tab clears it."
             }
         } else if in_call {
-            "Record up to four seconds privately. Your mic stays muted until you unmute."
+            "Record up to 4 seconds privately. Your mic stays muted."
         } else {
-            "Record up to four seconds to compare effects. The recording stays in this tab."
+            "Record up to 4 seconds privately to compare effects."
         };
         ui.label(R::new(text).size(12.).color(p.secondary));
     }
@@ -1028,7 +979,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let prefs = &mut self.devices;
         let call = self.call.as_ref();
-        let before = prefs.value();
+        let mut before = prefs.value();
         if let Some(take) = prefs.test.as_ref().and_then(|t| t.take.try_recv().ok()) {
             prefs.take = Some(take);
         }
@@ -1103,7 +1054,7 @@ impl App {
             let reset = match prefs.tab {
                 0 => Some("Reset devices"),
                 1 => Some("Reset filters"),
-                2 => Some("Reset effect"),
+                2 => Some("Reset all effects"),
                 3 => Some("Reset call mix"),
                 _ => None, // Each participant has their own reset.
             };
@@ -1123,7 +1074,10 @@ impl App {
         }
         let after = prefs.value();
         if before != after || refresh {
-            prefs.dirty = true;
+            // Voice effects live only in memory. Dragging the pitch or
+            // strength slider should never rewrite the audio settings file.
+            before.devices.input.effect = after.devices.input.effect;
+            prefs.dirty |= before != after;
             let reopen = refresh
                 || before.devices.mic != prefs.devices.mic
                 || before.devices.output != prefs.devices.output;
