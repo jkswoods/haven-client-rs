@@ -854,6 +854,7 @@ impl App {
     pub fn join_voice(&mut self) {
         if self.call.is_some()
             || self.board.recording()
+            || self.note.is_some()
             || self.nav.other_voice
             || self.active["voice_enabled"] == 0
             || self.active["voice_enabled"] == false

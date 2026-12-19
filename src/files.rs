@@ -161,6 +161,7 @@ pub fn upload(host: &str, token: &str, file: &Path) -> Result<String, String> {
 pub enum Pending {
     Disk(PathBuf),
     Pasted(std::sync::Arc<[u8]>),
+    Note(std::sync::Arc<[u8]>),
     Edited {
         bytes: std::sync::Arc<[u8]>,
         jpeg: bool,
@@ -170,13 +171,14 @@ impl Pending {
     pub fn bytes(&self) -> Result<Vec<u8>, String> {
         match self {
             Self::Disk(path) => read(path),
-            Self::Pasted(v) | Self::Edited { bytes: v, .. } => Ok(v.to_vec()),
+            Self::Pasted(v) | Self::Note(v) | Self::Edited { bytes: v, .. } => Ok(v.to_vec()),
         }
     }
     pub fn same_source(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Disk(a), Self::Disk(b)) => a == b,
             (Self::Pasted(a), Self::Pasted(b))
+            | (Self::Note(a), Self::Note(b))
             | (Self::Edited { bytes: a, .. }, Self::Edited { bytes: b, .. }) => {
                 std::sync::Arc::ptr_eq(a, b)
             }
@@ -191,6 +193,7 @@ impl Pending {
     pub fn name(&self) -> String {
         match self {
             Self::Disk(file) => safe_name(&file.file_name().unwrap_or_default().to_string_lossy()),
+            Self::Note(_) => "Voice note.wav".into(),
             Self::Pasted(_) => "pasted-image.png".into(),
             Self::Edited { jpeg: true, .. } => "edited-image.jpg".into(),
             Self::Edited { jpeg: false, .. } => "edited-image.png".into(),

@@ -13,6 +13,7 @@ pub mod icons;
 mod media;
 mod media_ui;
 mod messages;
+mod notes;
 mod notifications;
 mod outbox;
 mod people;
@@ -80,6 +81,8 @@ struct App {
     feed: messages::Timeline,
     feedback: notifications::Feedback,
     outbox: outbox::Outbox,
+    player: notes::Player,
+    note: Option<sounds::Note>,
     board: sounds::Board,
     addons: extensions::Manager,
     applied: Option<theme::Palette>,
@@ -440,6 +443,7 @@ impl App {
             self.sync_extensions();
             self.poll_files();
             self.pump_board(ctx);
+            self.poll_audio(ctx);
         }
     }
     fn render(&mut self, ctx: &eg::Context) {
@@ -463,6 +467,7 @@ impl App {
             self.show_picker(ctx, p);
             self.screen_modal(ctx, p);
             self.picture_dialog(ctx, p);
+            self.note_dialog(ctx, p);
         } else {
             if self.applied.is_none() {
                 theme::Palette::default().apply(ctx);

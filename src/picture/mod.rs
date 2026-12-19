@@ -175,6 +175,10 @@ impl App {
             self.files.picture = Default::default();
             return;
         };
+        if matches!(file, Pending::Note(_)) {
+            self.pending_note(ui, p);
+            return;
+        }
         let state = &mut self.files.picture;
         state.inspect(ui.ctx(), file);
         let mut remove = false;

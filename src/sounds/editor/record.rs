@@ -21,7 +21,7 @@ impl Cut {
             self.end = b.min(a + maximum);
         }
     }
-    fn microphone(pcm: Vec<f32>, limit: u32) -> Result<Self, String> {
+    pub(super) fn microphone(pcm: Vec<f32>, limit: u32) -> Result<Self, String> {
         let mut cut = Self::new("Microphone".into(), String::new(), pcm, limit)?;
         cut.end = cut.duration;
         let max = upload::max_ms(limit, 3);

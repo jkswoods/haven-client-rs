@@ -71,6 +71,8 @@ impl App {
         self.board.invalidate();
         self.call = None;
         self.devices.close();
+        self.player.stop();
+        self.note = None;
         self.media.suspend();
         self.return_upload();
         self.outbox.uncertain();

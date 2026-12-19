@@ -7,8 +7,10 @@ use super::{
 use std::path::Path;
 const MIN_MS: u32 = 50;
 mod existing;
+mod note;
 mod record;
 use existing::{Edit, Mode};
+pub use note::Note;
 
 #[derive(Clone, Copy)]
 enum Handle {

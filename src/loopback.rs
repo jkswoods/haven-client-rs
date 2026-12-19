@@ -955,7 +955,7 @@ fn native_incoming_call_and_cues() {
 
 #[test]
 #[ignore = "requires two disposable loopback accounts with uploads and DMs"]
-fn native_edited_image_uploads() {
+fn native_edited_image_uploads_and_voice_notes() {
     use super::{dm, files, picture};
     let mut a = desktop_fixture("HAVEN_TEST_LOGIN");
     let mut b = desktop_fixture("HAVEN_TEST_SECOND");
@@ -1034,6 +1034,57 @@ fn native_edited_image_uploads() {
         );
         until(&mut b, "remove picture", |app| {
             !app.messages.iter().any(|m| m["id"] == id)
+        });
+        let caption = format!("Local note {} {}", std::process::id(), private);
+        let note = super::sounds::Note::fixture(super::voice::test_audio::chime());
+        let expected = note.bytes().unwrap();
+        a.draft = caption.clone();
+        a.files.pending = Some(note);
+        a.submit();
+        until(&mut a, "voice note upload", |app| !app.files.busy());
+        assert!(a.files.note.is_empty(), "{}", a.files.note);
+        until(&mut a, "voice note confirmed", |app| !app.outbox.has_work());
+        until(&mut b, "voice note received", |app| {
+            app.messages
+                .iter()
+                .any(|m| dm::readable(m).starts_with(&caption))
+        });
+        let message = b
+            .messages
+            .iter()
+            .find(|m| dm::readable(m).starts_with(&caption))
+            .unwrap()
+            .clone();
+        let attachment = files::parse(dm::readable(&message).lines().nth(1).unwrap()).unwrap();
+        assert!(super::notes::audio(&attachment.name));
+        assert_eq!(attachment.encrypted, private);
+        let wire = files::download(&b.host, &b.token, &attachment.path).unwrap();
+        if private {
+            assert!(!wire.starts_with(b"RIFF"));
+            assert_eq!(
+                b.dm.cipher(&b.active).unwrap().open(&wire).unwrap(),
+                expected
+            );
+        } else {
+            assert_eq!(wire, expected);
+        }
+        let ctx = super::eg::Context::default();
+        b.play_audio(&ctx, &message, attachment, super::notes::Button::Toggle);
+        until(&mut b, "private player", |app| {
+            app.player.tick(&ctx);
+            let track = app.player.active.as_ref().unwrap();
+            assert!(track.error.is_none(), "{:?}", track.error);
+            track
+                .overview
+                .as_ref()
+                .is_some_and(|o| o.duration > 0.1 && !o.peaks.is_empty())
+        });
+        a.emit(
+            "delete-message",
+            json!({"channelCode":a.active["code"],"messageId":message["id"]}),
+        );
+        until(&mut b, "voice note deleted", |app| {
+            app.player.active.is_none()
         });
     }
 }

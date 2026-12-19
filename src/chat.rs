@@ -86,6 +86,8 @@ impl App {
             self.status = "Reconnect to switch channels.".into();
             return;
         }
+        self.player.stop();
+        self.note = None;
         self.files.leave_draft();
         if self.active["code"].is_string() {
             let previous = s(&self.active, "code").to_owned();
@@ -281,6 +283,7 @@ impl App {
         self.extension_event(event, data);
         self.process_voice(event, data);
         let here = data["channelCode"] == self.active["code"] && self.active["code"].is_string();
+        self.audio_changes(event, data);
         self.check_delivery(event, data);
         self.notify_packet(event, data, here);
         if (here

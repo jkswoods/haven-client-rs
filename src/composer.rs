@@ -234,6 +234,7 @@ impl App {
         let focus = ui.memory(|m| m.has_focus(id));
         let available = ui.memory(|m| m.top_modal_layer().is_none())
             && !self.picker.visible()
+            && self.note.is_none()
             && !self.files.picture.open()
             && !self.board.open
             && !self.addons.open;
@@ -327,6 +328,16 @@ impl App {
                             choose_file = true
                         }
                         clip.context_menu(|ui| {
+                            if ui
+                                .add_enabled(
+                                    self.files.pending.is_none(),
+                                    eg::Button::new("Record a voice note…"),
+                                )
+                                .clicked()
+                            {
+                                self.begin_note();
+                                ui.close_menu();
+                            }
                             if ui.button("Attach file…").clicked() {
                                 choose_file = true;
                                 ui.close_menu()
@@ -412,6 +423,27 @@ impl App {
                         .clicked()
                         {
                             self.picker.open(Target::Message)
+                        }
+                        if enabled
+                            && self.retry.is_none()
+                            && self.draft.is_empty()
+                            && self.files.pending.is_none()
+                        {
+                            if w::tool_at(
+                                ui,
+                                p,
+                                i::MIC,
+                                "Record a voice note…",
+                                false,
+                                34.,
+                                20.,
+                                p.secondary,
+                            )
+                            .clicked()
+                            {
+                                self.begin_note();
+                            }
+                            return;
                         }
                         let ready = enabled
                             && self.retry.is_none()

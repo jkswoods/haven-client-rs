@@ -44,6 +44,14 @@ Haven Native keeps your current view and unsent drafts in memory while it reconn
 
 If a message was in flight when the network dropped, check the conversation before sending it again. **Delivery unconfirmed** offers **Restore draft** once your composer is clear, or **Dismiss**. Haven Native keeps a limited number of recent unconfirmed messages in memory. It checks matching replies from the server, including encrypted messages, without automatically resending anything.
 
+## Voice notes in development builds
+
+In an empty composer, choose the mic. With an existing caption, right-click **+** and choose **Record a voice note**. Select **Start recording** or **Mute & record** in a call. A take can be up to 30 seconds long. Choose **Stop & trim**, drag the handles and preview the result. **Attach** puts the selected WAV in your draft. You can add text, reply or remove the note before you send. An encrypted DM uses its usual file encryption.
+
+Press **Play** on an audio attachment to load it, pause or seek along the waveform. In-app playback supports recordings up to five minutes and 32 MiB. The download button is still available for other files.
+
+[Trim a voice note](docs/voice-note.png) · [Play in chat](docs/audio-player.png)
+
 ## Edit an image before sending
 
 In development builds, attach or drop a picture, or use **Ctrl+Shift+I** (**⌘+Shift+I** on macOS) to paste one. Click the thumbnail or **Edit**.

@@ -33,7 +33,9 @@ impl Post {
     fn size(&self) -> usize {
         self.content.len()
             + match self.file.as_deref() {
-                Some(Pending::Pasted(bytes) | Pending::Edited { bytes, .. }) => bytes.len(),
+                Some(
+                    Pending::Pasted(bytes) | Pending::Note(bytes) | Pending::Edited { bytes, .. },
+                ) => bytes.len(),
                 _ => 0,
             }
     }

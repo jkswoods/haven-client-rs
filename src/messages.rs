@@ -15,6 +15,7 @@ pub(crate) use timeline::{Place, Timeline};
 
 pub(crate) enum Action {
     File(crate::files::Attachment),
+    Audio(crate::files::Attachment, crate::notes::Button),
     View(crate::media::Viewer),
     Unlock,
     Profile(i64, eg::Rect),
@@ -52,6 +53,7 @@ impl App {
                 a,
                 Action::Copy
                     | Action::Reply
+                    | Action::Audio(..)
                     | Action::View(_)
                     | Action::Profile(_, _)
                     | Action::Parent(_)
@@ -63,6 +65,7 @@ impl App {
         let id = &m["id"];
         match a {
             Action::File(file) => self.retrieve(file),
+            Action::Audio(file, button) => self.play_audio(ctx, &m, file, button),
             Action::View(v) => self.media.viewer = Some(v),
             Action::Profile(id, rect) => self.profile_at(id, rect),
             Action::Pick => self.picker.open(emoji::Target::Reaction(m)),
@@ -123,7 +126,8 @@ impl App {
             return;
         }
         let content = self.draft.trim();
-        if self.files.picture.open()
+        if self.note.is_some()
+            || self.files.picture.open()
             || !self.can_post()
             || (content.is_empty() && self.files.pending.is_none())
             || self.files.busy()
@@ -135,6 +139,7 @@ impl App {
             payload["replyTo"] = reply["id"].clone();
         }
         if let Some(path) = self.files.pending.take() {
+            self.player.stop_key(&crate::notes::Key::Draft);
             self.files.picture = Default::default();
             self.begin_upload(path, payload)
         } else {
@@ -155,6 +160,7 @@ impl App {
         }
     }
     fn compose(&mut self, ui: &mut eg::Ui, p: Palette) {
+        self.audio_controls(ui, p);
         self.unconfirmed(ui, p);
         if !self.status.is_empty() {
             ui.horizontal_wrapped(|ui| {

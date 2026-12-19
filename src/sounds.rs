@@ -6,6 +6,7 @@ mod decoder;
 pub use decoder::audio_file;
 use decoder::{decode, decode_limit, Problem};
 mod editor;
+pub use editor::Note;
 mod overlay;
 mod panel;
 mod platform;
@@ -85,6 +86,10 @@ fn wheel_label(name: &str, limit: usize) -> String {
         );
     }
     crate::chat::preview(name, limit)
+}
+
+pub fn decode_attachment(data: Vec<u8>, name: &str) -> Result<Vec<f32>, String> {
+    decode_limit(data, name, 300).map_err(|e| e.message().to_owned())
 }
 
 #[cfg(test)]

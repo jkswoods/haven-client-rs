@@ -234,6 +234,8 @@ impl Desktop {
         previous.applied = None;
         previous.password.clear();
         previous.devices.close();
+        previous.player.stop();
+        previous.note = None;
         previous.files.leave_draft();
         previous.board.open = false;
         previous.board.cancel_recording();
@@ -1181,6 +1183,7 @@ fn busy(app: &App) -> bool {
         || !app.draft.is_empty()
         || !app.nav.drafts.is_empty()
         || app.outbox.has_work()
+        || app.note.is_some()
         || app.files.pending.is_some()
         || !app.files.attachments.is_empty()
         || app.files.busy()

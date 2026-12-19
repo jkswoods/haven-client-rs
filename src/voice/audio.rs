@@ -93,8 +93,39 @@ struct Playout {
     ready: bool,
     gain: Option<f32>,
 }
+/// A seekable local file. Only its dedicated output stream owns this
+/// cursor. No part of the call encoder or microphone path reads it.
+pub struct LocalFile {
+    pub samples: Vec<f32>,
+    pub position: usize,
+    pub playing: bool,
+}
+impl LocalFile {
+    pub fn play_pause(&mut self) {
+        if self.position >= self.samples.len() {
+            self.position = 0;
+        }
+        self.playing = !self.playing;
+    }
+    pub fn seek(&mut self, fraction: f32) {
+        self.position = ((self.samples.len() as f32 * fraction.clamp(0., 1.)) as usize)
+            .min(self.samples.len().saturating_sub(1));
+    }
+    fn sample(&mut self) -> f32 {
+        if !self.playing {
+            return 0.;
+        }
+        let sample = self.samples.get(self.position).copied().unwrap_or_default();
+        self.position += 1;
+        if self.position >= self.samples.len() {
+            self.playing = false;
+        }
+        sample
+    }
+}
 #[derive(Default)]
 pub struct Mixer {
+    pub local: Option<LocalFile>,
     pub preview: VecDeque<f32>,
     peers: HashMap<i64, Playout>,
     phase: f64,
@@ -104,6 +135,7 @@ pub struct Mixer {
 impl Mixer {
     pub fn clear(&mut self) {
         self.peers.clear();
+        self.local = None;
         self.preview.clear();
         self.prev = 0.;
         self.next = 0.;
@@ -137,6 +169,9 @@ impl Mixer {
             .collect()
     }
     fn tick(&mut self) -> f32 {
+        if let Some(track) = &mut self.local {
+            return track.sample();
+        }
         let mut total = self.preview.pop_front().unwrap_or(0.);
         for p in self.peers.values_mut() {
             if !p.ready {
@@ -371,4 +406,30 @@ fn private_capture_mutes_the_call_and_never_implicitly_unmutes_it() {
     assert!(controls.private());
     drop(second);
     assert!(!controls.private() && controls.silent() && controls.mute.load(Relaxed));
+}
+
+#[test]
+fn local_audio_pauses_seeks_replays_and_clears_without_a_call() {
+    let mut mix = Mixer {
+        local: Some(LocalFile {
+            samples: vec![0.1, 0.2, 0.3, 0.4],
+            position: 0,
+            playing: true,
+        }),
+        ..Default::default()
+    };
+    assert_eq!(mix.tick(), 0.1);
+    mix.local.as_mut().unwrap().play_pause();
+    assert_eq!(mix.tick(), 0.);
+    assert_eq!(mix.local.as_ref().unwrap().position, 1);
+    mix.local.as_mut().unwrap().seek(0.5);
+    mix.local.as_mut().unwrap().play_pause();
+    assert_eq!(mix.tick(), 0.3);
+    assert_eq!(mix.tick(), 0.4);
+    assert!(!mix.local.as_ref().unwrap().playing);
+    mix.local.as_mut().unwrap().play_pause();
+    assert_eq!(mix.tick(), 0.1);
+    mix.clear();
+    assert!(mix.local.is_none() && mix.peers.is_empty());
+    assert_eq!(mix.tick(), 0.);
 }
