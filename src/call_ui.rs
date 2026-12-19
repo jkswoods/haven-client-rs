@@ -104,6 +104,7 @@ impl CallSettings {
                 self.test = None;
                 self.devices.input.effect = Default::default();
             }
+            3 => self.devices.playback = v.devices.playback,
             _ => {}
         }
         self.binding = false;
@@ -427,7 +428,9 @@ impl CallSettings {
             {
                 self.note.clear();
                 if let Some(c) = call {
-                    if c.audio.deaf.load(Relaxed) {
+                    if c.audio.output_fault.load(Relaxed) {
+                        self.note = "Reconnect your output or choose another device.".into()
+                    } else if c.audio.deaf.load(Relaxed) {
                         self.note = "Undeafen to test the output.".into()
                     } else {
                         c.audio.mixer.lock().unwrap().preview = test_audio::chime().into();
@@ -448,6 +451,50 @@ impl CallSettings {
                 .size(12.)
                 .color(p.muted),
         );
+    }
+    fn mix_tab(&mut self, ui: &mut eg::Ui, p: Palette) {
+        let prefs = &mut self.devices.playback;
+        let help = |ui: &mut eg::Ui, text: &str| {
+            ui.label(R::new(text).color(p.secondary).size(13.));
+        };
+        w::dim(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            title(ui, p, i::SLIDERS_HORIZONTAL, "Speech and soundboard");
+            w::hand(ui.checkbox(
+                &mut prefs.duck_soundboard,
+                "Lower soundboard volume during speech",
+            ));
+            help(
+                ui,
+                concat!(
+                    "When you or someone you can hear speaks, ",
+                    "clips you play fade to 25% volume for everyone in the call."
+                ),
+            );
+            ui.add_space(4.);
+            w::hand(ui.checkbox(&mut prefs.auto_balance, "Automatically balance voices"));
+            help(
+                ui,
+                concat!(
+                    "Soften loud voices and lift quiet ones for you. ",
+                    "Individual volume settings still apply."
+                ),
+            );
+        });
+        ui.add_space(3.);
+        w::dim(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            title(ui, p, i::HEADSET, "If an audio device disconnects");
+            help(
+                ui,
+                concat!(
+                    "Haven alerts you and mutes your mic. ",
+                    "It stays muted after reconnecting until you unmute."
+                ),
+            );
+            w::hand(ui.checkbox(&mut prefs.deafen_on_disconnect, "Also deafen on disconnect"));
+            help(ui, "Keep call audio silent until you choose Undeafen.");
+        });
     }
     fn effects_tab(
         &mut self,
@@ -903,7 +950,7 @@ impl App {
             if matches!(event, "voice-channel-gone" | "voice-kicked") && affected {
                 self.call = None;
                 self.status = "Voice connection ended by the server.".into();
-            } else if event == "error-msg" && !call.snapshot().joined {
+            } else if event == "error-msg" && !call.joined() {
                 self.call = None
             } else {
                 let buffering = affected
@@ -934,9 +981,8 @@ impl App {
         {
             c.screen.stop();
         }
-        let snap = c.snapshot();
-        if !snap.error.is_empty() {
-            self.status = snap.error;
+        if let Some(error) = c.error() {
+            self.status = error;
             self.call = None;
             return;
         }
@@ -994,15 +1040,19 @@ impl App {
             };
             prefs.test = None;
         }
-        let refresh = ui
+        let mut refresh = ui
             .horizontal_wrapped(|ui| {
-                if prefs.tab == 3 && call.is_none() {
+                if prefs.tab == 4 && (call.is_none() || self.prefs.streamer) {
                     prefs.tab = 0;
                 }
-                for (idx, label) in ["Devices", "Input mode", "Effects", "In call"]
+                for (idx, label) in ["Devices", "Input mode", "Effects", "Call mix", "In call"]
                     .iter()
                     .enumerate()
-                    .take(if call.is_some() { 4 } else { 3 })
+                    .take(if call.is_some() && !self.prefs.streamer {
+                        5
+                    } else {
+                        4
+                    })
                 {
                     if w::hand(ui.selectable_value(&mut prefs.tab, idx as u8, *label)).changed() {
                         prefs.binding = false;
@@ -1010,28 +1060,28 @@ impl App {
                         prefs.note.clear();
                     }
                 }
-                w::tool(
-                    ui,
-                    p,
-                    i::REFRESH_CW,
-                    "Refresh and retry audio devices",
-                    false,
-                )
-                .clicked()
+                prefs.tab == 0
+                    && w::tool(
+                        ui,
+                        p,
+                        i::REFRESH_CW,
+                        "Refresh and retry audio devices",
+                        false,
+                    )
+                    .clicked()
             })
             .inner;
         if let Some(call) = call {
-            if call.audio.mic_fault.load(Relaxed) {
-                ui.colored_label(
-                    p.danger,
-                    "Microphone unavailable. Check permissions, then refresh.",
-                );
-            }
-            if call.audio.output_fault.load(Relaxed) {
-                ui.colored_label(
-                    p.danger,
-                    "Output disconnected. Choose another device or refresh.",
-                );
+            if let Some(reason) = call.audio.device_notice() {
+                if call.audio.unavailable() {
+                    ui.label(bold(reason, 13.).color(p.danger));
+                    ui.label("Reconnect your device or choose a replacement. Retry accepts the current system default if selected.");
+                    refresh |= w::hand(ui.button("Retry selected devices")).clicked();
+                } else {
+                    ui.label(
+                        R::new("Device available. Unmute when you’re ready.").color(p.success),
+                    );
+                }
             }
         }
         if !prefs.note.is_empty() {
@@ -1041,6 +1091,7 @@ impl App {
             0 => prefs.devices_tab(ui, p, call, self.nav.other_voice),
             1 => prefs.mode_tab(ui, p, call),
             2 => prefs.effects_tab(ui, p, call, self.nav.other_voice),
+            3 => prefs.mix_tab(ui, p),
             _ => {
                 if let Some(c) = call {
                     participants(ui, p, c, &self.identity)
@@ -1053,6 +1104,7 @@ impl App {
                 0 => Some("Reset devices"),
                 1 => Some("Reset filters"),
                 2 => Some("Reset effect"),
+                3 => Some("Reset call mix"),
                 _ => None, // Each participant has their own reset.
             };
             if reset.is_some_and(|label| {
@@ -1094,6 +1146,11 @@ impl App {
         if prefs.dirty && !ctx.input(|s| s.pointer.primary_down()) {
             prefs.save()
         }
+    }
+    pub fn open_audio_devices(&mut self) {
+        self.open_voice();
+        self.devices.tab = 0;
+        self.nav.narrow = false;
     }
     pub fn open_input_mode(&mut self) {
         self.open_voice();
@@ -1167,8 +1224,15 @@ mod tests {
         assert_eq!(settings.devices.input.gain, 73);
         assert!(settings.global_talk());
         assert_eq!(settings.global_key, Some(6));
+        settings.devices.playback.deafen_on_disconnect = true;
+        settings.devices.playback.auto_balance = true;
+        settings.devices.playback.duck_soundboard = false;
         settings.tab = 0;
         settings.reset_tab();
+        assert!(settings.devices.playback.deafen_on_disconnect);
+        settings.tab = 3;
+        settings.reset_tab();
+        assert_eq!(settings.devices.playback, crate::voice::Playback::default());
         assert_eq!(settings.devices.input.gain, 100);
         assert!(settings.global_talk());
     }

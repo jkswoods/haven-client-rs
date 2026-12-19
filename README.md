@@ -4,7 +4,7 @@ An independent desktop client for self-hosted Haven. Rust and egui draw the nati
 
 **[Download Haven Native 0.0.2-alpha.5](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.5)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
 
-**New in alpha.5** · Share your screen, keep [call controls](#in-a-call) visible while playing, or enable [30-second call clips](#save-a-moment-to-the-soundboard) with everyone’s permission. In chat, try **+** for [message tools](#message-tools) and **/** for commands. [Settings](#settings) now includes the server controls your role allows.
+**Alpha.6 development preview** · The `native` branch adds an [Inbox](#inbox), saved collections, reminders, [Undo send and Streamer Mode](#chat-and-privacy), [quick screenshots](#edit-an-image-before-sending) and [call mix controls](#call-quality). These run on the client and work with the existing Haven server. The release downloads below are still alpha.5.
 
 ![Haven Native showing the server sidebar, a channel with a shared photo, emoji and the member list](docs/preview.png)
 
@@ -36,7 +36,7 @@ Use **Ctrl** on Windows and Linux or **⌘** on macOS with **K** to jump, **F** 
 
 Open the gear beside your name or press **Ctrl+,** (**⌘+,** on macOS). Search by task, such as “noise”, “mouse” or “roles”. On a small window, use the menu at the top to change pages.
 
-- **This device** groups your account, themes and plugins, voice, notifications, call overlays, shortcuts and updates.
+- **This device** groups your account, themes and plugins, chat and privacy, voice, notifications, call overlays, shortcuts and updates.
 - The group named after your server follows your current permissions. Someone who can only invite people sees **Invite links**. Moderators and administrators may also see [members](docs/server-members.png), roles, media, AutoMod, integrations, audit logs and other server controls. Access and security, connectivity and server policies require the server’s administrator flag. Haven checks requests on the server.
 - Review pending settings before saving. If your permissions change, the client clears the affected controls and reloads your access. Keep the stock Haven admin interface available for tasks outside the native controls.
 
@@ -74,13 +74,35 @@ Type `/` at the start of a draft to [browse commands](docs/commands.png). Use **
 
 Enable spoken `/tts` posts under **Settings → Notifications**. Playback uses the device’s speech engine for new messages in the channel you’re reading. It skips DMs, spoilers and silent posts. Type `/tts:stop` to stop playback locally. Linux needs `espeak-ng` or `espeak`.
 
+## Inbox
+
+Use the tray icon beside Search in a conversation or press **Ctrl+Shift+U** (**⌘+Shift+U** on macOS). Click a row to jump to the original message. A dot on the icon means you have unread activity or a reminder due.
+
+- **Unread** brings together mentions and replies on this server. The check mark dismisses an item locally. The list uses Haven’s unread IDs and messages received by this client. Older activity may have only a link to the message.
+- Right-click a message and choose **Save message…**. Name a collection or choose an existing one, then add an optional note. In [Saved](docs/collections.png), search or select a collection. Use the pencil to move or remove an item.
+- Choose **Remind me…** on a message or the clock beside a saved item. Pick a preset or a custom delay from 1 minute to 30 days. When the banner appears, choose **View**, snooze for 10 minutes or mark it done. Use **Reminders** to reschedule. A reminder that falls due while Haven is closed waits until you return. Do Not Disturb and Streamer Mode silence reminders.
+
+Haven stores message references, collection names, optional notes and times in a local file for this account and server. Labels and notes are plain text. The file contains no automatic copy of the message body. Preview text comes from messages available to the client. Private conversations have no text previews here. Disappearing messages cannot be saved.
+
+<img src="docs/inbox.png" width="760" alt="Inbox with an unread mention, a reply and a message that does both" />
+
+## Chat and privacy
+
+Open [Settings → Chat & privacy](docs/chat-privacy.png). These preferences apply across servers on this device.
+
+**Undo send** starts off. Choose 3, 5, 10 or 15 seconds to hold chat messages and attachments locally before uploading or sending. **Undo** restores the draft, including its reply and attachment. If you’ve started typing again, the cancelled message waits for you to choose **Restore**. The paper plane sends immediately. Leaving the conversation or losing your connection pauses queued sends for review. Closing Haven discards them. Commands run immediately.
+
+<img src="docs/undo-send.png" width="390" alt="Undo countdown and Send now button above the composer in a compact window" />
+
+**Streamer Mode** hides DMs, private channels, server details, profiles, the inbox and caller names. It silences notifications and spoken messages across servers. Use **Ctrl+Shift+Y** (**⌘+Shift+Y** on macOS) from chat to toggle it. **Public messages, author names and public drafts stay visible.** It does not hide other applications or stop an existing screen share.
+
 ## Reading longer conversations
 
 Scroll up to load earlier messages. Haven Native keeps your place while images load, messages change or you switch channels. A new-message count takes you to the first arrival while you were reading. **Latest** jumps back from older history. Your position and drafts stay in memory for the current session.
 
 Use **Alt+↑/↓** to change conversations in sidebar order or **Alt+Shift+↑/↓** to visit unread ones. On macOS use **Option**. When you aren’t typing, **Page Up**, **Page Down**, **Home** and **End** navigate the loaded history.
 
-To measure feed performance locally, run `cargo test --locked bench_feed -- --ignored --nocapture`. It times egui layout and tessellation while scrolling the same mixed text conversation at three history sizes. GPU presentation and network work are outside this measurement.
+Haven draws the visible part of long member lists and trims the image cache on inactive servers. See [performance measurements](docs/performance.md) for the test method and results.
 
 ## When a connection drops
 
@@ -97,6 +119,10 @@ Press **Play** on an audio attachment to load it, pause or seek along the wavefo
 [Trim a voice note](docs/voice-note.png) · [Play in chat](docs/audio-player.png)
 
 ## Edit an image before sending
+
+Choose **+ → Take screenshot** or press **Ctrl+Shift+P** (**⌘+Shift+P** on macOS). Choose a window or display in the [system picker](#screen-sharing). A single frame opens in the [screenshot editor](docs/screenshot-editor.png). **Apply** attaches it to your current draft. Only **Send** posts it. **Cancel** leaves the draft alone.
+
+To use the shortcut from a game, enable **Use this shortcut in other apps and games** in **Chat & privacy**. Select a chat that permits uploads and clear any existing attachment first. Capture is unavailable in Streamer Mode and while sharing a screen. Global shortcuts need X11 on Linux. If the soundboard uses the same key, it keeps priority.
 
 Attach or drop a picture, or use **Ctrl+Shift+I** (**⌘+Shift+I** on macOS) to paste one. Click the thumbnail or **Edit**.
 
@@ -130,6 +156,12 @@ Effects run on the microphone locally after noise suppression. They leave soundb
 <img src="docs/effects.png" width="440" alt="Voice changer with the Bright preset and the private microphone test" />
 
 ## Call quality
+
+Open [Settings → Voice & audio → Call mix](docs/call-mix.png).
+
+- **Lower soundboard volume during speech** is on by default. When you or someone you can hear speaks, clips you play fade to 25% amplitude (about −12 dB) in your headphones and in the call. They fade back up after speech. Haven cannot separate clips already mixed into another caller’s microphone stream.
+- **Automatically balance voices** starts off. Enable it to soften loud incoming voices and lift quiet ones on your device. Your individual volume settings still apply.
+- If your mic or output device disconnects, Haven shows an alert and mutes your microphone. **Also deafen on disconnect** is optional and starts off. Haven looks for the same device to return. To switch, open **Devices**, choose a replacement and use **Retry selected devices** if needed. Your mic stays muted until you unmute.
 
 Right-click a caller in the channel list to change their volume or mute them just for you. Click the speaker again to restore their level, or use the reset arrow for 100%. Haven remembers these choices locally for your account on this server.
 

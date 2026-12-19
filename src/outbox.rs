@@ -1,6 +1,7 @@
 //! Recover an unconfirmed send without automatically sending it twice.
 //! Haven has no per-send client nonce. Match a self echo against the exact
 //! transmitted body (ciphertext for DMs) before any local message decoding.
+mod delay;
 use crate::{dm, files::Pending, notifications::Cue, s, theme::Palette, widgets, App, Value};
 use std::{
     collections::VecDeque,
@@ -10,8 +11,11 @@ use std::{
 
 #[derive(Default)]
 pub struct Outbox {
+    delayed: VecDeque<delay::Delayed>,
     pending: VecDeque<Post>,
+    sequence: u64,
 }
+const RESIDENT_LIMIT: usize = 48 * 1024 * 1024;
 struct Post {
     delivery: crate::composer::Delivery,
     code: String,
@@ -32,13 +36,7 @@ impl Post {
             && self.partner == channel["dm_target"]["id"].as_i64()
     }
     fn size(&self) -> usize {
-        self.content.len()
-            + match self.file.as_deref() {
-                Some(
-                    Pending::Pasted(bytes) | Pending::Note(bytes) | Pending::Edited { bytes, .. },
-                ) => bytes.len(),
-                _ => 0,
-            }
+        self.content.len() + self.file.as_deref().map_or(0, Pending::resident_bytes)
     }
     fn needs_review(&self) -> bool {
         self.uncertain || self.at.elapsed() > Duration::from_secs(15)
@@ -56,11 +54,15 @@ fn fingerprint(content: &str) -> String {
 }
 
 impl Outbox {
+    pub fn needs_tick(&self) -> bool {
+        self.waiting() || self.pending.iter().any(|post| !post.needs_review())
+    }
     pub fn has_work(&self) -> bool {
-        !self.pending.is_empty()
+        !self.pending.is_empty() || !self.delayed.is_empty()
     }
 
     pub fn uncertain(&mut self) {
+        self.pause_sends();
         for post in &mut self.pending {
             post.uncertain = true;
         }
@@ -123,7 +125,7 @@ impl App {
         let list = &mut self.outbox.pending;
         list.push_back(post);
         while list.len() > 16
-            || (list.len() > 1 && list.iter().map(Post::size).sum::<usize>() > 48 * 1024 * 1024)
+            || (list.len() > 1 && list.iter().map(Post::size).sum::<usize>() > RESIDENT_LIMIT)
         {
             list.pop_front();
         }
@@ -167,6 +169,8 @@ impl App {
             && self.options.delivery.plain()
             && self.files.pending.is_none()
             && !self.files.busy()
+            && !self.files.picture.open()
+            && self.note.is_none()
             && self.nav.reply.is_none()
             && self.can_post()
     }

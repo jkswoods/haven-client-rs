@@ -51,7 +51,8 @@ fn readable(m: &Value) -> Option<String> {
     )
 }
 fn can_read(app: &App, prefs: &Options) -> bool {
-    prefs.speech
+    !app.prefs.streamer
+        && prefs.speech
         && prefs.enabled
         && prefs.volume > 0
         && app.connected
@@ -66,7 +67,9 @@ fn can_read(app: &App, prefs: &Options) -> bool {
         && !app.board.open
         && !app.devices.open
         && app.call.as_ref().is_none_or(|v| {
-            !v.audio.deaf.load(std::sync::atomic::Ordering::Relaxed) && !v.audio.private()
+            !v.audio.deaf.load(std::sync::atomic::Ordering::Relaxed)
+                && !v.audio.private()
+                && !v.audio.unavailable()
         })
 }
 impl Notifications {

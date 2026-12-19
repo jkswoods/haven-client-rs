@@ -16,6 +16,11 @@ use std::{
 use url::Url;
 
 const MIB: usize = 1024 * 1024;
+// egui uploads RGBA textures. Keep the full budget for quick switches,
+// then release older photos and animation frames on inactive servers.
+const ACTIVE_PIXELS: usize = 20 * MIB;
+const PARKED_PIXELS: usize = 3 * MIB;
+const PARK_AFTER: Duration = Duration::from_secs(60);
 type Error = String;
 type Result<T> = std::result::Result<T, Error>;
 type Frames = Vec<(eg::ColorImage, u32)>;
@@ -378,8 +383,52 @@ struct Entry {
     used: Instant,
     created: Instant,
 }
+impl Entry {
+    fn pixels(&self) -> usize {
+        match &self.value {
+            Cached::Movie(m) => m.pixels,
+            _ => 0,
+        }
+    }
+}
+fn trim(store: &mut HashMap<Key, Entry>, budget: usize, keep: Option<&Key>) {
+    let mut pixels = store.values().map(Entry::pixels).sum::<usize>();
+    if pixels <= budget && store.len() <= 320 {
+        return;
+    }
+    let mut candidates = store
+        .iter()
+        .filter(|(k, v)| Some(*k) != keep && !matches!(v.value, Cached::Pending))
+        .map(|(k, v)| (v.used, k, v.pixels()))
+        .collect::<Vec<_>>();
+    candidates.sort_unstable_by_key(|(used, ..)| *used);
+    let mut evict = Vec::new();
+    for (_, key, weight) in candidates {
+        let count = store.len() - evict.len();
+        if pixels <= budget && count <= 320 {
+            break;
+        }
+        // Keep lightweight link metadata when only texture space is scarce.
+        if count <= 320 && weight == 0 {
+            continue;
+        }
+        pixels = pixels.saturating_sub(weight);
+        evict.push(key.clone());
+    }
+    for key in evict {
+        store.remove(&key);
+    }
+}
+#[derive(Default)]
+enum Residency {
+    #[default]
+    Active,
+    Leaving(Instant),
+    Parked,
+}
 #[derive(Default)]
 pub struct Media {
+    residency: Residency,
     wake: crate::connection::Wake,
     store: RefCell<HashMap<Key, Entry>>,
     queued: Option<SyncSender<Job>>,
@@ -390,6 +439,25 @@ pub struct Media {
     pub folded: RefCell<std::collections::HashSet<eg::Id>>,
 }
 impl Media {
+    pub fn background(&mut self, yes: bool) {
+        self.residency = if yes {
+            self.viewer = None;
+            Residency::Leaving(Instant::now() + PARK_AFTER)
+        } else {
+            Residency::Active
+        };
+    }
+    fn budget(&mut self, now: Instant) -> usize {
+        if matches!(self.residency,Residency::Leaving(at) if at<=now) {
+            self.residency = Residency::Parked;
+            trim(self.store.get_mut(), PARKED_PIXELS, None);
+        }
+        if matches!(self.residency, Residency::Parked) {
+            PARKED_PIXELS
+        } else {
+            ACTIVE_PIXELS
+        }
+    }
     pub fn suspend(&mut self) {
         self.queued = None;
         self.rx = None;
@@ -434,12 +502,12 @@ impl Media {
     }
     pub fn reload_emoji(&self) {
         self.store.borrow_mut().remove(&Key::Custom);
-        self.queue(Key::Custom, None);
+        self.queue(&Key::Custom, None);
     }
-    fn queue(&self, key: Key, cipher: Option<Cipher>) {
+    fn queue(&self, key: &Key, cipher: Option<&Cipher>) {
         let mut store = self.store.borrow_mut();
         let now = Instant::now();
-        if let Some(item) = store.get_mut(&key) {
+        if let Some(item) = store.get_mut(key) {
             item.used = now;
             let expired = match &item.value {
                 Cached::Info(_) => item.created.elapsed() > Duration::from_secs(600),
@@ -454,12 +522,12 @@ impl Media {
         if self.queued.as_ref().is_some_and(|tx| {
             tx.try_send(Job {
                 key: key.clone(),
-                cipher,
+                cipher: cipher.cloned(),
             })
             .is_ok()
         }) {
             store.insert(
-                key,
+                key.clone(),
                 Entry {
                     value: Cached::Pending,
                     used: now,
@@ -470,6 +538,7 @@ impl Media {
     }
     pub fn poll(&mut self, ctx: &eg::Context) {
         self.wake.bind(ctx);
+        let budget = self.budget(Instant::now());
         for count in 1..=4 {
             let Some((key, res)) = self.rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
                 break;
@@ -510,24 +579,7 @@ impl Media {
                 }
                 Err(e) => Cached::Error(e),
             };
-            let weight = |entry: &Entry| match &entry.value {
-                Cached::Movie(m) => m.pixels,
-                _ => 0,
-            };
-            let mut pixels: usize = store.values().map(weight).sum();
-            while pixels > 20 * MIB || store.len() > 320 {
-                let Some(k) = store
-                    .iter()
-                    .filter(|(k, e)| **k != key && !matches!(e.value, Cached::Pending))
-                    .min_by_key(|(_, v)| v.used)
-                    .map(|(k, _)| k.clone())
-                else {
-                    break;
-                };
-                if let Some(old) = store.remove(&k) {
-                    pixels = pixels.saturating_sub(weight(&old))
-                }
-            }
+            trim(store, budget, (budget == ACTIVE_PIXELS).then_some(&key));
             ctx.request_repaint();
         }
     }
@@ -541,7 +593,7 @@ impl Media {
     ) -> Load<eg::TextureHandle> {
         let key = Key::Image(url.to_owned(), cipher.map(Cipher::id), size);
         if request {
-            self.queue(key.clone(), cipher.cloned());
+            self.queue(&key, cipher);
         }
         match self.store.borrow().get(&key).map(|i| &i.value) {
             Some(Cached::Movie(m)) => Load::Ready(if request {
@@ -556,7 +608,7 @@ impl Media {
     pub fn preview(&self, url: &str, request: bool) -> Load<Arc<Card>> {
         let key = Key::Preview(url.to_string());
         if request {
-            self.queue(key.clone(), None);
+            self.queue(&key, None);
         }
         match self.store.borrow().get(&key).map(|i| &i.value) {
             Some(Cached::Info(card)) => Load::Ready(card.clone()),
@@ -581,6 +633,56 @@ pub struct Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inactive_servers_shed_old_textures_but_keep_metadata_and_inflight_work() {
+        let mut media = Media::default();
+        let now = Instant::now();
+        for n in 0..8 {
+            let used = now - Duration::from_secs(8 - n);
+            media.store.get_mut().insert(
+                Key::Image(format!("photo-{n}"), None, 800),
+                Entry {
+                    value: Cached::Movie(Movie {
+                        frames: vec![],
+                        duration: 0,
+                        pixels: 2 * MIB,
+                    }),
+                    used,
+                    created: used,
+                },
+            );
+        }
+        media.store.get_mut().insert(
+            Key::Custom,
+            Entry {
+                value: Cached::Pending,
+                used: now,
+                created: now,
+            },
+        );
+        media.store.get_mut().insert(
+            Key::Preview("preview".into()),
+            Entry {
+                value: Cached::Error("unavailable".into()),
+                used: now - PARK_AFTER,
+                created: now,
+            },
+        );
+        media.background(true);
+        assert_eq!(media.budget(now), ACTIVE_PIXELS);
+        media.background(false);
+        assert_eq!(media.budget(now + PARK_AFTER * 2), ACTIVE_PIXELS);
+        assert_eq!(media.store.get_mut().len(), 10);
+        media.background(true);
+        assert_eq!(media.budget(now + PARK_AFTER * 2), PARKED_PIXELS);
+        let store = media.store.get_mut();
+        assert_eq!(store.len(), 3);
+        assert!(store.contains_key(&Key::Image("photo-7".into(), None, 800)));
+        assert!(store.contains_key(&Key::Custom));
+        assert!(store.contains_key(&Key::Preview("preview".into())));
+        media.background(false);
+        assert_eq!(media.budget(now), ACTIVE_PIXELS);
+    }
     #[test]
     fn no_foreign_auth_or_non_http_cards() {
         for url in [

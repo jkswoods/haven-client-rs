@@ -1,6 +1,10 @@
 //! Physical devices run at their native rate. Network audio is 48 kHz mono.
 //! The callbacks never wait on the network. Overflow drops old playback data.
-use super::levels::{Level, Levels};
+use super::{
+    devices::{Pulse, Recovery, Side},
+    levels::{Level, Levels},
+    mix::{Balance, Playback, Sound, Speech},
+};
 use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
@@ -20,6 +24,8 @@ pub type Block = [f32; FRAME];
 
 #[derive(Default)]
 pub struct Controls {
+    pub(super) recovery: Recovery,
+    pub(super) speech: Speech,
     pub mute: AtomicBool,
     private_inputs: AtomicUsize,
     pub deaf: AtomicBool,
@@ -52,10 +58,27 @@ impl Drop for PrivateInput {
     }
 }
 impl Controls {
+    pub(super) fn configure(&self, prefs: Playback) {
+        self.recovery
+            .deafen
+            .store(prefs.deafen_on_disconnect, Relaxed);
+        self.speech.configure(prefs.duck_soundboard);
+        let mut mixer = self.mixer.lock().unwrap();
+        if mixer.auto_balance != prefs.auto_balance {
+            mixer.auto_balance = prefs.auto_balance;
+            for p in mixer.peers.values_mut() {
+                p.balance = Balance::default();
+            }
+        }
+    }
+    pub fn monitor_sound(&self, samples: Vec<f32>) {
+        self.mixer.lock().unwrap().board = Some(self.speech.sound(samples));
+    }
     pub fn private_input(self: &Arc<Self>) -> PrivateInput {
         self.private_inputs
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.mute.store(true, Relaxed);
+        self.recovery.wake();
         self.hold(false);
         PrivateInput(self.clone())
     }
@@ -77,18 +100,24 @@ impl Controls {
         self.mute.load(Relaxed)
             || self.private()
             || self.deaf.load(Relaxed)
-            || self.mic_fault.load(Relaxed)
-            || self.output_fault.load(Relaxed)
+            || self.unavailable()
             || self.stop.load(Relaxed)
     }
     pub fn enqueue(&self, id: i64, data: &[f32]) {
-        if self.deaf.load(Relaxed) || self.stop.load(Relaxed) {
+        self.receive(id, data, super::mix::rms(data))
+    }
+    pub(super) fn receive(&self, id: i64, data: &[f32], level: f32) {
+        if self.deaf.load(Relaxed) || self.stop.load(Relaxed) || self.output_fault.load(Relaxed) {
             return;
         }
         if let Ok(mut mixer) = self.mixer.lock() {
             // Deafen may have cleared playback while we waited for the callback.
-            if !self.deaf.load(Relaxed) && !self.stop.load(Relaxed) {
-                mixer.push(id, data);
+            if !self.deaf.load(Relaxed)
+                && !self.stop.load(Relaxed)
+                && !self.output_fault.load(Relaxed)
+                && mixer.push_level(id, data, level)
+            {
+                self.speech.heard(level, data.len());
             }
         }
     }
@@ -98,6 +127,7 @@ struct Playout {
     buf: VecDeque<f32>,
     ready: bool,
     level: Level,
+    balance: Balance,
 }
 /// A seekable local file. Only its dedicated output stream owns this
 /// cursor. No part of the call encoder or microphone path reads it.
@@ -131,6 +161,8 @@ impl LocalFile {
 }
 #[derive(Default)]
 pub struct Mixer {
+    auto_balance: bool,
+    pub(super) board: Option<Sound>,
     pub(super) history: Option<super::replay::History>,
     pub local: Option<LocalFile>,
     pub preview: VecDeque<f32>,
@@ -146,6 +178,7 @@ impl Mixer {
         // Only queued audio is discarded. Personal levels survive deafen.
         self.peers.clear();
         self.history = None;
+        self.board = None;
         self.local = None;
         self.preview.clear();
         self.prev = 0.;
@@ -166,6 +199,7 @@ impl Mixer {
             if peer.level.silent() != level.silent() {
                 peer.buf.clear();
                 peer.ready = false;
+                peer.balance = Balance::default();
             }
             peer.level = level;
         }
@@ -179,13 +213,20 @@ impl Mixer {
             .get(&id)
             .is_none_or(|p| !p.ready || p.buf.len() >= 16 * RATE as usize / 1000)
     }
+    #[cfg(test)]
     fn push(&mut self, id: i64, data: &[f32]) {
+        self.push_level(id, data, super::mix::rms(data));
+    }
+    fn push_level(&mut self, id: i64, data: &[f32], level: f32) -> bool {
         let p = self.peers.entry(id).or_insert_with(|| Playout {
             level: self.levels.get(id),
             ..Default::default()
         });
         if p.level.silent() {
-            return;
+            return false;
+        }
+        if self.auto_balance {
+            p.balance.observe(level, data.len());
         }
         p.buf.extend(data.iter().copied());
         // Cap the jitter buffer at 200 ms, returning to an 80 ms cushion on overflow.
@@ -195,6 +236,7 @@ impl Mixer {
         if p.buf.len() >= FRAME * 2 {
             p.ready = true
         }
+        true
     }
     #[cfg(test)]
     pub(crate) fn loopback_samples(&self) -> Vec<f32> {
@@ -217,14 +259,27 @@ impl Mixer {
             return;
         }
         pcm.fill(0.);
+        let mut first_peer = true;
         for peer in self.peers.values_mut().filter(|p| p.ready) {
             let n = pcm.len().min(peer.buf.len());
-            let gain = peer.level.gain();
+            let gain = peer.level.gain() * peer.balance.gain;
             if gain > 0. && n > 0 {
                 let (front, back) = peer.buf.as_slices();
                 let first = front.len().min(n);
                 let mix = |out: &mut [f32], input: &[f32]| {
-                    for (dest, sample) in out.iter_mut().zip(input) {
+                    if first_peer && gain == 1. {
+                        out.copy_from_slice(input);
+                        return;
+                    }
+                    let (dest, tail) = out.as_chunks_mut::<4>();
+                    let (src, rest) = input.as_chunks::<4>();
+                    for (d, s) in dest.iter_mut().zip(src) {
+                        d[0] += gain * s[0];
+                        d[1] += gain * s[1];
+                        d[2] += gain * s[2];
+                        d[3] += gain * s[3];
+                    }
+                    for (dest, sample) in tail.iter_mut().zip(rest) {
                         *dest += gain * sample;
                     }
                 };
@@ -232,6 +287,7 @@ impl Mixer {
                 if first < n {
                     mix(&mut pcm[first..n], &back[..n - first]);
                 }
+                first_peer = false;
             }
             peer.buf.drain(..n);
             peer.ready = n == pcm.len();
@@ -239,6 +295,7 @@ impl Mixer {
         if let Some(buffer) = &mut self.history {
             buffer.push(pcm, audible);
         }
+        Sound::mix(&mut self.board, pcm);
         let count = self.preview.len().min(pcm.len());
         for (dest, sample) in pcm.iter_mut().zip(self.preview.drain(..count)) {
             *dest += sample;
@@ -267,9 +324,16 @@ impl Mixer {
             let count = chunk.len() / channels;
             if rate == RATE {
                 self.mix_playout(&mut block[..count], gain > 0.);
-                for (frame, &x) in chunk.chunks_exact_mut(channels).zip(&block) {
-                    frame.fill(convert(self.next));
-                    self.next = x;
+                if channels == 2 {
+                    for (frame, &x) in chunk.as_chunks_mut::<2>().0.iter_mut().zip(&block) {
+                        *frame = [convert(self.next); 2];
+                        self.next = x;
+                    }
+                } else {
+                    for (frame, &x) in chunk.chunks_exact_mut(channels).zip(&block) {
+                        frame.fill(convert(self.next));
+                        self.next = x;
+                    }
                 }
                 continue;
             }
@@ -331,6 +395,7 @@ fn listen<T>(
     cfg: &StreamConfig,
     controls: Arc<Controls>,
     tx: Sender<Block>,
+    pulse: Option<Arc<Pulse>>,
 ) -> Result<Stream, String>
 where
     T: SizedSample,
@@ -339,10 +404,14 @@ where
     let n = cfg.channels as usize;
     let rate = cfg.sample_rate.0;
     let errors = controls.clone();
+    let watch = pulse.clone();
     let mut input = Capture::new(tx);
     dev.build_input_stream(
         cfg,
         move |data: &[T], _| {
+            if pulse.as_ref().is_some_and(|p| !p.beat()) {
+                return;
+            }
             let muted = controls.silent()
                 || (controls.push_mode.load(Relaxed)
                     && !controls
@@ -358,7 +427,10 @@ where
                 input.sample(mono.clamp(-1., 1.), rate);
             }
         },
-        move |_| errors.mic_fault.store(true, Relaxed),
+        move |_| match &watch {
+            Some(pulse) => pulse.fail(&errors, Side::Mic),
+            None => errors.mic_fault.store(true, Relaxed),
+        },
         None,
     )
     .map_err(|_| "Microphone unavailable. Check device permissions.".into())
@@ -367,14 +439,19 @@ fn play<T: SizedSample + FromSample<f32>>(
     dev: &Device,
     cfg: &StreamConfig,
     controls: Arc<Controls>,
+    pulse: Option<Arc<Pulse>>,
 ) -> Result<Stream, String> {
     let n = cfg.channels as usize;
     let rate = cfg.sample_rate.0;
     let errors = controls.clone();
+    let watch = pulse.clone();
     dev.build_output_stream(
         cfg,
         move |data: &mut [T], _| {
             data.fill(T::EQUILIBRIUM);
+            if pulse.as_ref().is_some_and(|p| !p.beat()) || controls.output_fault.load(Relaxed) {
+                return;
+            }
             if controls.deaf.load(Relaxed) || controls.stop.load(Relaxed) {
                 return;
             }
@@ -384,12 +461,15 @@ fn play<T: SizedSample + FromSample<f32>>(
             let gain = controls.volume.load(Relaxed) as f32 * 0.01;
             mixer.render(data, n, rate, gain);
         },
-        move |_| errors.output_fault.store(true, Relaxed),
+        move |_| match &watch {
+            Some(pulse) => pulse.fail(&errors, Side::Output),
+            None => errors.output_fault.store(true, Relaxed),
+        },
         None,
     )
     .map_err(|_| "Cannot open speaker output.".into())
 }
-fn device(input: bool, name: &str) -> Option<Device> {
+pub(super) fn device(input: bool, name: &str) -> Option<Device> {
     let host = cpal::default_host();
     if !name.is_empty() {
         let devices = if input {
@@ -436,19 +516,34 @@ macro_rules! stream {
 }
 pub fn input(controls: Arc<Controls>, tx: Sender<Block>, name: &str) -> Result<Stream, String> {
     let dev = device(true, name).ok_or("No input device selected.")?;
+    open_input(controls, tx, dev, None)
+}
+pub(super) fn open_input(
+    controls: Arc<Controls>,
+    tx: Sender<Block>,
+    dev: Device,
+    pulse: Option<Arc<Pulse>>,
+) -> Result<Stream, String> {
     let cfg = dev
         .default_input_config()
         .map_err(|_| "Check microphone permission.")?;
-    let mic = stream!(listen, dev, cfg, controls, tx)?;
+    let mic = stream!(listen, dev, cfg, controls, tx, pulse)?;
     mic.play().map_err(|_| "Unable to start the microphone.")?;
     Ok(mic)
 }
 pub fn output(controls: Arc<Controls>, name: &str) -> Result<Stream, String> {
     let dev = device(false, name).ok_or("No output device found.")?;
+    open_output(controls, dev, None)
+}
+pub(super) fn open_output(
+    controls: Arc<Controls>,
+    dev: Device,
+    pulse: Option<Arc<Pulse>>,
+) -> Result<Stream, String> {
     let cfg = dev
         .default_output_config()
         .map_err(|_| "No speaker configuration.")?;
-    let speaker = stream!(play, dev, cfg, controls)?;
+    let speaker = stream!(play, dev, cfg, controls, pulse)?;
     speaker
         .play()
         .map_err(|_| "Unable to start audio output.")?;
@@ -661,4 +756,96 @@ fn local_audio_pauses_seeks_replays_and_clears_without_a_call() {
     mix.clear();
     assert!(mix.local.is_none() && mix.peers.is_empty());
     assert_eq!(tick(&mut mix), 0.);
+}
+
+#[test]
+#[ignore = "manual playout benchmark with synthetic samples"]
+fn bench_mixer() {
+    for count in [2, 12] {
+        let controls = Controls::default();
+        let pcm: Block = std::array::from_fn(|n| (n as f32 * 0.09).sin() * 0.035);
+        let mut output = [0.; FRAME * 2];
+        let mut times = vec![];
+        for i in 0..310 {
+            let start = std::time::Instant::now();
+            for id in 1..=count {
+                controls.enqueue(id, &pcm);
+            }
+            controls
+                .mixer
+                .lock()
+                .unwrap()
+                .render(&mut output, 2, RATE, 1.);
+            std::hint::black_box(&output);
+            if i >= 10 {
+                times.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+        times.sort_by(f64::total_cmp);
+        eprintln!(
+            "playout peers={count} median_ms={:.4} p95_ms={:.4}",
+            times[150], times[284]
+        );
+    }
+}
+
+#[test]
+fn balancing_is_optional_and_never_revives_a_muted_participant() {
+    use super::Devices;
+    let mut saved: Devices = serde_json::from_str(r#"{"listen_only":true}"#).unwrap();
+    assert!(
+        !saved.playback.auto_balance
+            && saved.playback.duck_soundboard
+            && !saved.playback.deafen_on_disconnect
+    );
+    assert!(saved.join_muted);
+    let c = Controls::default();
+    c.configure(saved.playback);
+    c.enqueue(1, &[0.02; FRAME]);
+    assert_eq!(c.mixer.lock().unwrap().peers[&1].balance.gain, 1.);
+    saved.playback.auto_balance = true;
+    let read: Devices = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    c.configure(read.playback);
+    c.mixer.lock().unwrap().set_level(
+        2,
+        Level {
+            muted: false,
+            volume: 52,
+        },
+    );
+    c.mixer.lock().unwrap().set_level(
+        3,
+        Level {
+            muted: true,
+            volume: 100,
+        },
+    );
+    for _ in 0..120 {
+        for (id, level) in [(1, 0.02), (2, 0.45), (3, 0.8), (4, 0.001)] {
+            c.enqueue(id, &[level; FRAME]);
+        }
+    }
+    let m = c.mixer.lock().unwrap();
+    assert!((1.9..=2.).contains(&m.peers[&1].balance.gain));
+    assert!((0.349..0.4).contains(&m.peers[&2].balance.gain));
+    assert_eq!(m.peers[&2].level.volume, 52);
+    assert!(m.peers[&3].buf.is_empty());
+    assert_eq!(m.peers[&4].balance.gain, 1.);
+    drop(m);
+    c.configure(Playback::default());
+    assert!(c
+        .mixer
+        .lock()
+        .unwrap()
+        .peers
+        .values()
+        .all(|p| p.balance.gain == 1.));
+    let mut hold = 0;
+    c.speech.clear();
+    c.enqueue(3, &[0.5; FRAME]);
+    c.speech.tick(0., &mut hold);
+    assert_eq!(hold, 0);
+    c.enqueue(2, &[0.45; FRAME]);
+    c.speech.tick(0., &mut hold);
+    assert!(hold > 0);
 }

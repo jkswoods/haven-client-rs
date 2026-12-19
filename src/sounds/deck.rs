@@ -196,6 +196,11 @@ impl Board {
     pub fn busy(&self) -> bool {
         self.editor.saving()
     }
+    pub fn working(&self) -> bool {
+        self.busy()
+            || (self.open
+                && (self.loading.is_some() || self.pending_play.is_some() || self.recording()))
+    }
     pub fn configure(&mut self, settings: &serde_json::Value) {
         if let Some(kb) = settings["max_sound_kb"]
             .as_u64()
@@ -425,11 +430,14 @@ impl Board {
         self.playback = None;
         self.editor.audition = None;
         if let Some(c) = call.filter(|v| v.joined()) {
+            if c.audio.output_fault.load(Relaxed) {
+                return Err("Reconnect your audio output to hear previews.".into());
+            }
             if c.audio.deaf.load(Relaxed) {
                 return Err("Undeafen to hear previews.".into());
             }
             c.stop_sound();
-            c.audio.mixer.lock().unwrap().preview = data.into();
+            c.audio.monitor_sound(data);
         } else {
             let controls = Arc::new(Controls::default());
             controls.volume.store(100, Relaxed);
@@ -561,6 +569,14 @@ impl App {
         let allowed = self.board_ready();
         let voice = (self.board.prefs.enabled || sharing) && allowed;
         let b = &mut self.board;
+        if (b.pending_play.is_some() || b.playback.is_some() || b.editor.audition.is_some())
+            && self
+                .call
+                .as_ref()
+                .is_some_and(|v| v.audio.output_fault.load(Relaxed))
+        {
+            b.stop(self.call.as_ref());
+        }
         if b.file.is_none() {
             let name =
                 crate::dm::digest(format!("{}\0{}", self.host, self.identity["id"]).as_bytes());

@@ -128,7 +128,8 @@
       const label=row.badge||row.children.map(x=>x.textContent).join(" ");
       if(label)badges[row.id]=shorten(label,60);
     }
-    const out=JSON.stringify({badges,notice,draft,actions:[...actions.keys()],data:changed?data:null});
+    const next=timers.size?Math.max(0,Math.min(...Array.from(timers.values(),t=>t.at))-Date.now()):null;
+    const out=JSON.stringify({badges,notice,draft,actions:[...actions.keys()],data:changed?data:null,next});
     notice=""; draft=""; changed=false;
     return out;
   };

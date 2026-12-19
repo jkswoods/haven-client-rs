@@ -7,6 +7,7 @@ mod ui;
 use crate::{configuration, App};
 pub use cues::Cue;
 use cues::Group;
+pub(crate) use events::mentions;
 pub use events::Feedback;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -94,6 +95,7 @@ impl Timing {
     }
 }
 pub struct Notifications {
+    quiet: bool,
     prefs: Options,
     speech: speech::Speech,
     selected: HashMap<Group, Cue>,
@@ -105,6 +107,7 @@ pub struct Notifications {
 impl Default for Notifications {
     fn default() -> Self {
         Self {
+            quiet: false,
             prefs: Options::load(),
             speech: Default::default(),
             selected: Default::default(),
@@ -118,8 +121,13 @@ impl Default for Notifications {
 impl Notifications {
     pub fn update<'a>(&mut self, apps: impl Iterator<Item = &'a mut App>) {
         let mut best = None;
+        let mut quiet = false;
         for app in apps {
+            quiet |= app.prefs.streamer || app.call.as_ref().is_some_and(|c| c.audio.unavailable());
             app.notice_changes();
+            if app.prefs.streamer {
+                app.feedback.silence();
+            }
             for cue in app.feedback.drain() {
                 if self.prefs.permits(cue)
                     && best
@@ -129,6 +137,13 @@ impl Notifications {
                     best = Some((cue, app.devices.devices.output.clone()));
                 }
             }
+        }
+        if quiet && !self.quiet {
+            self.player.stop();
+        }
+        self.quiet = quiet;
+        if quiet {
+            return;
         }
         if let Some((cue, device)) = best {
             if self.timing.allow(cue, Instant::now()) {
@@ -159,4 +174,23 @@ fn preferences_and_throttling() {
     assert!(rate.allow(Cue::Join, start + Duration::from_millis(1525)));
     assert!(rate.allow(Cue::Mute, start + Duration::from_millis(1526)));
     assert!(rate.allow(Cue::Unmute, start + Duration::from_millis(1710)));
+}
+
+#[test]
+fn streamer_drops_pending_cues_on_all_servers() {
+    let mut notifications = Notifications::default();
+    let mut apps = [App::default(), App::default()];
+    for app in &mut apps {
+        app.prefs.streamer = true;
+        app.feedback.queue(Cue::Mention);
+        app.feedback.queue(Cue::Direct);
+    }
+    notifications.update(apps.iter_mut());
+    assert!(notifications.quiet);
+    for app in &mut apps {
+        assert_eq!(app.feedback.drain().count(), 0);
+        app.prefs.streamer = false;
+    }
+    notifications.update(apps.iter_mut());
+    assert!(!notifications.quiet);
 }

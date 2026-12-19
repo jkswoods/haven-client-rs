@@ -164,7 +164,6 @@ fn status(deaf: bool, muted: bool, silent_here: bool, talking: bool) -> Status {
 }
 
 fn callers<'a>(app: &'a App, call: &'a Voice) -> Vec<Row<'a>> {
-    let snap = call.snapshot();
     let me = &app.identity;
     let own = Row {
         label: name(me),
@@ -199,7 +198,7 @@ fn callers<'a>(app: &'a App, call: &'a Voice) -> Vec<Row<'a>> {
                 flag(peer, "isDeafened"),
                 flag(peer, "isMuted"),
                 local,
-                call.speaking(id, &snap),
+                call.speaking(id),
             ),
             own: false,
         });
@@ -289,9 +288,11 @@ impl Overlay {
         }
         let fullscreen = self.screen.is_some_and(|(_, full)| full);
         if let Some((screen, full)) = self.screen {
-            if (prefs.mode == Mode::Always
-                || !focused
-                    && (prefs.mode == Mode::Background || prefs.mode == Mode::Fullscreen && full))
+            if !app.prefs.streamer
+                && (prefs.mode == Mode::Always
+                    || !focused
+                        && (prefs.mode == Mode::Background
+                            || prefs.mode == Mode::Fullscreen && full))
                 && !call.screen.live()
                 && !call.screen.choosing()
                 && !call.screen.requesting()

@@ -143,6 +143,60 @@ pub fn shortcut(key: &str) -> String {
         key
     )
 }
+/// Privacy toggles and pickers should run once per deliberate key press.
+/// egui's consume_key also accepts held-key repeats and extra Alt modifiers.
+pub fn command_shift(ctx: &eg::Context, key: eg::Key) -> bool {
+    ctx.input_mut(|input| {
+        if !input.focused {
+            return false;
+        }
+        let mut pressed = false;
+        input.events.retain(|event| {
+            if let eg::Event::Key {
+                key: k,
+                pressed: true,
+                modifiers,
+                repeat,
+                ..
+            } = event
+            {
+                if *k == key
+                    && modifiers.matches_exact(eg::Modifiers::COMMAND | eg::Modifiers::SHIFT)
+                {
+                    pressed |= !*repeat;
+                    return false;
+                }
+            }
+            true
+        });
+        pressed
+    })
+}
+#[test]
+fn holding_the_privacy_shortcut_cannot_turn_streamer_mode_back_off() {
+    let ctx = eg::Context::default();
+    let key = eg::Key::Y;
+    let combo = eg::Modifiers::COMMAND | eg::Modifiers::SHIFT;
+    let press = |modifiers, repeat, focused| {
+        ctx.input_mut(|input| {
+            input.focused = focused;
+            input.events = vec![eg::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                modifiers,
+                repeat,
+            }];
+        });
+        command_shift(&ctx, key)
+    };
+    assert!(press(combo, false, true));
+    assert!(!command_shift(&ctx, key));
+    assert!(!press(combo, true, true));
+    assert!(!press(combo | eg::Modifiers::ALT, false, true));
+    assert!(!press(combo, false, false));
+    assert!(press(combo, false, true));
+}
 pub fn keycap(ui: &mut eg::Ui, p: Palette, text: &str) {
     eg::Frame::new()
         .inner_margin(eg::Margin::symmetric(6, 3))

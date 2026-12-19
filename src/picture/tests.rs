@@ -123,3 +123,50 @@ fn switching_rooms_drops_late_exports_but_preserves_the_original_draft() {
     app.select(json!({"code":"a"}));
     assert!(matches!(app.files.pending, Some(Pending::Pasted(_))));
 }
+
+#[test]
+fn screenshot_is_never_attached_on_cancel_or_navigation_and_apply_only_changes_the_draft() {
+    use std::sync::atomic::Ordering::Acquire;
+    let ctx = eg::Context::default();
+    crate::theme::fonts(&ctx);
+    Palette::default().apply(&ctx);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = App {
+        connected: true,
+        active: json!({"code":"a"}),
+        draft: "hello".into(),
+        tx: Some(tx),
+        ..App::default()
+    };
+    screenshot::fixture(&mut app);
+    assert!(app.files.picture.open());
+    app.submit();
+    let labels = text(&mut app, &ctx);
+    assert!(labels.contains_key("Edit screenshot") && app.files.pending.is_none());
+    let cancel = labels["Cancel"];
+    pointer(&mut app, &ctx, cancel, cancel);
+    assert!(!app.files.picture.open() && app.files.pending.is_none());
+    screenshot::fixture(&mut app);
+    let apply = text(&mut app, &ctx)["Apply"];
+    pointer(&mut app, &ctx, apply, apply);
+    let start = Instant::now();
+    while app.files.pending.is_none() && start.elapsed().as_secs() < 5 {
+        frame(&mut app, &ctx, vec![]);
+        std::thread::yield_now();
+    }
+    assert!(matches!(
+        app.files.pending.take(),
+        Some(Pending::Edited { .. })
+    ));
+    assert_eq!(app.draft, "hello");
+    assert!(rx.try_recv().is_err());
+    let cancel = screenshot::fixture(&mut app);
+    app.select(json!({"code":"b"}));
+    assert!(cancel.load(Acquire));
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.files.pending.is_none() && !app.files.picture.open());
+    screenshot::fixture(&mut app);
+    app.active["media_enabled"] = json!(false);
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.files.pending.is_none() && !app.files.picture.open());
+}

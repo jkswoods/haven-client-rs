@@ -9,10 +9,11 @@ use crate::{
     widgets as w, App, C, R,
 };
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::mpsc, time::Instant};
+use std::{cell::OnceCell, collections::HashMap, sync::mpsc, time::Instant};
 
 #[derive(Default)]
 pub struct Profiles {
+    members: OnceCell<Members>,
     mode: String,
     dm: HashMap<String, Value>,
     pub card: Option<Value>,
@@ -32,6 +33,73 @@ pub struct Profiles {
 impl Profiles {
     pub fn working(&self) -> bool {
         self.upload.is_some()
+    }
+}
+
+// A presence update changes many more labels than a scroll or a talking
+// indicator. Keep offsets and IDs, never a second copy of member profiles.
+const HEADER: f32 = 31.;
+const PERSON: f32 = 45.;
+#[derive(Default)]
+struct Members {
+    by_id: HashMap<i64, usize>,
+    online: usize,
+    sections: Vec<Section>,
+    height: f32,
+}
+struct Section {
+    caption: String,
+    top: f32,
+    start: usize,
+    end: usize,
+}
+impl Section {
+    fn bottom(&self) -> f32 {
+        self.top + HEADER + (self.end - self.start) as f32 * PERSON
+    }
+    fn visible(&self, top: f32, bottom: f32) -> std::ops::Range<usize> {
+        let index = |y: f32| {
+            (self.start + ((y - self.top - HEADER) / PERSON).max(0.) as usize).min(self.end)
+        };
+        index(top)..index(bottom + PERSON)
+    }
+}
+impl Members {
+    fn build(app: &App) -> Self {
+        let mut out = Self::default();
+        let mut last = None;
+        for (index, u) in app.people.iter().enumerate() {
+            if let Some(id) = u["id"].as_i64() {
+                out.by_id.insert(id, index);
+            }
+            let label = if app.status_of(u).connected() {
+                out.online += 1;
+                match s(role(u), "name") {
+                    "" | "User" => "Online",
+                    other => other,
+                }
+            } else {
+                "Offline"
+            };
+            if last != Some(label) {
+                out.sections.push(Section {
+                    caption: preview(label, 25).to_uppercase(),
+                    top: out.height,
+                    start: index,
+                    end: index,
+                });
+                out.height += HEADER;
+                last = Some(label);
+            }
+            out.sections.last_mut().unwrap().end = index + 1;
+            out.height += PERSON;
+        }
+        for section in &mut out.sections {
+            section
+                .caption
+                .push_str(&format!("   ·   {}", section.end - section.start));
+        }
+        out
     }
 }
 #[derive(PartialEq, Eq, Copy, Clone, Debug)]
@@ -228,7 +296,10 @@ fn update_list(list: &mut Vec<Value>, event: &str, data: &Value) {
             }
         }
     }
-    list.retain(|v| v["id"].is_number());
+    list.retain(|v| v["id"].is_i64());
+    sort_members(list);
+}
+fn sort_members(list: &mut [Value]) {
     list.sort_by_cached_key(|u| {
         (
             !status(u, false).connected(),
@@ -281,6 +352,7 @@ impl App {
                 }
                 self.profiles.mode = s(data, "visibilityMode").into();
                 update_list(&mut self.people, event, data);
+                self.profiles.members.take();
                 if let Some(me) = self.people.iter().find(|u| u["id"] == self.identity["id"]) {
                     for key in ["status", "statusText", "displayName", "role", "roles"] {
                         if !me[key].is_null()
@@ -330,30 +402,35 @@ impl App {
                         }
                     }
                 }
+                if event == "status-updated" {
+                    sort_members(&mut self.people);
+                    self.profiles.members.take();
+                }
             }
             _ => {}
         }
     }
     pub fn reset_profile(&mut self) {
+        self.profiles.members.take();
         self.profiles.mode.clear();
         self.profiles.card = None;
         self.profiles.new_dm = false;
         self.profiles.editing = false;
     }
+    fn member_index(&self) -> &Members {
+        self.profiles.members.get_or_init(|| Members::build(self))
+    }
     pub fn person(&self, id: &Value) -> Option<&Value> {
-        if !id.is_number() {
-            return None;
-        }
-        self.people
-            .iter()
-            .find(|u| u["id"] == *id)
+        let key = id.as_i64()?;
+        self.member_index()
+            .by_id
+            .get(&key)
+            .and_then(|i| self.people.get(*i))
+            .filter(|u| u["id"] == key)
             .or_else(|| (&self.identity["id"] == id).then_some(&self.identity))
     }
     pub fn online(&self) -> usize {
-        self.people
-            .iter()
-            .filter(|u| status(u, u["id"] == self.identity["id"]).connected())
-            .count()
+        self.member_index().online
     }
     pub fn dm_person<'a>(&'a self, ch: &'a Value) -> &'a Value {
         self.profiles
@@ -380,6 +457,9 @@ impl App {
         self.profiles.anchor = Some(anchor);
     }
     pub fn open_profile(&mut self, id: i64) {
+        if self.prefs.streamer {
+            return;
+        }
         self.profiles.anchor = None;
         self.profiles.content_height = None;
         if id <= 0 {
@@ -505,103 +585,104 @@ impl App {
             return None;
         }
         let mut chosen = None;
-        let mut last = None;
-        let key = |u: &Value| -> String {
-            if !self.status_of(u).connected() {
-                return "Offline".into();
-            }
-            let name = s(role(u), "name");
-            if name.is_empty() || name == "User" {
-                "Online".into()
-            } else {
-                name.into()
-            }
-        };
-        let mut counts = HashMap::new();
-        for u in &self.people {
-            *counts.entry(key(u)).or_insert(0) += 1;
-        }
-        ui.spacing_mut().item_spacing.y = 2.;
-        for u in &self.people {
-            let label = key(u);
-            if last.as_ref() != Some(&label) {
-                ui.add_space(10.);
-                let caption = format!(
-                    "{}   ·   {}",
-                    preview(&label, 25).to_uppercase(),
-                    counts[&label]
-                );
-                ui.add(eg::Label::new(bold(caption, 11.).color(p.muted)).truncate());
-                ui.add_space(4.);
-                last = Some(label);
-            }
-            let st = self.status_of(u);
-            let name = display(u);
-            let (rect, r) =
-                ui.allocate_exact_size(eg::vec2(ui.available_width(), 43.), eg::Sense::click());
-            if !ui.is_rect_visible(rect) {
-                continue;
-            }
-            let back = if r.hovered() || r.has_focus() {
-                p.hover
-            } else {
-                p.nav
-            };
-            ui.painter().rect_filled(rect, 7, back);
-            let face = eg::Rect::from_center_size(
-                rect.left_center() + eg::vec2(22., 0.),
-                eg::Vec2::splat(32.),
-            );
-            self.avatar_at(ui, p, u, face, back, true);
-            let mut line = if st.connected() {
-                s(u, "statusText")
-            } else {
-                ""
-            };
-            if line.is_empty() && st.connected() {
-                line = s(&u["activity"]["game"], "name")
-            }
-            if line.is_empty() && matches!(st, Status::Away | Status::Dnd | Status::Invisible) {
-                line = st.label()
-            }
-            let fg = if st.connected() || r.hovered() {
-                self.name_color(&u["id"], p)
-            } else {
-                p.muted
-            };
-            let x = rect.left() + 49.;
-            let y = rect.center().y;
-            let painter = ui.painter_at(rect.shrink(2.));
-            let name_rect = painter.text(
-                eg::pos2(x, if line.is_empty() { y } else { y - 8. }),
-                eg::Align2::LEFT_CENTER,
-                preview(name, 32),
-                eg::FontId::new(14., eg::FontFamily::Name("Semibold".into())),
-                fg,
-            );
-            if flag(u, "bot") {
-                w::icon(
-                    &painter,
-                    name_rect.right_center() + eg::vec2(11., 0.),
-                    i::BOT,
-                    14.,
-                    p.link,
-                );
-            }
-            if !line.is_empty() {
-                painter.text(
-                    eg::pos2(x, y + 9.),
-                    eg::Align2::LEFT_CENTER,
-                    preview(line, 34),
-                    eg::FontId::proportional(12.),
+        let index = self.member_index();
+        let (_, bounds) = ui.allocate_space(eg::vec2(ui.available_width(), index.height));
+        let top = ui.clip_rect().top() - bounds.top();
+        let bottom = ui.clip_rect().bottom() - bounds.top();
+        let start = index.sections.partition_point(|s| s.bottom() <= top);
+        for section in index.sections[start..]
+            .iter()
+            .take_while(|s| s.top < bottom)
+        {
+            if section.top + HEADER > top {
+                let pos = bounds.left_top() + eg::vec2(0., section.top + 9.);
+                let rect = eg::Rect::from_min_size(pos, eg::vec2(bounds.width(), 20.));
+                ui.painter_at(rect).text(
+                    pos,
+                    eg::Align2::LEFT_TOP,
+                    &section.caption,
+                    eg::FontId::new(11., eg::FontFamily::Name("Semibold".into())),
                     p.muted,
                 );
             }
-            if w::hand(r)
-                .on_hover_text(format!("{name} · {}", st.label()))
-                .clicked()
-            {
-                chosen = u["id"].as_i64().map(|id| (id, rect))
+            for n in section.visible(top, bottom) {
+                let u = &self.people[n];
+                let st = self.status_of(u);
+                let name = display(u);
+                let y = section.top + HEADER + (n - section.start) as f32 * PERSON;
+                let rect = eg::Rect::from_min_size(
+                    bounds.left_top() + eg::vec2(0., y),
+                    eg::vec2(bounds.width(), PERSON - 2.),
+                );
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                let r = ui.interact(
+                    rect,
+                    ui.make_persistent_id(("member", u["id"].as_i64())),
+                    eg::Sense::click(),
+                );
+                let back = if r.hovered() || r.has_focus() {
+                    p.hover
+                } else {
+                    p.nav
+                };
+                ui.painter().rect_filled(rect, 7, back);
+                let face = eg::Rect::from_center_size(
+                    rect.left_center() + eg::vec2(22., 0.),
+                    eg::Vec2::splat(32.),
+                );
+                self.avatar_at(ui, p, u, face, back, true);
+                let mut line = if st.connected() {
+                    s(u, "statusText")
+                } else {
+                    ""
+                };
+                if line.is_empty() && st.connected() {
+                    line = s(&u["activity"]["game"], "name")
+                }
+                if line.is_empty() && matches!(st, Status::Away | Status::Dnd | Status::Invisible) {
+                    line = st.label()
+                }
+                let fg = if st.connected() || r.hovered() {
+                    self.name_color(&u["id"], p)
+                } else {
+                    p.muted
+                };
+                let x = rect.left() + 49.;
+                let y = rect.center().y;
+                let painter = ui.painter_at(rect.shrink(2.));
+                let name_rect = painter.text(
+                    eg::pos2(x, if line.is_empty() { y } else { y - 8. }),
+                    eg::Align2::LEFT_CENTER,
+                    preview(name, 32),
+                    eg::FontId::new(14., eg::FontFamily::Name("Semibold".into())),
+                    fg,
+                );
+                if flag(u, "bot") {
+                    w::icon(
+                        &painter,
+                        name_rect.right_center() + eg::vec2(11., 0.),
+                        i::BOT,
+                        14.,
+                        p.link,
+                    );
+                }
+                if !line.is_empty() {
+                    painter.text(
+                        eg::pos2(x, y + 9.),
+                        eg::Align2::LEFT_CENTER,
+                        preview(line, 34),
+                        eg::FontId::proportional(12.),
+                        p.muted,
+                    );
+                }
+                if w::hand(r)
+                    .on_hover_text(format!("{name} · {}", st.label()))
+                    .clicked()
+                {
+                    chosen = u["id"].as_i64().map(|id| (id, rect))
+                }
             }
         }
         chosen
@@ -1140,4 +1221,31 @@ fn cards_follow_the_clicked_row_and_use_the_full_height() {
     let top = eg::Rect::from_min_size(eg::pos2(80., 10.), eg::vec2(300., 30.));
     let card = card_rect(small, Some(top), eg::vec2(376., 380.));
     assert!(small.contains_rect(card) && card.top() > top.bottom());
+}
+
+#[test]
+fn scrolling_a_large_member_list_visits_only_the_visible_members() {
+    let mut app = App {
+        identity: json!({"id":1}),
+        active: json!({"code":"test"}),
+        ..App::default()
+    };
+    let users = (1..=1500)
+        .map(|n| json!({"id":n,"username":"test","online":true}))
+        .collect::<Vec<_>>();
+    app.presence("online-users", &json!({"channelCode":"test","users":users}));
+    let idx = app.member_index();
+    assert_eq!(idx.sections.len(), 1);
+    assert_eq!(idx.sections[0].visible(2400., 3200.).len(), 19);
+    assert_eq!(
+        idx.sections[0].visible(idx.height - 50., idx.height).last(),
+        Some(1499)
+    );
+    app.presence("online-users-delta",&json!({"channelCode":"test","remove":[1498],"upsert":[{"id":1500,"username":"changed","online":false}]}));
+    assert_eq!(app.online(), 1498);
+    assert_eq!(app.member_index().sections.len(), 2);
+    assert!(app.person(&json!(1498)).is_none());
+    assert_eq!(display(app.person(&json!(1500)).unwrap()), "changed");
+    app.select(json!({"code":"elsewhere"}));
+    assert_eq!(app.online(), 0);
 }

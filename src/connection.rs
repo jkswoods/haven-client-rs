@@ -321,7 +321,7 @@ mod tests {
             let frame = ctx.run(Default::default(), |ctx| app.pump(ctx));
             next = frame.viewport_output[&eg::ViewportId::ROOT].repaint_delay;
         }
-        assert!(next >= Duration::from_millis(1900), "{next:?}");
+        assert!(next >= Duration::from_millis(9500), "{next:?}");
         let initial = calls.load(Ordering::Relaxed);
         let w = app.wake.clone();
         std::thread::spawn(move || w.request()).join().unwrap();

@@ -67,6 +67,7 @@ struct Row {
     index: usize,
     id: Option<i64>,
     leading: Option<Leading>,
+    clock: Option<String>,
     height: f32,
     body: f32,
 }
@@ -275,6 +276,7 @@ impl Window {
                 index,
                 id,
                 leading: None,
+                clock: None,
                 height,
                 body,
             });
@@ -392,6 +394,14 @@ impl Window {
         let mut changed = false;
         let mut next = start;
         while next < self.rows.len() {
+            // Keep a small margin for hover tools. Taller overscan is only
+            // useful while learning the heights of newly encountered rows.
+            if next >= first
+                && self.rows[next].leading.is_some()
+                && ui.cursor().top() - top + view.header > viewport.bottom() + 40.
+            {
+                break;
+            }
             if next > end && ui.cursor().top() - top + view.header > viewport.bottom() + pad {
                 break;
             }
@@ -409,6 +419,11 @@ impl Window {
             });
             let y = ui.cursor().top();
             leading.show(ui, p, view.layout);
+            let clock = (!matches!(leading, Leading::Grouped)).then(|| {
+                row.clock
+                    .get_or_insert_with(|| time_ui::clock(s(msg, "created_at")))
+                    .as_str()
+            });
             let before = ui.cursor().top();
             let key = (
                 app.session_id,
@@ -419,14 +434,7 @@ impl Window {
             );
             let (action, body) = ui
                 .push_id(key, |ui| {
-                    app.row(
-                        ui,
-                        p,
-                        view.layout,
-                        msg,
-                        view.searching(),
-                        matches!(leading, Leading::Grouped),
-                    )
+                    app.row(ui, p, view.layout, msg, view.searching(), clock)
                 })
                 .inner;
             if let Some(action) = action {

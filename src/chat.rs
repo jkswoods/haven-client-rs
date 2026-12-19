@@ -1,5 +1,41 @@
 use crate::{flag, s, App};
 use serde_json::{json, Value};
+/// A hidden parent makes its children private too. Fail closed while the
+/// channel list is incomplete or if the server sends a cyclic hierarchy.
+pub(crate) fn public_channel(room: &Value, channels: &[Value]) -> bool {
+    let mut current = room;
+    for _ in 0..=channels.len().min(32) {
+        if restricted(current) {
+            return false;
+        }
+        let parent_id = &current["parent_channel_id"];
+        if parent_id.is_null() || parent_id == 0 {
+            return true;
+        }
+        let Some(id) = parent_id.as_i64().filter(|n| *n > 0) else {
+            return false;
+        };
+        let Some(parent) = channels.iter().find(|ch| ch["id"] == id) else {
+            return false;
+        };
+        current = parent;
+    }
+    false
+}
+pub(crate) fn restricted(ch: &Value) -> bool {
+    ch["code_visibility"] == "private"
+        || [
+            "is_dm",
+            "is_group",
+            "is_private",
+            "is_nsfw",
+            "encrypted",
+            "e2e_enabled",
+            "private",
+        ]
+        .iter()
+        .any(|key| flag(ch, key))
+}
 use std::{
     collections::{BTreeMap, HashMap},
     time::Instant,
@@ -13,6 +49,7 @@ pub struct State {
     pub drafts: HashMap<String, String>,
     pub selected: u8,
     pub members: Option<bool>,
+    pub member_drawer: bool,
     pub narrow: bool,
     pub settings: bool,
     pub manage: bool,
@@ -88,10 +125,14 @@ impl App {
             && (!flag(ch, "is_nsfw") || self.nav.nsfw)
     }
     pub fn select(&mut self, c: Value) {
+        self.select_around(c, None);
+    }
+    pub(crate) fn select_around(&mut self, c: Value, around: Option<i64>) {
         if self.retry.is_some() {
             self.status = "Reconnect to switch channels.".into();
             return;
         }
+        self.outbox.pause_sends();
         self.player.stop();
         self.note = None;
         self.files.leave_draft();
@@ -143,6 +184,7 @@ impl App {
         self.nav.delete = None;
         self.nav.lookup = None;
         self.nav.pins = None;
+        self.nav.member_drawer = false;
         self.nav.expire_at = None;
         self.nav.nsfw = false;
         self.nav.typing.clear();
@@ -164,16 +206,21 @@ impl App {
         self.reset_profile();
         self.filter.clear();
         self.status.clear();
-        self.enter_selected();
+        if around.is_some() {
+            self.nav.restore = None;
+            self.nav.initial_unread = None;
+            self.nav.scroll_latest = false;
+        }
+        self.enter_selected(around);
     }
-    fn enter_selected(&mut self) {
+    fn enter_selected(&mut self, around: Option<i64>) {
         if self.active["code"].is_string() {
             let code = &self.active["code"];
             self.emit("enter-channel", json!({"code":code}));
             self.emit("request-online-users", json!({"code":code}));
             self.emit("get-channel-members", json!({"code":code}));
             if !flag(&self.active, "is_nsfw") || self.nav.nsfw {
-                self.history(None, None)
+                self.history(None, around)
             }
         }
     }
@@ -262,7 +309,7 @@ impl App {
                 self.nav.pins = None;
                 self.status.clear();
                 self.request_partner();
-                self.enter_selected();
+                self.enter_selected(None);
             }
         }
         if let Some(c) = &mut self.call {
@@ -304,6 +351,7 @@ impl App {
         }
         self.audio_changes(event, data);
         self.check_delivery(event, data);
+        self.inbox_packet(event, data, here);
         self.notify_packet(event, data, here);
         if (here
             && matches!(
@@ -343,6 +391,7 @@ impl App {
                 }
                 self.connected = true;
                 self.joined(data, restored);
+                self.sync_inbox();
             }
             "library-updated" if s(data, "kind") == "emojis" => self.media.reload_emoji(),
             "library-updated" if s(data, "kind") == "sounds" => {
@@ -470,6 +519,16 @@ impl App {
                     rows.append(&mut self.messages);
                 }
                 self.nav.older_requested = false;
+                if self.nav.current_slice
+                    && self.nav.initial_unread.is_none()
+                    && self
+                        .nav
+                        .anchor
+                        .is_some_and(|id| !rows.iter().any(|m| m["id"] == id))
+                {
+                    self.nav.anchor = None;
+                    self.status = "This message is no longer available.".into();
+                }
                 if !self.nav.current_slice
                     && self.feed.resume.is_none()
                     && self.nav.initial_unread.is_some_and(|n| n > 80)

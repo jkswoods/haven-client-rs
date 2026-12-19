@@ -71,3 +71,54 @@ fn bench_feed() {
         );
     }
 }
+
+// Include the complete room view. Feed-only timings won't catch work done
+// once per member, or a hidden panel keeping the app awake.
+#[test]
+#[ignore = "manual room layout and idle scheduling benchmark"]
+fn bench_room() {
+    for population in [30, 1500] {
+        let mut app = App {
+            connected:true, active:json!({"code":"EXAMPLE1","id":1,"name":"test","type":"text"}),
+            identity:json!({"id":1,"username":"reader"}),
+            people:(1..=population).map(|id|json!({"id":id,"username":format!("member{id}"),"status":"online","online":true})).collect(),
+            ..Default::default()
+        };
+        app.channels.push(app.active.clone());
+        app.messages=(1..=1500).map(|id|json!({"id":id,"channel_code":"EXAMPLE1","username":format!("member{population}"),"user_id":population,"content":format!("Message **{id}** with a bit of text and a smile 🙂"),"created_at":format!("2026-01-01 13:{:02}:{:02}",(id/60)%60,id%60)})).collect();
+        let ctx = eg::Context::default();
+        theme::fonts(&ctx);
+        theme::Palette::default().apply(&ctx);
+        let mut ms = vec![];
+        for f in 0..46 {
+            let input = eg::RawInput {
+                screen_rect: Some(eg::Rect::from_min_size(
+                    eg::Pos2::ZERO,
+                    eg::vec2(1260., 850.),
+                )),
+                time: Some(2. + f as f64 / 30.),
+                ..Default::default()
+            };
+            let start = Instant::now();
+            let out = ctx.run(input, |ctx| {
+                app.pump(ctx);
+                app.chat(ctx);
+            });
+            let _ = std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
+            if f >= 6 {
+                ms.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+            if f == 45 {
+                eprintln!(
+                    "idle members={population} next_request={:?}",
+                    out.viewport_output[&eg::ViewportId::ROOT].repaint_delay
+                );
+            }
+        }
+        ms.sort_by(f64::total_cmp);
+        eprintln!(
+            "room members={population} median_ms={:.3} p95_ms={:.3}",
+            ms[20], ms[37]
+        );
+    }
+}

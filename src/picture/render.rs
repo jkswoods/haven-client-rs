@@ -114,12 +114,15 @@ impl Edits {
 
 pub struct Loaded {
     pub pixels: Arc<RgbaImage>,
-    pub size: usize,
+    pub size: Option<usize>,
     pub thumbnail: eg::ColorImage,
 }
 pub fn load(file: &Pending) -> Result<Loaded, &'static str> {
     let bytes = file.bytes().map_err(|_| "Couldn’t read this attachment.")?;
     let pixels = decode(&bytes)?;
+    prepare(pixels, Some(bytes.len()))
+}
+pub(super) fn prepare(pixels: RgbaImage, size: Option<usize>) -> Result<Loaded, &'static str> {
     let mut thumb = scale(&pixels, fit(pixels.dimensions(), 1600), true)?;
     clean_alpha(&mut thumb);
     let thumbnail = eg::ColorImage::from_rgba_unmultiplied(
@@ -128,7 +131,7 @@ pub fn load(file: &Pending) -> Result<Loaded, &'static str> {
     );
     Ok(Loaded {
         pixels: Arc::new(pixels),
-        size: bytes.len(),
+        size,
         thumbnail,
     })
 }

@@ -259,7 +259,9 @@ impl App {
                 || focus && self.complete(ui, id, p));
         let key = |key| ui.input_mut(|k| k.consume_key(eg::Modifiers::NONE, key));
         let mut paste = false;
+        let mut screenshot = false;
         if available {
+            screenshot = !self.prefs.streamer && w::command_shift(ui.ctx(), eg::Key::P);
             if self.text_post()
                 && ui.input_mut(|k| k.consume_key(eg::Modifiers::COMMAND, eg::Key::E))
             {
@@ -353,6 +355,7 @@ impl App {
                             match action {
                                 Tool::File => choose_file = true,
                                 Tool::Paste => paste = true,
+                                Tool::Screenshot => screenshot = true,
                                 tool => self.show_option(tool, ui.ctx()),
                             }
                         }
@@ -540,6 +543,10 @@ impl App {
         }
         if paste {
             self.files.paste(ui.ctx().clone());
+        }
+        if screenshot {
+            self.begin_screenshot(ui.ctx());
+            return;
         }
         if schedule {
             self.show_option(Tool::Schedule, ui.ctx());

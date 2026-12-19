@@ -18,7 +18,7 @@ struct Mutes {
     loading: Option<Receiver<Value>>,
 }
 impl Mutes {
-    fn fetch(&mut self, host: String, token: String) {
+    fn fetch(&mut self, host: String, token: String, wake: crate::connection::Wake) {
         if token.is_empty() {
             return;
         }
@@ -28,6 +28,7 @@ impl Mutes {
             let result =
                 get_json(&host, "/api/user/channel-prefs", Some(&token)).unwrap_or_default();
             let _ = tx.send(result);
+            wake.request();
         });
     }
     fn poll(&mut self) {
@@ -81,7 +82,7 @@ impl Mutes {
     }
 }
 
-fn mentions(body: &str, user: &Value) -> bool {
+pub(crate) fn mentions(body: &str, user: &Value) -> bool {
     if !body.contains('@') {
         return false;
     }
@@ -168,6 +169,12 @@ impl Call {
 }
 
 impl Feedback {
+    pub(crate) fn silence(&mut self) {
+        self.queue.clear();
+        self.rings.clear();
+        self.speech = None;
+        self.stop_speech = true;
+    }
     pub fn queue(&mut self, cue: Cue) {
         if !self.queue.contains(&cue) {
             self.queue.push_back(cue)
@@ -245,7 +252,7 @@ impl App {
     pub fn refresh_mutes(&mut self) {
         self.feedback
             .mutes
-            .fetch(self.host.clone(), self.token.clone());
+            .fetch(self.host.clone(), self.token.clone(), self.wake.clone());
         self.emit("get-preferences", serde_json::json!({}));
     }
     pub fn notify_packet(&mut self, event: &str, data: &Value, here: bool) {

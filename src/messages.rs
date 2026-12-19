@@ -16,6 +16,8 @@ use std::{collections::BTreeMap, time::Duration};
 pub(crate) use timeline::{Place, Timeline};
 
 pub(crate) enum Action {
+    Save,
+    Remind,
     Reveal,
     Vote(usize, bool),
     File(crate::files::Attachment),
@@ -61,6 +63,8 @@ impl App {
             && !matches!(
                 a,
                 Action::Copy
+                    | Action::Save
+                    | Action::Remind
                     | Action::Reply
                     | Action::Audio(..)
                     | Action::View(_)
@@ -86,6 +90,8 @@ impl App {
             return;
         }
         match a {
+            Action::Save => self.organize(&m, false),
+            Action::Remind => self.organize(&m, true),
             Action::Reveal => {
                 if flag(&self.active, "is_dm")
                     && burn_hidden(&m, &self.identity["id"])
@@ -187,7 +193,12 @@ impl App {
             }
         };
         let mut payload = prepared.body;
-        if let Some(path) = self.files.pending.take() {
+        if !prepared.command && (self.prefs.undo_seconds > 0 || self.outbox.waiting()) {
+            if let Err(e) = self.delay_post(payload, self.prefs.undo_seconds) {
+                self.status = e;
+                return;
+            }
+        } else if let Some(path) = self.files.pending.take() {
             self.player.stop_key(&crate::notes::Key::Draft);
             self.files.picture = Default::default();
             self.begin_upload(path, payload)
@@ -224,15 +235,23 @@ impl App {
         self.audio_controls(ui, p);
         self.composer_feedback(ui, p);
         self.unconfirmed(ui, p);
+        self.undo_bar(ui, p);
         if !self.status.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button("×").clicked() {
                     self.status.clear();
                 }
-                ui.colored_label(p.danger, &self.status);
+                if self.prefs.streamer {
+                    ui.colored_label(
+                        p.danger,
+                        "Haven has a status message. Details hidden in Streamer Mode.",
+                    );
+                } else {
+                    ui.colored_label(p.danger, &self.status);
+                }
             });
         }
-        if !self.addons.notice.is_empty() && !self.addons.open {
+        if !self.prefs.streamer && !self.addons.notice.is_empty() && !self.addons.open {
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button("×").clicked() {
                     self.addons.notice.clear();
@@ -327,6 +346,7 @@ impl App {
         let own = self.identity["id"].is_number() && m["user_id"] == self.identity["id"];
         let normal = !expiry::temporary(m);
         let unlocked = !dm::protected(m) && normal;
+        let organize = self.can_organize(m);
         ui.set_min_width(176.);
         ui.spacing_mut().item_spacing.y = 1.;
         if post && self.active["reactions_enabled"] != 0 {
@@ -364,6 +384,17 @@ impl App {
             (search, i::ARROW_RIGHT, "Jump to message", Action::Jump),
             (post && normal, i::REPLY, "Reply", Action::Reply),
             (unlocked, i::COPY, "Copy text", Action::Copy),
+            (
+                organize,
+                i::FOLDER_OPEN,
+                if self.inbox.is_saved(s(&self.active, "code"), m) {
+                    "Edit saved message…"
+                } else {
+                    "Save message…"
+                },
+                Action::Save,
+            ),
+            (organize, i::CLOCK_3, "Remind me…", Action::Remind),
             (
                 post && own && unlocked && !m["poll"].is_object(),
                 i::PENCIL,
@@ -505,8 +536,9 @@ impl App {
         layout: Layout,
         m: &Value,
         search: bool,
-        grouped: bool,
+        clock: Option<&str>,
     ) -> (Option<Action>, f32) {
+        let grouped = clock.is_none();
         let row_start = ui.cursor().top();
         let mut content_top = row_start;
         let name = s(m, "username");
@@ -580,11 +612,12 @@ impl App {
                             }
                         });
                     }
-                    if !grouped {
+                    if let Some(clock) = clock {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().interact_size.y = 18.;
+                            let short = preview(name, 30);
                             let button = eg::Label::new(
-                                bold(preview(name, 30), if compact { 13.5 } else { 15. })
+                                bold(&short, if compact { 13.5 } else { 15. })
                                     .color(self.name_color(&m["user_id"], p)),
                             )
                             .truncate()
@@ -593,7 +626,7 @@ impl App {
                             let width = (ui.available_width() - 84.).max(48.).min(
                                 w::text_width(
                                     ui,
-                                    &preview(name, 30),
+                                    &short,
                                     eg::FontId::new(
                                         if compact { 13.5 } else { 15. },
                                         eg::FontFamily::Name("Semibold".into()),
@@ -607,11 +640,15 @@ impl App {
                                     action = Some(Action::Profile(id, anchor))
                                 }
                             }
-                            ui.label(R::new(time_ui::clock(created)).size(11.5).color(p.muted))
-                                .on_hover_text(time_ui::local(created));
-                            let badge = self.addons.badge(&m["id"]);
-                            if !badge.is_empty() {
-                                ui.label(R::new(badge).size(11.5).color(p.link));
+                            ui.label(R::new(clock).size(11.5).color(p.muted))
+                                .on_hover_ui(|ui| {
+                                    ui.label(time_ui::local(created));
+                                });
+                            if !self.prefs.streamer && self.addons.enabled() {
+                                let badge = self.addons.badge(&m["id"]);
+                                if !badge.is_empty() {
+                                    ui.label(R::new(badge).size(11.5).color(p.link));
+                                }
                             }
                             if flag(m, "pinned") {
                                 ui.label(w::glyph(i::PIN, 13., p.accent))
@@ -652,7 +689,9 @@ impl App {
                     }
                     if m["edited_at"].is_string() {
                         ui.label(R::new("Edited").size(11.).color(p.muted))
-                            .on_hover_text(time_ui::local(s(m, "edited_at")));
+                            .on_hover_ui(|ui| {
+                                ui.label(time_ui::local(s(m, "edited_at")));
+                            });
                     }
                     if let Some(a) = self.reactions(ui, p, m) {
                         action = Some(a)
@@ -855,6 +894,7 @@ impl App {
             && ctx.memory(|m| m.top_modal_layer().is_none())
             && !self.addons.open
             && !self.board.open
+            && !self.inbox.open()
             && !self.files.picture.open()
         {
             self.nav.waiting = 0;
@@ -866,6 +906,7 @@ impl App {
                 .filter(|id| *id > self.nav.last_read)
             {
                 self.nav.last_read = id;
+                self.inbox.read(s(&self.active, "code"), id);
                 self.emit(
                     "mark-read",
                     json!({"code":self.active["code"],"messageId":id}),

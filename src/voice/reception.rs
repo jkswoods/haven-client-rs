@@ -213,8 +213,9 @@ impl<'a> Listener<'a> {
         let quality = self.stats.record(h, self.last, missing, early);
         self.last = Some(h);
         self.length = n;
-        self.audio.enqueue(self.id, &self.pcm[..n]);
-        let audible = self.pcm[..n].iter().any(|v| v.abs() > 0.025);
+        let level = super::mix::rms(&self.pcm[..n]);
+        self.audio.receive(self.id, &self.pcm[..n], level);
+        let audible = level >= 0.01;
         if let Ok(mut st) = self.state.lock() {
             st.received += n as u64;
             st.quality.insert(self.id, quality);

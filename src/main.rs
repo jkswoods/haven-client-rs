@@ -12,6 +12,7 @@ mod extensions;
 mod files;
 mod game;
 pub mod icons;
+mod inbox;
 mod media;
 mod media_ui;
 mod messages;
@@ -20,10 +21,12 @@ mod notifications;
 mod outbox;
 mod people;
 mod picture;
+mod preferences;
 mod protocol;
 mod rich;
 mod rooms;
 mod sounds;
+mod streamer;
 mod terms;
 mod time_ui;
 mod tray;
@@ -72,6 +75,7 @@ impl Default for SessionId {
 }
 #[derive(Default)]
 struct App {
+    prefs: preferences::Preferences,
     access: access::Access,
     access_rights: admin::Access,
     admin: admin::State,
@@ -87,6 +91,7 @@ struct App {
     feed: messages::Timeline,
     feedback: notifications::Feedback,
     outbox: outbox::Outbox,
+    inbox: inbox::Inbox,
     player: notes::Player,
     note: Option<sounds::Note>,
     board: sounds::Board,
@@ -217,6 +222,7 @@ impl App {
         self.token.zeroize();
         self.password.zeroize();
         *self = Self {
+            prefs: self.prefs,
             access: access::Access::with_remember(self.access.remember),
             host: self.host.clone(),
             host_fixed: self.host_fixed,
@@ -421,6 +427,7 @@ impl App {
 impl App {
     fn pump(&mut self, ctx: &eg::Context) {
         self.wake.bind(ctx);
+        self.addons.wake.bind(ctx);
         for count in 1..=150 {
             let Some(rx) = self.rx.as_ref() else { break };
             match rx.try_recv() {
@@ -445,29 +452,41 @@ impl App {
         // local background work only, with a slow safety tick when idle.
         if self.connected || self.rx.is_some() {
             let busy = self.call.is_some()
-                || self.board.open
+                || self.board.working()
                 || self.files.busy()
                 || self.dm.working()
                 || self.profiles.working()
-                || self.addons.working()
                 || self.feedback.incoming().is_some();
             let ms = if busy {
                 90
             } else if !self.nav.typing.is_empty() {
                 500
+            } else if self.outbox.needs_tick() || !self.connected {
+                1000
             } else {
-                2000
+                10_000
             };
             ctx.request_repaint_after(std::time::Duration::from_millis(ms));
         }
         if self.connected {
+            self.check_reminders(ctx);
             self.sync_extensions();
             self.poll_files();
+            self.send_due(ctx, std::time::Instant::now());
             self.pump_board(ctx);
             self.poll_audio(ctx);
         }
     }
     fn render(&mut self, ctx: &eg::Context) {
+        if self.prefs.streamer {
+            let p = if self.connected {
+                self.addons.palette
+            } else {
+                theme::Palette::default()
+            };
+            self.streamer_chat(ctx, p);
+            return;
+        }
         if self.connected {
             let p = self.addons.palette;
             if self.applied != Some(p) {
@@ -490,6 +509,7 @@ impl App {
             self.picture_dialog(ctx, p);
             self.note_dialog(ctx, p);
             self.clip_dialog(ctx, p);
+            self.inbox_dialog(ctx, p);
         } else {
             if self.applied.is_none() {
                 theme::Palette::default().apply(ctx);

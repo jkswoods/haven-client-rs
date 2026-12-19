@@ -57,17 +57,7 @@ impl Source {
     }
 
     pub fn pick(parent: isize, ctx: eg::Context) -> Result<Arc<Self>> {
-        #[cfg(target_os = "windows")]
-        let target = if parent != 0 {
-            Target::Pick(parent)
-        } else {
-            return Err("Reopen Haven to choose a screen.");
-        };
-        #[cfg(not(target_os = "windows"))]
-        let target = {
-            let _ = parent;
-            Target::Pick
-        };
+        let target = choose_target(parent)?;
         let source = Self::new()?;
         let worker = source.clone();
         std::thread::Builder::new()
@@ -87,33 +77,8 @@ impl Source {
         Ok(source)
     }
     fn system(&self, target: Target, ctx: &eg::Context) -> Result<()> {
-        use scrcap::error::CaptureError;
-        let config = CaptureConfig {
-            video: VideoConfig {
-                target,
-                fps: Some(FPS),
-                hide: vec![],
-                channel_capacity: 1,
-            },
-            audio: None,
-        };
-        let capture = match config.create() {
-            Ok(c) => c,
-            Err(CaptureError::Cancelled) => return Ok(()),
-            Err(CaptureError::PermissionDenied) => {
-                return Err(
-                    "Screen recording permission was denied. Check your system privacy settings.",
-                )
-            }
-            Err(CaptureError::Unsupported(_)) if cfg!(target_os = "macos") => {
-                return Err("The system sharing picker needs macOS 14 or newer.")
-            }
-            Err(_) if cfg!(target_os = "linux") => {
-                return Err("Couldn’t open screen capture. Check your desktop portal and PipeWire.")
-            }
-            Err(_) => return Err(
-                "Couldn’t open screen capture. Check permissions and choose a different source.",
-            ),
+        let Some(capture) = open_capture(target)? else {
+            return Ok(());
         };
         let frames = capture.video();
         let mut pump = Pump::default();
@@ -296,4 +261,128 @@ mod tests {
             .unwrap();
         assert!(rx.try_recv().is_err());
     }
+}
+
+fn choose_target(parent: isize) -> Result<Target> {
+    #[cfg(target_os = "windows")]
+    let target = if parent != 0 {
+        Target::Pick(parent)
+    } else {
+        return Err("Reopen Haven to choose a screen.");
+    };
+    #[cfg(not(target_os = "windows"))]
+    let target = {
+        let _ = parent;
+        Target::Pick
+    };
+    Ok(target)
+}
+fn open_capture(target: Target) -> Result<Option<scrcap::CaptureDesc>> {
+    use scrcap::error::CaptureError;
+    let config = CaptureConfig {
+        video: VideoConfig {
+            target,
+            fps: Some(FPS),
+            hide: vec![],
+            channel_capacity: 1,
+        },
+        audio: None,
+    };
+    let capture =
+        match config.create() {
+            Ok(c) => c,
+            Err(CaptureError::Cancelled) => return Ok(None),
+            Err(CaptureError::PermissionDenied) => {
+                return Err(
+                    "Screen recording permission was denied. Check your system privacy settings.",
+                )
+            }
+            Err(CaptureError::Unsupported(_)) if cfg!(target_os = "macos") => {
+                return Err("The system sharing picker needs macOS 14 or newer.")
+            }
+            Err(_) if cfg!(target_os = "linux") => {
+                return Err("Couldn’t open screen capture. Check your desktop portal and PipeWire.")
+            }
+            Err(_) => return Err(
+                "Couldn’t open screen capture. Check permissions and choose a different source.",
+            ),
+        };
+    Ok(Some(capture))
+}
+
+/// The still path owns a short-lived picker and one raw video frame. It
+/// never creates a share Source, encoder, audio stream or network sender.
+pub(crate) fn screenshot(parent: isize, cancel: &AtomicBool) -> Result<Option<image::RgbaImage>> {
+    if cancel.load(Acquire) {
+        return Ok(None);
+    }
+    let Some(capture) = open_capture(choose_target(parent)?)? else {
+        return Ok(None);
+    };
+    let open = Instant::now();
+    let frame = loop {
+        if cancel.load(Acquire) {
+            return Ok(None);
+        }
+        match capture.video().recv_timeout(WAIT) {
+            Ok(frame) => break frame,
+            Err(e) if e.is_timeout() && open.elapsed() < Duration::from_secs(12) => continue,
+            Err(_) => return Err("No screenshot arrived. Choose a different window or screen."),
+        }
+    };
+    drop(capture);
+    if cancel.load(Acquire) {
+        return Ok(None);
+    }
+    still(frame).map(Some)
+}
+fn still(mut frame: VideoFrame) -> Result<image::RgbaImage> {
+    let (w, h) = frame.size;
+    if w < 2
+        || h < 2
+        || w > 12288
+        || h > 12288
+        || u64::from(w) * u64::from(h) > 23_000_000
+        || frame.vframe.len() != w as usize * h as usize * 4
+    {
+        return Err("Choose a smaller window or screen, up to 23 megapixels.");
+    }
+    let swap = match frame.pix_fmt {
+        scrcap::PixFmt::Bgra | scrcap::PixFmt::Bgr0 => true,
+        scrcap::PixFmt::Rgba | scrcap::PixFmt::Rgb0 => false,
+        _ => return Err("This display uses an unsupported pixel format."),
+    };
+    for pixel in frame.vframe.as_chunks_mut::<4>().0 {
+        if swap {
+            pixel.swap(0, 2);
+        }
+        pixel[3] = 255;
+    }
+    image::RgbaImage::from_raw(w, h, frame.vframe).ok_or("The screenshot was incomplete.")
+}
+
+#[test]
+fn screenshots_preserve_native_dimensions_colour_and_odd_edges() {
+    for (format, bytes) in [
+        (scrcap::PixFmt::Bgr0, [10, 66, 220, 0]),
+        (scrcap::PixFmt::Rgba, [220, 66, 10, 186]),
+    ] {
+        let frame = VideoFrame {
+            vframe: bytes.repeat(33 * 21),
+            size: (33, 21),
+            pix_fmt: format,
+            ts: 0,
+        };
+        let image = still(frame).unwrap();
+        assert_eq!(image.dimensions(), (33, 21));
+        assert_eq!(image.get_pixel(32, 20).0, [220, 66, 10, 255]);
+    }
+    assert!(still(VideoFrame {
+        vframe: vec![0; 6],
+        size: (1920, 1080),
+        pix_fmt: scrcap::PixFmt::Bgra,
+        ts: 0
+    })
+    .is_err());
+    assert!(screenshot(0, &AtomicBool::new(true)).unwrap().is_none());
 }

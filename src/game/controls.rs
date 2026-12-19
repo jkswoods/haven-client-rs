@@ -35,6 +35,7 @@ impl Pin {
 #[derive(Clone, Copy)]
 pub enum Return {
     Main,
+    Devices,
     Share,
     Sounds,
     Clip,
@@ -123,6 +124,10 @@ impl Panel {
         corner: Corner,
     ) -> Option<Return> {
         let menu = CallMenu::for_app(app)?;
+        let streamer = app.prefs.streamer;
+        if streamer {
+            self.more = false;
+        }
         let call = app.call.as_mut()?;
         if !call.panel.visible(automatic) || call.screen.choosing() {
             self.closed();
@@ -147,7 +152,7 @@ impl Panel {
         }
         let mut leave = false;
         let mut reply = None;
-        let sounds = app.addons.wheel();
+        let sounds = !streamer && app.addons.wheel();
         let p = app.addons.palette;
         ctx.show_viewport_immediate(
             eg::ViewportId::from_hash_of("haven-call-controls"),
@@ -235,7 +240,9 @@ impl Panel {
                             15.,
                             p.muted,
                         );
-                        let (title, tint) = if sharing {
+                        let (title, tint) = if call.audio.unavailable() {
+                            ("Audio issue", p.danger)
+                        } else if sharing {
                             ("Sharing", p.danger)
                         } else if private {
                             ("Private", p.danger)
@@ -317,12 +324,16 @@ impl Panel {
                         });
                     });
                     ui.horizontal(|ui| {
-                        let more = menu.available();
-                        let n = 3. + f32::from(sounds) + f32::from(more);
+                        let more = !streamer && menu.available();
+                        let stop = streamer && sharing;
+                        let n = 3. + f32::from(sounds) + f32::from(more || stop);
                         let gap = 7.;
                         ui.spacing_mut().item_spacing.x = gap;
                         let width = (ui.available_width() - (n - 1.) * gap) / n;
-                        let mic_tip = if private {
+                        let fault = call.audio.unavailable();
+                        let mic_tip = if fault {
+                            "Check audio devices"
+                        } else if private {
                             "Finish the private recording first"
                         } else if deaf {
                             "Undeafen to use your mic"
@@ -332,7 +343,7 @@ impl Panel {
                             "Mute microphone"
                         };
                         if ui
-                            .add_enabled_ui(!private && !deaf, |ui| {
+                            .add_enabled_ui(fault || !private && !deaf, |ui| {
                                 button(
                                     ui,
                                     p,
@@ -349,7 +360,11 @@ impl Panel {
                             })
                             .inner
                         {
-                            call.mute(!muted);
+                            if fault {
+                                reply = Some(Return::Devices);
+                            } else {
+                                call.mute(!muted);
+                            }
                         }
                         if button(
                             ui,
@@ -370,6 +385,10 @@ impl Panel {
                             && button(ui, p, i::AUDIO_LINES, "Soundboard", false, false, width)
                         {
                             reply = Some(Return::Sounds);
+                        }
+                        if stop && button(ui, p, i::SQUARE_STOP, "Stop sharing", true, true, width)
+                        {
+                            call.screen.stop();
                         }
                         if more {
                             if button(

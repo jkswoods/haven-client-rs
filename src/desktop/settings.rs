@@ -7,6 +7,7 @@ use crate::admin::Section;
 enum Page {
     #[default]
     Account,
+    Chat,
     Voice,
     Notifications,
     Game,
@@ -15,8 +16,9 @@ enum Page {
     Server(Section),
 }
 impl Page {
-    const LOCAL: [Page; 6] = [
+    const LOCAL: [Page; 7] = [
         Self::Account,
+        Self::Chat,
         Self::Voice,
         Self::Notifications,
         Self::Game,
@@ -29,6 +31,11 @@ impl Page {
                 "My account",
                 i::USER_ROUND,
                 "Profile, themes, plugins and encrypted messages",
+            ),
+            Self::Chat => (
+                "Chat & privacy",
+                i::SHIELD_CHECK,
+                "Undo send and local chat preferences",
             ),
             Self::Voice => (
                 "Voice & audio",
@@ -59,6 +66,10 @@ impl Page {
         }
     }
     fn visible(self, app: &App) -> bool {
+        if app.prefs.streamer {
+            return matches!(self, Self::Chat | Self::Updates)
+                || self == Self::Voice && app.connected;
+        }
         match self {
             Self::Server(section) => {
                 app.can_admin()
@@ -81,7 +92,8 @@ impl Page {
             Self::Server(section)=>section.matches(query,&app.access_rights)||app.nav.server.to_lowercase().contains(query),
             _=>[label,hint,match self{
                 Self::Account=>"add server sign out profile status account appearance themes extensions privacy plugins security encryption keys passwords",
-                Self::Voice=>"device krisp suppression voice changer filter volume gain mic test sound output",
+                Self::Chat=>"privacy delay undo send message screenshot streamer mode collections reminders",
+                Self::Voice=>"device krisp suppression voice changer filter volume gain mic test sound output balance soundboard ducking deafen headset disconnect",
                 Self::Notifications=>"sounds mute volume cue preview elevenlabs tts speech aloud",
                 Self::Game=>"games game overlay people highlight speaker mini panel transparency window tray",
                 Self::Shortcuts=>"keybind binding record shortcut soundboard wheel mouse key combination",
@@ -90,7 +102,9 @@ impl Page {
         }
     }
     fn first(app: &App) -> Page {
-        if app.connected {
+        if app.prefs.streamer {
+            Self::Chat
+        } else if app.connected {
             Self::Account
         } else {
             Self::Updates
@@ -182,6 +196,12 @@ fn item(ui: &mut eg::Ui, p: Palette, page: Page, selected: bool, update: bool) -
 }
 
 impl Dialog {
+    pub(super) fn private(&mut self) {
+        self.search.clear();
+        self.leaving = None;
+        self.menu = false;
+        self.reset_scroll = true;
+    }
     fn contents(
         &mut self,
         ui: &mut eg::Ui,
@@ -451,6 +471,7 @@ fn shortcuts(ui: &mut eg::Ui, p: Palette, app: &App) -> Option<Destination> {
             vec![
                 ("Find a channel or DM", w::shortcut("K")),
                 ("Open settings", w::shortcut(",")),
+                ("Toggle Streamer Mode", w::shortcut("Shift + Y")),
                 ("Back or forward", "Alt + Left / Right".into()),
                 ("Previous or next channel", "Alt + Up / Down".into()),
                 ("Jump to unread", "Alt + Shift + Up / Down".into()),
@@ -460,7 +481,9 @@ fn shortcuts(ui: &mut eg::Ui, p: Palette, app: &App) -> Option<Destination> {
             "Messages",
             vec![
                 ("Emoji picker", w::shortcut("E")),
+                ("Inbox and saved messages", w::shortcut("Shift + U")),
                 ("Paste image", w::shortcut("Shift + I")),
+                ("Take a screenshot", w::shortcut("Shift + P")),
                 ("New line", "Shift + Enter".into()),
                 ("Schedule message", w::shortcut("Enter")),
                 ("Commands", "/".into()),
@@ -573,6 +596,17 @@ impl Desktop {
     fn page(&mut self, ui: &mut eg::Ui, p: Palette) -> Option<Destination> {
         match self.options.page {
             Page::Account => return account(ui, p, &self.active, self.tray.available()),
+            Page::Chat => {
+                let before = self.prefs;
+                self.prefs.page(ui, p, &self.overlay.screenshot_error);
+                if before != self.prefs {
+                    self.prefs_error = self.prefs.save().is_err();
+                    ui.ctx().request_repaint();
+                }
+                if self.prefs_error {
+                    ui.colored_label(p.danger, "Couldn’t save chat settings on this device.");
+                }
+            }
             Page::Voice => self.active.voice_page(ui, p),
             Page::Notifications => {
                 self.notifications
@@ -693,7 +727,7 @@ impl Desktop {
                     });
                 });
                 inner.min.y = header.max.y + 2.;
-                if inner.height() > 375. || matches!(page, Page::Server(_)) {
+                if inner.height() > 405. || matches!(page, Page::Server(_)) {
                     let mut sub = region(
                         ui,
                         eg::Rect::from_min_size(inner.min, eg::vec2(inner.width(), 22.)),
@@ -773,6 +807,27 @@ impl Desktop {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn streaming_hides_account_and_server_pages_even_for_owners() {
+        let mut app = App {
+            connected: true,
+            ..Default::default()
+        };
+        app.access_rights.owner = true;
+        app.prefs.streamer = true;
+        assert!(Page::first(&app) == Page::Chat);
+        for page in Page::LOCAL {
+            assert_eq!(
+                page.visible(&app),
+                matches!(page, Page::Chat | Page::Voice | Page::Updates)
+            );
+        }
+        assert!(Section::ALL
+            .iter()
+            .all(|&section| !Page::Server(section).visible(&app)));
+        app.connected = false;
+        assert!(!Page::Voice.visible(&app));
+    }
     #[test]
     fn search_respects_live_rights_and_never_leaks_server_fields() {
         let (tx, _) = std::sync::mpsc::channel();

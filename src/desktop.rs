@@ -164,6 +164,8 @@ impl History {
     }
 }
 pub struct Desktop {
+    prefs: crate::preferences::Preferences,
+    prefs_error: bool,
     pub active: App,
     parked: HashMap<String, App>,
     current: String,
@@ -195,6 +197,8 @@ impl Desktop {
         };
         active.resume();
         Self {
+            prefs: crate::preferences::Preferences::load(),
+            prefs_error: false,
             active,
             current,
             saved,
@@ -240,6 +244,11 @@ impl Desktop {
         });
         let mut previous = std::mem::replace(&mut self.active, next);
         previous.applied = None;
+        previous.outbox.pause_sends();
+        previous.inbox.close();
+        previous.media.background(true);
+        self.active.media.background(false);
+        self.active.set_preferences(self.prefs);
         previous.password.clear();
         previous.devices.close();
         previous.player.stop();
@@ -290,9 +299,33 @@ impl Desktop {
         self.history = Default::default();
         self.save();
     }
+    fn apply_preferences(&mut self, ctx: &eg::Context) {
+        if self.prefs.streamer && !self.active.prefs.streamer {
+            // The settings panel can turn this on after chat was already
+            // drawn in the current pass. Don't present that frame.
+            ctx.request_discard("Enable Streamer Mode");
+            self.jump = Default::default();
+            self.join = Default::default();
+            self.forget = None;
+            self.options.private();
+            ctx.memory_mut(|m| m.close_popup());
+        }
+        self.active.set_preferences(self.prefs);
+        for app in self.parked.values_mut() {
+            app.set_preferences(self.prefs);
+        }
+    }
     fn poll(&mut self, ctx: &eg::Context) {
-        self.active.feedback.focused =
-            ctx.input(|i| i.focused) && ctx.memory(|m| m.top_modal_layer().is_none());
+        // Allow a user reading a DM, profile or inbox dialog to hide it
+        // immediately. Leave the shortcut recorder and settings in control.
+        if !self.settings && !self.active.board.open && w::command_shift(ctx, eg::Key::Y) {
+            self.prefs.streamer = !self.prefs.streamer;
+            self.prefs_error = self.prefs.save().is_err();
+        }
+        self.apply_preferences(ctx);
+        self.active.feedback.focused = ctx.input(|i| i.focused)
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+            && (!self.prefs.streamer || self.active.public_chat());
         self.active.pump(ctx);
         self.active.voice_keys(ctx, true);
         let in_voice =
@@ -521,7 +554,7 @@ impl Desktop {
         let maximized = ctx.input(|s| s.viewport().maximized.unwrap_or(false));
         let mut delta = 0;
         let mac = cfg!(target_os = "macos");
-        let hot = ctx.memory(|m| m.top_modal_layer().is_none());
+        let hot = !self.prefs.streamer && ctx.memory(|m| m.top_modal_layer().is_none());
         if hot
             && self.active.connected
             && !self.jump.open
@@ -586,12 +619,13 @@ impl Desktop {
                 header.spacing_mut().item_spacing.x = 1.;
                 for (step, g, name) in [(-1, i::ARROW_LEFT, "Back"), (1, i::ARROW_RIGHT, "Forward")]
                 {
-                    if header
-                        .add_enabled_ui(self.history.can(step), |ui| {
-                            w::tool_at(ui, p, g, name, false, 27., 16., p.muted)
-                        })
-                        .inner
-                        .clicked()
+                    if !self.prefs.streamer
+                        && header
+                            .add_enabled_ui(self.history.can(step), |ui| {
+                                w::tool_at(ui, p, g, name, false, 27., 16., p.muted)
+                            })
+                            .inner
+                            .clicked()
                     {
                         delta = step
                     }
@@ -640,6 +674,7 @@ impl Desktop {
                     self.settings = true
                 }
                 if self.active.connected
+                    && !self.prefs.streamer
                     && !small
                     && w::tool_at(
                         &mut controls,
@@ -681,6 +716,31 @@ impl Desktop {
                     (rect.width() * 0.34).min(416.)
                 };
                 let search = eg::Rect::from_center_size(center, eg::vec2(width, 26.));
+                if self.prefs.streamer {
+                    let button = ui.interact(search, ui.id().with("streamer"), eg::Sense::click());
+                    ui.painter().rect_filled(search, 7, p.active);
+                    w::icon(
+                        ui.painter(),
+                        search.center() - eg::vec2(56., 0.),
+                        i::EYE_OFF,
+                        16.,
+                        p.accent,
+                    );
+                    ui.painter().text(
+                        search.center() + eg::vec2(9., 0.),
+                        eg::Align2::CENTER_CENTER,
+                        "Streamer Mode",
+                        eg::FontId::proportional(13.),
+                        p.text,
+                    );
+                    if w::hand(button)
+                        .on_hover_text("Chat & privacy settings")
+                        .clicked()
+                    {
+                        self.active.nav.settings = true;
+                    }
+                    return;
+                }
                 let r = ui.interact(search, ui.id().with("quick"), eg::Sense::click());
                 ui.painter()
                     .rect_filled(search, 7, if r.hovered() { p.hover } else { p.nav });
@@ -763,11 +823,15 @@ impl Desktop {
                             p.danger,
                         )
                         .clicked();
-                        jump = w::hand(ui.link(format!(
-                            "Return to voice  ·  {}  /  {}",
-                            preview(&app.nav.server, 16),
-                            preview(&call.name, 22)
-                        )))
+                        jump = w::hand(ui.link(if self.prefs.streamer {
+                            "Return to voice".into()
+                        } else {
+                            format!(
+                                "Return to voice  ·  {}  /  {}",
+                                preview(&app.nav.server, 16),
+                                preview(&call.name, 22)
+                            )
+                        }))
                         .clicked();
                         if end {
                             app.call = None
@@ -937,6 +1001,95 @@ impl Desktop {
         }
     }
 
+    fn reminder_notice(&mut self, ctx: &eg::Context, p: Palette) {
+        if self.prefs.streamer || self.active.inbox.open() {
+            return;
+        }
+        let Some(owner) = std::iter::once(&mut self.active)
+            .chain(self.parked.values_mut())
+            .find(|a| {
+                a.connected && a.retry.is_none() && a.identity["status"] != "dnd" && a.inbox.due()
+            })
+        else {
+            return;
+        };
+        let mut view = false;
+        eg::TopBottomPanel::top("reminder-due")
+            .frame(
+                eg::Frame::new()
+                    .fill(p.active)
+                    .inner_margin(eg::Margin::symmetric(10, 4)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(w::glyph(i::BELL, 17., p.accent));
+                    ui.label(bold("Message reminder", 13.).color(p.text));
+                    ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                        if w::tool(ui, p, i::CHECK, "Mark reminder done", false).clicked() {
+                            owner.inbox.complete(false);
+                        }
+                        if w::tool(ui, p, i::CLOCK_3, "Snooze for 10 minutes", false).clicked() {
+                            owner.inbox.complete(true);
+                        }
+                        view = w::hand(ui.button("View")).clicked();
+                    });
+                });
+            });
+        if view {
+            let host = owner.host.clone();
+            self.switch(host);
+            self.active.open_inbox(true);
+        }
+    }
+    fn audio_notice(&mut self, ctx: &eg::Context, p: Palette) {
+        let Some((app, audio, reason)) = std::iter::once(&self.active)
+            .chain(self.parked.values())
+            .find_map(|app| {
+                let audio = &app.call.as_ref()?.audio;
+                Some((app, audio, audio.device_notice()?))
+            })
+        else {
+            return;
+        };
+        let fault = audio.unavailable();
+        let tint = if fault { p.danger } else { p.success };
+        let deaf = audio.deaf.load(std::sync::atomic::Ordering::Relaxed);
+        let mut open = false;
+        eg::TopBottomPanel::top("audio-notice")
+            .frame(
+                eg::Frame::new()
+                    .fill(p.active)
+                    .inner_margin(eg::Margin::symmetric(10, 4)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(w::glyph(i::MIC_OFF, 17., tint));
+                    ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                        if !fault && w::tool(ui, p, i::X, "Dismiss", false).clicked() {
+                            audio.dismiss_device_notice();
+                        }
+                        open = w::hand(ui.button("Devices")).clicked();
+                        let state = if deaf {
+                            "Mic muted · Deafened"
+                        } else {
+                            "Mic muted"
+                        };
+                        let text = if ui.available_width() < 330. {
+                            format!("{reason}\n{state}")
+                        } else {
+                            format!("{reason}  ·  {state}")
+                        };
+                        ui.with_layout(eg::Layout::left_to_right(eg::Align::Center), |ui| {
+                            ui.add(eg::Label::new(bold(text, 13.).color(tint)).wrap());
+                        });
+                    });
+                });
+            });
+        if open {
+            self.switch(app.host.clone());
+            self.active.open_audio_devices();
+        }
+    }
     fn incoming_call(&mut self, ctx: &eg::Context, p: Palette) {
         let mut apps = std::iter::once(&self.active).chain(self.parked.values());
         let Some((app, ring)) = apps.find_map(|a| a.feedback.incoming().map(|r| (a, r))) else {
@@ -1145,14 +1298,39 @@ impl eframe::App for Desktop {
             self.active.applied = Some(p);
         }
         self.bar(ctx, p);
-        self.incoming_call(ctx, p);
-        self.rail(ctx, p);
+        self.audio_notice(ctx, p);
+        self.reminder_notice(ctx, p);
+        if !self.prefs.streamer {
+            self.incoming_call(ctx, p);
+            self.rail(ctx, p);
+        }
         self.active.nav.other_voice = self.parked.values().any(|app| app.call.is_some());
         self.active.window_handle = crate::voice::screen::ui::parent(frame);
+        let owner = if self.active.call.is_some() || self.active.board.practice() {
+            &self.active
+        } else {
+            self.parked
+                .values()
+                .find(|a| a.call.is_some())
+                .unwrap_or(&self.active)
+        };
+        if self.overlay.screenshot(ctx, &self.active, owner)
+            && !self.settings
+            && !self.jump.open
+            && !self.join.open
+        {
+            self.active.begin_screenshot(ctx);
+        }
         self.active.render(ctx);
-        self.quick_switch(ctx, p);
-        self.server_dialog(ctx, p);
+        if !self.prefs.streamer {
+            self.quick_switch(ctx, p);
+            self.server_dialog(ctx, p);
+        }
         self.settings(ctx, p);
+        if self.prefs != self.active.prefs {
+            self.apply_preferences(ctx);
+            ctx.request_repaint();
+        }
         if self.updates.installing() && ctx.input(|s| s.viewport().close_requested()) {
             ctx.send_viewport_cmd(eg::ViewportCommand::CancelClose)
         }
@@ -1179,14 +1357,19 @@ impl eframe::App for Desktop {
             ctx.send_viewport_cmd(eg::ViewportCommand::Focus);
             if let Some(call) = &mut self.active.call {
                 match action {
-                    crate::game::Return::Share if call.screen.has_streams => {
+                    crate::game::Return::Share
+                        if call.screen.has_streams && !self.prefs.streamer =>
+                    {
                         call.screen
                             .choose(ctx, crate::voice::screen::ui::parent(frame));
                     }
-                    crate::game::Return::Sounds if self.active.addons.wheel() => {
+                    crate::game::Return::Sounds
+                        if self.active.addons.wheel() && !self.prefs.streamer =>
+                    {
                         self.active.board.open_list()
                     }
-                    crate::game::Return::Clip => self.active.call_clip(),
+                    crate::game::Return::Clip if !self.prefs.streamer => self.active.call_clip(),
+                    crate::game::Return::Devices => self.active.open_audio_devices(),
                     _ => {}
                 }
             }

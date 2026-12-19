@@ -1,8 +1,11 @@
 //! A call owns its audio devices, encoder and WebRTC peers. All signalling
 //! travels on the authenticated Haven connection, outside the plugin runtime.
 pub mod audio;
+mod devices;
 pub mod effects;
 mod levels;
+mod mix;
+pub use mix::Playback;
 mod replay;
 pub use levels::Level;
 mod peer;
@@ -18,7 +21,7 @@ use crate::{
 use audio::{Block, Controls, FRAME, RATE};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
         mpsc::Sender,
@@ -58,6 +61,7 @@ type Status = Arc<Mutex<Snapshot>>;
 #[serde(default)]
 pub struct Devices {
     pub input: process::Input,
+    pub playback: Playback,
     pub mic: String,
     pub output: String,
     /// An initial state only. Keep the older on-disk name so returning
@@ -80,7 +84,7 @@ impl Devices {
         }
     }
 }
-type Clip = Arc<Mutex<VecDeque<f32>>>;
+type Clip = Arc<Mutex<Option<mix::Sound>>>;
 pub struct Voice {
     pub panel: crate::game::Pin,
     pub code: String,
@@ -101,6 +105,7 @@ impl Drop for Voice {
         self.audio.enable_clips(false);
         self.screen.stop();
         if !self.audio.stop.swap(true, Relaxed) {
+            self.audio.recovery.wake();
             self.wire.send("voice-leave", json!({}));
         }
         let _ = self.save_levels();
@@ -138,6 +143,7 @@ impl Voice {
             channel["streams_enabled"] != 0 && channel["streams_enabled"] != false,
         );
         let audio = Arc::new(Controls::default());
+        audio.configure(devices.playback);
         let levels = levels::Levels::load(&host, local_id);
         audio.mixer.lock().unwrap().levels = levels;
         audio.volume.store(volume.min(200), Relaxed);
@@ -207,15 +213,31 @@ impl Voice {
         v
     }
     pub fn apply(&self, devices: &Devices, volume: u32, reopen: bool) {
+        self.audio.configure(devices.playback);
         self.audio.volume.store(volume.min(200), Relaxed);
         self.audio.push_mode.store(devices.input.push, Relaxed);
         *self.audio.input.lock().unwrap() = devices.input;
         if reopen {
-            *self.audio.switch.lock().unwrap() = Some(devices.clone())
+            *self.audio.switch.lock().unwrap() = Some(devices.clone());
+            self.audio.recovery.wake();
         }
     }
     pub fn joined(&self) -> bool {
         self.state.lock().unwrap().joined
+    }
+    pub fn error(&self) -> Option<String> {
+        let state = self.state.lock().unwrap();
+        (!state.error.is_empty()).then(|| state.error.clone())
+    }
+    pub fn connection_hint(&self) -> String {
+        let state = self.state.lock().unwrap();
+        if !state.warning.is_empty() {
+            state.warning.clone()
+        } else if state.relay {
+            "Relayed audio".into()
+        } else {
+            "Peer audio".into()
+        }
     }
     pub fn snapshot(&self) -> Snapshot {
         self.state.lock().unwrap().clone()
@@ -226,46 +248,63 @@ impl Voice {
         guard
     }
     pub fn mute(&self, yes: bool) {
-        if !yes && self.audio.private() {
+        if !yes && !self.audio.can_unmute() {
             return;
         }
         self.audio.mute.store(yes, Relaxed);
-        if yes {
-            self.stop_sound()
+        if !yes && !self.audio.can_unmute() {
+            self.audio.mute.store(true, Relaxed);
+            return;
         }
+        if yes {
+            self.audio.hold(false);
+            self.stop_sound()
+        } else {
+            self.audio.dismiss_device_notice();
+        }
+        self.audio.recovery.wake();
         self.wire
             .send("voice-mute-state", json!({"muted":self.audio.silent()}));
     }
     pub fn deafen(&self, yes: bool) {
         self.audio.deaf.store(yes, Relaxed);
         if yes {
+            self.audio.hold(false);
+            self.audio.speech.clear();
             self.stop_sound();
             self.audio.mixer.lock().unwrap().clear()
         }
+        self.audio.recovery.wake();
         self.wire
             .send("voice-deafen-state", json!({"deafened":yes}));
         self.wire
             .send("voice-mute-state", json!({"muted":self.audio.silent()}));
     }
     pub fn stop_sound(&self) {
-        self.clip.lock().unwrap().clear();
-        self.audio.mixer.lock().unwrap().preview.clear()
+        self.clip.lock().unwrap().take();
+        let mut mixer = self.audio.mixer.lock().unwrap();
+        mixer.board = None;
+        mixer.preview.clear()
     }
     pub fn play(&self, pcm: Vec<f32>) -> bool {
         if self.audio.silent() || !self.joined() {
             return false;
         }
-        self.audio.mixer.lock().unwrap().preview = pcm.clone().into();
-        *self.clip.lock().unwrap() = pcm.into();
+        let sound = self.audio.speech.sound(pcm);
+        self.audio.mixer.lock().unwrap().board = Some(sound.clone());
+        *self.clip.lock().unwrap() = Some(sound);
         true
     }
-    pub fn speaking(&self, id: i64, snap: &Snapshot) -> bool {
+    pub fn speaking(&self, id: i64) -> bool {
         if id == self.wire.local_id {
             return !self.audio.silent() && self.audio.speaking.load(Relaxed);
         }
         // Real decoded audio sustains the ring. The short server hint covers
         // the start of a phrase, even if the first packets arrive late.
-        snap.last_sound
+        self.state
+            .lock()
+            .unwrap()
+            .last_sound
             .get(&id)
             .is_some_and(|t| t.elapsed() < Duration::from_millis(390))
             || self
@@ -376,9 +415,8 @@ impl Worker {
         let (capture, mut frames) = mpsc::channel::<Block>(5);
         let mut processor = process::Processor::default();
         let mut was_silent = self.audio.silent();
-        let mut mic = None;
-        let mut speaker = None;
         let mut speaking = false;
+        let mut speech_hold = 0;
         let mut last_voice = Instant::now() - Duration::from_secs(1);
         let mut activity = last_voice;
         let mut ticks = tokio::time::interval(Duration::from_millis(20));
@@ -401,9 +439,8 @@ impl Worker {
                         "voice-existing-users"=>{
                             let rate=data["voiceBitrate"].as_i64().filter(|v|*v>0).unwrap_or(48).clamp(6,256);
                             let _=encoder.set_bitrate(opus::Bitrate::Bits(rate as i32*1000));
-                            if !simulation&&speaker.is_none(){
-                                speaker=audio::output(self.audio.clone(),&self.devices.output).ok();
-                                self.audio.output_fault.store(speaker.is_none(),Relaxed);
+                            if !simulation&&!joined{
+                                devices::start(self.audio.clone(),&self.devices,capture.clone())?;
                             }
                             joined=true;
                             self.state.lock().unwrap().joined=true;
@@ -431,53 +468,37 @@ impl Worker {
                         if start.elapsed()>Duration::from_secs(12){return Err("Haven did not confirm the voice join.".into())}
                         continue
                     }
-                    let requested=self.audio.switch.lock().unwrap().take();
-                    if let Some(devices)=requested{
-                        if !simulation{
-                            if self.devices.mic!=devices.mic||self.audio.mic_fault.load(Relaxed){
-                                drop(mic.take());
-                                while frames.try_recv().is_ok(){}
-                                self.audio.mic_fault.store(false,Relaxed);
-                                processor=process::Processor::default();
-                            }
-                            if self.devices.output!=devices.output||self.audio.output_fault.load(Relaxed){
-                                drop(speaker.take());
-                                self.audio.output_fault.store(false,Relaxed);
-                                speaker=audio::output(self.audio.clone(),&devices.output).ok();
-                                if speaker.is_none(){self.audio.output_fault.store(true,Relaxed)}
-                            }
-                        }
-                        self.devices=devices;
+                    if self.audio.recovery.interrupted() {
+                        self.audio.hold(false);
+                        self.audio.speech.clear();
+                        speech_hold=0;
+                        last_voice=Instant::now()-Duration::from_secs(1);
+                        self.clip.lock().unwrap().take();
+                        self.audio.mixer.lock().unwrap().clear();
+                        self.wire.send("voice-deafen-state",json!({"deafened":self.audio.deaf.load(Relaxed)}));
+                    }
+                    if self.audio.recovery.reset_capture(){
+                        while frames.try_recv().is_ok(){}
+                        processor=process::Processor::default();
                     }
                     let silent=self.audio.silent();
                     if silent!=was_silent{
                         self.wire.send("voice-mute-state",json!({"muted":silent}));
                         was_silent=silent;
                     }
-                    if silent {
-                        if mic.take().is_some(){while frames.try_recv().is_ok(){}}
-                    } else if mic.is_none()&&!simulation{
-                        match audio::input(self.audio.clone(),capture.clone(),&self.devices.mic){
-                            Ok(stream)=>mic=Some(stream),
-                            Err(_)=>{
-                                self.audio.mic_fault.store(true,Relaxed);
-                                self.wire.send("voice-mute-state",json!({"muted":true}));
-                            }
-                        }
-                    }
+                    if silent {while frames.try_recv().is_ok(){}}
                     let mut frame=frames.try_recv().unwrap_or([0.;FRAME]);
                     #[cfg(test)]
                     if simulation{for (i,x) in frame.iter_mut().enumerate(){*x=0.15*(std::f32::consts::TAU*500.*i as f32/RATE as f32).sin()}}
                     processor.render(&mut frame,&self.audio,false);
+                    let mut level=mix::rms(&frame);
+                    self.audio.speech.tick(level,&mut speech_hold);
                     if self.audio.silent(){
                         frame.fill(0.);
+                        level=0.;
                     }else if let Ok(mut sound)=self.clip.try_lock(){
-                        for x in &mut frame{
-                            let Some(extra)=sound.pop_front() else{break};
-                            *x=(*x+extra).clamp(-1.,1.);
-                        }
+                        if mix::Sound::mix(&mut sound,&mut frame){level=mix::rms(&frame);}
                     }
-                    let level=(frame.iter().map(|x|x*x).sum::<f32>()/FRAME as f32).sqrt();
                     self.audio.level.store((level*500.).min(100.) as u32,Relaxed);
                     if level>0.012{
                         last_voice=Instant::now();
@@ -495,8 +516,6 @@ impl Worker {
                 }
             }
         }
-        drop(mic);
-        drop(speaker);
         room.close().await;
         Ok(())
     }

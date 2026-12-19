@@ -1,4 +1,4 @@
-use super::{bytes_label, Editor, Edits, Original, Tool};
+use super::{Editor, Edits, Original, Tool};
 use crate::{
     eg, icons as i,
     theme::{bold, Palette},
@@ -170,18 +170,15 @@ impl Editor {
                 let screen = ctx.screen_rect().size();
                 ui.set_width((screen.x - 76.).clamp(384., 878.));
                 ui.horizontal(|ui| {
-                    ui.label(bold("Edit image", 21.));
-                    let dims = source.pixels.dimensions();
-                    ui.label(
-                        R::new(format!(
-                            "{} × {}  ·  {}",
-                            dims.0,
-                            dims.1,
-                            bytes_label(source.size)
-                        ))
-                        .color(p.muted)
-                        .size(12.),
-                    );
+                    ui.label(bold(
+                        if source.size.is_none() {
+                            "Edit screenshot"
+                        } else {
+                            "Edit image"
+                        },
+                        21.,
+                    ));
+                    ui.label(R::new(source.description()).color(p.muted).size(12.));
                     ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
                         cancel = w::tool(ui, p, i::X, "Discard changes", false).clicked()
                     });

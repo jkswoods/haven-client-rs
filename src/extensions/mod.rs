@@ -1,7 +1,7 @@
 pub mod catalog;
 pub mod runtime;
 mod ui;
-use crate::{configuration, flag, s, theme::Palette, App};
+use crate::{configuration, s, theme::Palette, App};
 use catalog::{Item, Kind, Layout, Origin};
 use runtime::Process;
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,6 @@ use std::{
     fs,
     path::PathBuf,
     sync::mpsc,
-    time::{Duration, Instant},
 };
 
 fn digest(b: &str) -> String {
@@ -54,14 +53,11 @@ pub struct Manager {
     pub draft: String,
     ask: Option<String>,
     snapshot: Value,
-    last_tick: Option<Instant>,
+    pub wake: crate::connection::Wake,
     pub dirty: bool,
     review: bool,
 }
 impl Manager {
-    pub fn working(&self) -> bool {
-        !self.loading.is_empty() || !self.scripts.is_empty() || self.open
-    }
     pub fn start(&mut self, host: &str, user: &str) {
         self.host = host.into();
         self.path = configuration()
@@ -95,8 +91,10 @@ impl Manager {
         for themes in [true, false] {
             let host = self.host.clone();
             let tx = tx.clone();
+            let wake = self.wake.clone();
             std::thread::spawn(move || {
                 let _ = tx.send(Loaded::List(catalog::server_items(&host, themes)));
+                wake.request();
             });
         }
     }
@@ -177,12 +175,14 @@ impl Manager {
             let file = item.file.clone();
             let host = self.host.clone();
             let key = key.to_owned();
+            let wake = self.wake.clone();
             std::thread::spawn(move || {
                 let _ = tx.send(Loaded::Source(
                     key,
                     catalog::download(&host, &file),
                     restoring,
                 ));
+                wake.request();
             });
         }
     }
@@ -203,7 +203,7 @@ impl Manager {
         let hash = digest(source);
         let first = json!({"name":item.file.trim_end_matches(".plugin.js"),"source":source,
         "snapshot":self.snapshot,"data":self.prefs.data.get(key)});
-        match Process::start(first) {
+        match Process::start(first, self.wake.clone()) {
             Ok(proc) => {
                 self.scripts.insert(key.into(), proc);
                 self.prefs.enabled.insert(key.into(), hash);
@@ -261,18 +261,9 @@ impl Manager {
                 }
             }
         }
-        let tick = self
-            .last_tick
-            .is_none_or(|t| t.elapsed() >= Duration::from_millis(500));
-        if tick {
-            self.last_tick = Some(Instant::now())
-        }
         let mut broken = vec![];
         let mut changed = false;
         for (key, proc) in &mut self.scripts {
-            if tick {
-                proc.send(json!({}))
-            }
             loop {
                 match proc.rx.try_recv() {
                     Ok(result) => {
@@ -325,14 +316,8 @@ impl Manager {
 fn channel(c: &Value) -> Value {
     json!({"id":c["id"],"name":c["name"],"topic":c["topic"]})
 }
-fn visible(c: &Value) -> bool {
-    c["code"].is_string()
-        && !flag(c, "is_dm")
-        && !flag(c, "is_private")
-        && !flag(c, "is_group")
-        && !flag(c, "encrypted")
-        && !flag(c, "e2e_enabled")
-        && !flag(c, "is_nsfw")
+fn visible(c: &Value, channels: &[Value]) -> bool {
+    c["code"].is_string() && crate::chat::public_channel(c, channels)
 }
 fn message(m: &Value) -> Value {
     json!({"id":m["id"],"username":m["username"],"content":s(m,"content").chars().take(4000).collect::<String>(),"created_at":crate::time_ui::iso(s(m,"created_at"))})
@@ -359,7 +344,7 @@ impl App {
             return;
         }
         self.addons.dirty = true;
-        if !visible(&self.active) || data["channelCode"] != self.active["code"] {
+        if !visible(&self.active, &self.channels) || data["channelCode"] != self.active["code"] {
             return;
         }
         let body = match event {
@@ -383,9 +368,11 @@ impl App {
         }
     }
     pub fn sync_extensions(&mut self) {
-        if self.addons.dirty {
+        if self.addons.dirty
+            && (self.addons.open || self.addons.enabled() || !self.addons.prefs.enabled.is_empty())
+        {
             self.addons.dirty = false;
-            let public = visible(&self.active);
+            let public = visible(&self.active, &self.channels);
             let rows = if public {
                 self.messages
                     .iter()
@@ -399,7 +386,7 @@ impl App {
             let channels = self
                 .channels
                 .iter()
-                .filter(|c| visible(c))
+                .filter(|c| visible(c, &self.channels))
                 .take(150)
                 .map(channel)
                 .collect::<Vec<_>>();
@@ -409,6 +396,10 @@ impl App {
                 proc.send(json!({"snapshot":snapshot,"event":"message-history","payload":{"messages":snapshot["messages"]}}));
             }
             self.addons.snapshot = snapshot;
+        } else if self.addons.dirty {
+            // Keep dirty set. Opening the library or restoring a script will
+            // build a fresh snapshot before it needs to read the channel.
+            self.addons.snapshot = Value::Null;
         }
         self.addons.update();
     }
@@ -417,12 +408,12 @@ impl App {
 #[test]
 fn snapshots_hide_private_fields() {
     let mut ch = json!({"code":"secret","name":"Group","id":3,"is_dm":1});
-    assert!(!visible(&ch));
+    assert!(!visible(&ch, &[]));
     ch["is_dm"] = json!(0);
     ch["is_private"] = json!(true);
-    assert!(!visible(&ch));
+    assert!(!visible(&ch, &[]));
     ch["is_private"] = json!(false);
-    assert!(visible(&ch));
+    assert!(visible(&ch, &[]));
     assert!(channel(&ch)["code"].is_null());
     assert!(message(&json!({"content":"hi","token":"secret"}))["token"].is_null());
 }
@@ -439,6 +430,7 @@ fn plugins_see_neither_expiring_nor_burn_after_reading_text() {
         ..Default::default()
     };
     app.addons.dirty = true;
+    app.addons.open = true;
     app.sync_extensions();
     let posts = app.addons.snapshot["messages"].as_array().unwrap();
     assert_eq!(posts.len(), 1);

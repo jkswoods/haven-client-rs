@@ -168,6 +168,12 @@ pub enum Pending {
     },
 }
 impl Pending {
+    pub(crate) fn resident_bytes(&self) -> usize {
+        match self {
+            Self::Disk(_) => 0,
+            Self::Pasted(v) | Self::Note(v) | Self::Edited { bytes: v, .. } => v.len(),
+        }
+    }
     pub fn bytes(&self) -> Result<Vec<u8>, String> {
         match self {
             Self::Disk(path) => read(path),
@@ -465,6 +471,7 @@ impl App {
                         .and_then(|_| self.protect(&mut payload).map_err(Into::into))
                     {
                         Ok(()) => {
+                            self.outbox.finish_upload(true);
                             let file = self.files.uploading.take();
                             let content = self
                                 .files
@@ -487,13 +494,18 @@ impl App {
     }
     pub fn return_upload(&mut self) {
         if let Some((code, content)) = self.files.backup.take() {
-            self.restore_delivery(&code, self.files.delivery);
             // Dropping the receiver prevents a late HTTP result from posting
             // the file after the socket has gone away.
             if self.files.active.take().is_some() {
                 self.files.note = "Upload interrupted. Review the draft before sending.".into();
             }
             let file = self.files.uploading.take();
+            if self.outbox.finish_upload(false) {
+                // An undoable upload keeps its own original draft. Never merge
+                // its text, delivery options or file into a newer composition.
+                return;
+            }
+            self.restore_delivery(&code, self.files.delivery);
             let here = self.active["code"] == code;
             let draft = if here {
                 &mut self.draft

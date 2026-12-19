@@ -85,7 +85,7 @@ impl Process {
     pub fn send(&self, value: Value) {
         let _ = self.tx.try_send(value);
     }
-    pub fn start(first: Value) -> Result<Self, String> {
+    pub fn start(first: Value, wake: crate::connection::Wake) -> Result<Self, String> {
         let mut cmd =
             Command::new(std::env::current_exe().map_err(|_| "Cannot locate plugin host.")?);
         cmd.arg("--plugin-worker")
@@ -108,7 +108,23 @@ impl Process {
         let (res, rx) = mpsc::sync_channel(8);
         let (finished, done) = mpsc::channel();
         std::thread::spawn(move || {
-            while let Ok(msg) = requests.recv() {
+            // Timers belong to the plugin. Idle workers sleep until a real
+            // request, without a 500 ms tick through every server window.
+            let mut timer = None;
+            let mut previous = Value::Null;
+            loop {
+                let msg = if let Some(wait) = timer {
+                    match requests.recv_timeout(wait) {
+                        Ok(msg) => msg,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => json!({}),
+                    }
+                } else {
+                    let Ok(msg) = requests.recv() else {
+                        break;
+                    };
+                    msg
+                };
                 if finished.send(false).is_err() {
                     break;
                 }
@@ -125,16 +141,31 @@ impl Process {
                 if finished.send(true).is_err() {
                     break;
                 }
-                let Ok(val) = serde_json::from_str(&line) else {
+                let Ok(mut val) = serde_json::from_str::<Value>(&line) else {
                     break;
                 };
-                if res.send(val).is_err() {
-                    break;
+                timer = val
+                    .get_mut("next")
+                    .and_then(|v| v.take().as_u64())
+                    .map(|ms| Duration::from_millis(ms.clamp(50, 86_400_000)));
+                let transient =
+                    val["data"].is_object() || val["notice"] != "" || val["draft"] != "";
+                // A snapshot resets the channel's badges on the UI thread.
+                // Even an identical reply must repopulate them. Only suppress
+                // duplicate background work, such as an idle timer tick.
+                if msg.get("snapshot").is_some() || transient || val != previous {
+                    previous = if transient { Value::Null } else { val.clone() };
+                    if res.send(val).is_err() {
+                        break;
+                    }
+                    wake.request();
                 }
                 if msg["stop"] == true {
                     break;
                 }
             }
+            drop(res);
+            wake.request();
         });
         std::thread::spawn(move || {
             while let Ok(start) = done.recv() {
@@ -185,4 +216,16 @@ mod tests {
             .unwrap()
             .is_empty());
     }
+}
+
+#[test]
+fn idle_plugins_have_no_timer_and_active_ones_report_their_own_deadline() {
+    let e = Engine::new().unwrap();
+    let first=e.evaluate(&json!({"source":"function start(){ window.handle=setInterval(()=>{}, 5000); }","snapshot":{"messages":[]}}).to_string()).unwrap();
+    assert!((1..=5000).contains(&first["next"].as_u64().unwrap()));
+    let e = Engine::new().unwrap();
+    let idle = e
+        .evaluate(&json!({"source":"function start(){}","snapshot":{"messages":[]}}).to_string())
+        .unwrap();
+    assert!(idle["next"].is_null());
 }

@@ -51,14 +51,14 @@ fn trim_link(t: &str) -> &str {
         v = next;
     }
 }
-fn plain<'a>(media: &Media, s: &'a str, out: &mut Vec<Span<'a>>) {
+fn plain<'a>(media: Option<&Media>, s: &'a str, out: &mut Vec<Span<'a>>) {
     if s.is_empty() {
         return;
     }
-    if s.is_ascii() {
+    let Some(media) = media.filter(|_| !s.is_ascii()) else {
         out.push(Span::Plain(s));
         return;
-    }
+    };
     let mut at = 0;
     for (n, g) in s.grapheme_indices(true) {
         if !g.is_ascii() && emoji::known(media, g) {
@@ -73,7 +73,7 @@ fn plain<'a>(media: &Media, s: &'a str, out: &mut Vec<Span<'a>>) {
         out.push(Span::Plain(&s[at..]));
     }
 }
-fn parse<'a>(media: &Media, text: &'a str, editing: bool) -> Vec<Span<'a>> {
+fn parse<'a>(media: Option<&Media>, text: &'a str, editing: bool) -> Vec<Span<'a>> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(concat!(
@@ -106,7 +106,7 @@ fn parse<'a>(media: &Media, text: &'a str, editing: bool) -> Vec<Span<'a>> {
             {
                 Span::Italic(&value[1..value.len() - 1])
             }
-            b':' | b'<' if emoji::known(media, value) => Span::Emoji(value),
+            b':' | b'<' if media.is_some_and(|m| emoji::known(m, value)) => Span::Emoji(value),
             b'h' | b'H' => {
                 let url = trim_link(value);
                 if media::external(url).is_none() {
@@ -141,6 +141,34 @@ fn parse<'a>(media: &Media, text: &'a str, editing: bool) -> Vec<Span<'a>> {
     }
     plain(media, &text[at..], &mut out);
     out
+}
+
+/// Reuse chat's markup rules in the single-line inbox. Do not load emoji
+/// images, enable links or reveal a spoiler in an otherwise public message.
+pub(crate) fn excerpt(body: &str) -> String {
+    if body.contains("||") || body.contains("spoiler-img:") {
+        return "Spoiler".into();
+    }
+    if !body.contains(['*', '_', '`', '~']) {
+        return crate::chat::preview(body, 150);
+    }
+    let short = crate::chat::preview(body, 320);
+    let mut text = String::with_capacity(short.len());
+    for span in parse(None, &short, false) {
+        text.push_str(match span {
+            Span::Plain(t)
+            | Span::Mention(t)
+            | Span::Link(t, _)
+            | Span::Emoji(t)
+            | Span::Code(t)
+            | Span::Strong(t)
+            | Span::Italic(t)
+            | Span::Strike(t)
+            | Span::Timestamp(t) => t,
+            Span::Spoiler(_) => "Spoiler",
+        });
+    }
+    crate::chat::preview(&text, 150)
 }
 
 enum Overlay {
@@ -184,7 +212,7 @@ pub fn layout(
     width: f32,
     editing: bool,
 ) -> (Arc<eg::Galley>, Decor) {
-    let spans = parse(media, text, editing);
+    let spans = parse(Some(media), text, editing);
     let large = !editing
         && spans.iter().filter(|s| matches!(s, Span::Emoji(_))).count() <= 6
         && spans.iter().all(|s| {
@@ -291,6 +319,9 @@ impl Decor {
         clip: eg::Rect,
         active: bool,
     ) {
+        if self.sections.iter().all(Option::is_none) {
+            return;
+        }
         let clip = clip.intersect(ui.clip_rect());
         for (n, row) in galley.rows.iter().enumerate() {
             let bounds = row.rect.translate(pos.to_vec2());
@@ -370,7 +401,7 @@ mod tests {
     #[test]
     fn parsing_preserves_graphemes_and_suppression() {
         let m = Media::default();
-        let result=parse(&m,"Hello 👋🏽👨‍👩‍👧‍👦 :heart: <https://example.org/no> (https://example.org/post_(1)). `https://example.org/a`",false);
+        let result=parse(Some(&m),"Hello 👋🏽👨‍👩‍👧‍👦 :heart: <https://example.org/no> (https://example.org/post_(1)). `https://example.org/a`",false);
         assert_eq!(
             result
                 .iter()

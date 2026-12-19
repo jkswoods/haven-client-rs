@@ -367,6 +367,63 @@ fn native_voice_round_trip() {
         }
         println!("Remote {preset:?} {expected} Hz measured {level:.3}");
     }
+    // Separate tones let us check the *received* soundboard volume even
+    // while the 500 Hz synthetic mic is speaking. No OS device is opened.
+    let clip = (0..48_000 * 6)
+        .map(|i| 0.24 * (std::f32::consts::TAU * (i % 48) as f32 / 48.).sin())
+        .collect();
+    let received = |listener: &Endpoint, hz: f32| {
+        let samples = listener
+            .voice
+            .audio
+            .mixer
+            .lock()
+            .unwrap()
+            .loopback_samples();
+        assert!(samples.len() >= 1920);
+        let mut energy = 0.;
+        for frame in samples.as_chunks::<960>().0 {
+            let (mut re, mut im) = (0., 0.);
+            for (i, x) in frame.iter().enumerate() {
+                let (s, c) = (std::f32::consts::TAU * hz * i as f32 / 48_000.).sin_cos();
+                re += x * c;
+                im += x * s;
+            }
+            energy += re.hypot(im);
+        }
+        energy / samples.len() as f32
+    };
+    b.voice.mute(true);
+    assert!(a.voice.play(clip));
+    a.pump_for(&mut b, 1000, false);
+    let full = received(&b, 1000.);
+    assert!(
+        full > 0.075,
+        "No unducked clip reached the listener: {full}"
+    );
+    b.voice.mute(false);
+    a.pump_for(&mut b, 600, false);
+    let remote = received(&b, 1000.) / full;
+    assert!(
+        (0.15..0.40).contains(&remote),
+        "Remote speech ratio {remote}"
+    );
+    b.voice.mute(true);
+    a.pump_for(&mut b, 1000, false);
+    assert!(received(&b, 1000.) / full > 0.8, "Clip did not recover");
+    a.pump_for(&mut b, 640, true);
+    let local = received(&b, 1000.) / full;
+    assert!((0.15..0.40).contains(&local), "Mic speech ratio {local}");
+    assert!(received(&b, 500.) > 0.04, "The mic was also attenuated");
+    prefs.playback.duck_soundboard = false;
+    a.voice.apply(&prefs, 65, false);
+    a.pump_for(&mut b, 790, true);
+    let off = received(&b, 1000.) / full;
+    assert!(off > 0.8, "Disabling ducking did not restore full level");
+    println!("Received clip gain during remote speech {remote:.2}, mic speech {local:.2}, disabled {off:.2}");
+    a.voice.stop_sound();
+    b.voice.mute(false);
+    prefs.playback.duck_soundboard = true;
     prefs.input.effect.preset = Preset::Robot;
     a.voice.apply(&prefs, 65, false);
     let quiet = a.pump_for(&mut b, 380, false);
@@ -393,6 +450,34 @@ fn native_voice_round_trip() {
             .load(std::sync::atomic::Ordering::Relaxed),
         65
     );
+    // Trigger the same callback as a lost output during a real connection.
+    // Recovery may restore playout, but never reopens the mic automatically.
+    prefs.input.push = false;
+    prefs.input.effect.preset = Preset::Off;
+    prefs.playback.deafen_on_disconnect = true;
+    a.voice.apply(&prefs, 65, false);
+    let before = b.voice.snapshot().audible;
+    assert!(a.pump_for(&mut b, 440, false) > before + 5);
+    a.voice.audio.simulate_output_loss();
+    assert!(a.voice.audio.unavailable() && a.voice.audio.silent());
+    let after = a.pump_for(&mut b, 520, false);
+    assert!(b
+        .voice
+        .roster
+        .iter()
+        .any(|u| u["isMuted"] == true && u["isDeafened"] == true));
+    a.voice.mute(false);
+    assert_eq!(after, a.pump_for(&mut b, 350, true));
+    a.voice
+        .audio
+        .output_fault
+        .store(false, std::sync::atomic::Ordering::Release);
+    assert!(a.voice.audio.device_notice().is_some());
+    a.voice.deafen(false);
+    assert_eq!(after, a.pump_for(&mut b, 400, true));
+    a.voice.mute(false);
+    assert!(a.voice.audio.device_notice().is_none());
+    assert!(a.pump_for(&mut b, 500, false) > after + 5);
     drop(b);
     let leave = Instant::now();
     while !a.voice.snapshot().links.is_empty() {

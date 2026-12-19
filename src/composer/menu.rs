@@ -17,6 +17,11 @@ pub(crate) struct Options {
     pub(super) polls: polls::Pending,
 }
 impl Options {
+    pub(crate) fn close_popups(&mut self) {
+        self.sheet = None;
+        self.slash = Default::default();
+        self.feedback = None;
+    }
     pub(crate) fn switch(&mut self, from: &str, to: &str, drafted: bool) {
         let delivery = std::mem::take(&mut self.delivery);
         if drafted && !delivery.plain() && !from.is_empty() {
@@ -38,6 +43,7 @@ impl Options {
 pub(super) enum Tool {
     File,
     Paste,
+    Screenshot,
     Voice,
     Emoji,
     Gif,
@@ -150,6 +156,9 @@ impl App {
         if media {
             add(File, i::PAPERCLIP, "Attach a file", 0, false);
             add(Paste, i::CLIPBOARD_PASTE, "Paste image", 0, false);
+            if !self.prefs.streamer {
+                add(Screenshot, i::MONITOR, "Take screenshot", 0, false);
+            }
             add(Voice, i::MIC, "Record voice note", 0, false);
         }
         if text {
@@ -276,7 +285,7 @@ impl App {
                 self.start_schedule();
                 Some(Sheet::Schedule)
             }
-            File | Paste => None,
+            File | Paste | Screenshot => None,
         };
     }
     pub(super) fn insert_option(&mut self, ctx: &eg::Context, text: &str) {

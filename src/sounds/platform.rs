@@ -7,6 +7,19 @@ use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering::{Acquire, Release},
+};
+
+pub(super) fn screenshot_key() -> HotKey {
+    let command = if cfg!(target_os = "macos") {
+        Modifiers::META
+    } else {
+        Modifiers::CONTROL
+    };
+    HotKey::new(Some(command | Modifiers::SHIFT), Code::KeyP)
+}
 
 mod binding;
 use binding::Passive;
@@ -20,11 +33,68 @@ pub(super) enum Gesture {
     Stop,
 }
 
+// Mouse buttons and modifier-only bindings don't have a portable hotkey
+// event. Poll just that binding while a wheel is available. The worker
+// never reads pointer coordinates or asks the room to render an idle frame.
+const INPUT_INTERVAL: Duration = Duration::from_millis(10);
+struct Watch {
+    mods: Modifiers,
+    events: Receiver<(Instant, Gesture)>,
+    _lifetime: mpsc::Sender<()>,
+}
+impl Watch {
+    fn start(key: &Binding, ctx: &eg::Context) -> Result<Self, String> {
+        let pointer = Pointer::connect()?;
+        let mut binding = Passive::new(key, &pointer)?;
+        let mods = binding.mods();
+        let ctx = ctx.clone();
+        let (tx, events) = mpsc::sync_channel(8);
+        let (lifetime, stop) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("Haven wheel button".into())
+            .spawn(move || {
+                while matches!(
+                    stop.recv_timeout(INPUT_INTERVAL),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    #[cfg(target_os = "macos")]
+                    let gesture = objc2::rc::autoreleasepool(|_| binding.poll(&pointer));
+                    #[cfg(not(target_os = "macos"))]
+                    let gesture = binding.poll(&pointer);
+                    if let Some(event) = gesture {
+                        if tx.send((Instant::now(), event)).is_err() {
+                            break;
+                        }
+                        ctx.request_repaint_of(eg::ViewportId::ROOT);
+                    }
+                }
+            })
+            .map_err(|_| "Couldn’t watch the soundboard shortcut.")?;
+        Ok(Self {
+            mods,
+            events,
+            _lifetime: lifetime,
+        })
+    }
+    fn next(&self) -> Option<Gesture> {
+        let (when, event) = self.events.try_recv().ok()?;
+        // Don't play a stale selection after sleep or a blocked desktop.
+        if when.elapsed() > Duration::from_millis(400) {
+            while self.events.try_recv().is_ok() {}
+            Some(Gesture::Cancel)
+        } else {
+            Some(event)
+        }
+    }
+}
+
 pub(super) struct Shortcuts {
     manager: GlobalHotKeyManager,
     rx: Receiver<GlobalHotKeyEvent>,
+    screenshot: Arc<AtomicBool>,
+    captures: Receiver<Instant>,
     primary: Option<HotKey>,
-    passive: Option<Passive>,
+    passive: Option<Watch>,
     push: Option<HotKey>,
     gate: Arc<std::sync::Mutex<talk::Gate>>,
     extra: Vec<(HotKey, usize)>,
@@ -36,10 +106,20 @@ impl Shortcuts {
         let manager = GlobalHotKeyManager::new()
             .map_err(|_| "Global shortcuts are unavailable on this desktop.")?;
         let (tx, rx) = mpsc::sync_channel(32);
+        let screenshot = Arc::new(AtomicBool::new(false));
+        let enabled = screenshot.clone();
+        let (shots, captures) = mpsc::sync_channel(1);
+        let key = screenshot_key().id();
         let ctx = ctx.clone();
         let gate = Arc::new(std::sync::Mutex::new(talk::Gate::default()));
         let input = gate.clone();
-        GlobalHotKeyEvent::set_event_handler(Some(move |e| {
+        GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
+            if e.id == key && enabled.load(Acquire) {
+                if e.state == HotKeyState::Pressed && shots.try_send(Instant::now()).is_ok() {
+                    ctx.request_repaint_of(eg::ViewportId::ROOT);
+                }
+                return;
+            }
             let voice = input
                 .lock()
                 .is_ok_and(|mut gate| gate.event(&e, Instant::now()));
@@ -50,6 +130,8 @@ impl Shortcuts {
         Ok(Self {
             manager,
             rx,
+            screenshot,
+            captures,
             primary: None,
             passive: None,
             push: None,
@@ -57,6 +139,32 @@ impl Shortcuts {
             extra: Vec::new(),
             pointer,
         })
+    }
+    pub fn bind_screenshot(&mut self, yes: bool) -> Result<(), String> {
+        if self.screenshot.load(Acquire) == yes {
+            return Ok(());
+        }
+        let key = screenshot_key();
+        if yes {
+            if self.primary == Some(key) {
+                return Err("The soundboard uses this shortcut.".into());
+            }
+            self.manager.register(key).map_err(|_| {
+                "The screenshot shortcut is already in use. The + menu still works."
+            })?;
+            self.screenshot.store(true, Release);
+        } else {
+            self.screenshot.store(false, Release);
+            let _ = self.manager.unregister(key);
+        }
+        while self.captures.try_recv().is_ok() {}
+        Ok(())
+    }
+    pub fn take_screenshot(&self) -> bool {
+        self.captures
+            .try_recv()
+            .is_ok_and(|at| at.elapsed() < Duration::from_millis(800))
+            && self.screenshot.load(Acquire)
     }
     pub fn release_talk(&mut self) {
         self.gate.lock().unwrap().clear();
@@ -93,10 +201,10 @@ impl Shortcuts {
         }
         while self.rx.try_recv().is_ok() {}
     }
-    pub fn register(&mut self, key: &Binding) -> Result<(), String> {
+    pub fn register(&mut self, key: &Binding, ctx: &eg::Context) -> Result<(), String> {
         self.clear();
         if key.passive() {
-            self.passive = Some(Passive::new(key, &self.pointer)?);
+            self.passive = Some(Watch::start(key, ctx)?);
             return Ok(());
         }
         let hotkey = key.hotkey().ok_or("Choose a different shortcut.")?;
@@ -109,10 +217,9 @@ impl Shortcuts {
         self.primary = Some(hotkey);
         Ok(())
     }
-    pub fn next(&mut self, ctx: &eg::Context) -> Option<Gesture> {
-        if let Some(passive) = &mut self.passive {
-            ctx.request_repaint_after(Duration::from_millis(33));
-            if let Some(event) = passive.poll(&self.pointer) {
+    pub fn next(&mut self) -> Option<Gesture> {
+        if let Some(passive) = &self.passive {
+            if let Some(event) = passive.next() {
                 return Some(event);
             }
         }
@@ -140,7 +247,7 @@ impl Shortcuts {
         let Some(mods) = self
             .primary
             .map(|h| h.mods)
-            .or_else(|| self.passive.as_ref().map(|p| p.mods()))
+            .or_else(|| self.passive.as_ref().map(|p| p.mods))
         else {
             return false;
         };
@@ -200,6 +307,7 @@ impl Shortcuts {
 }
 impl Drop for Shortcuts {
     fn drop(&mut self) {
+        let _ = self.bind_screenshot(false);
         self.release_talk();
         self.clear()
     }
@@ -376,4 +484,25 @@ impl Pointer {
     pub fn screen(&self) -> Option<Screen> {
         None
     }
+}
+
+#[test]
+fn passive_gestures_are_ordered_and_stale_releases_cancel() {
+    let (sender, events) = mpsc::sync_channel(8);
+    let (lifetime, _) = mpsc::channel();
+    let watch = Watch {
+        events,
+        mods: Modifiers::empty(),
+        _lifetime: lifetime,
+    };
+    assert!(watch.next().is_none());
+    sender.send((Instant::now(), Gesture::Begin)).unwrap();
+    sender.send((Instant::now(), Gesture::Release)).unwrap();
+    assert!(matches!(watch.next(), Some(Gesture::Begin)));
+    assert!(matches!(watch.next(), Some(Gesture::Release)));
+    sender
+        .send((Instant::now() - Duration::from_secs(1), Gesture::Release))
+        .unwrap();
+    assert!(matches!(watch.next(), Some(Gesture::Cancel)));
+    assert!(watch.next().is_none());
 }

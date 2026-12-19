@@ -243,7 +243,6 @@ impl App {
     fn room_voice(&self, ui: &mut eg::Ui, p: Palette, ch: &Value) -> Option<(i64, eg::Rect)> {
         let list = ch["voiceUsers"].as_array().filter(|a| !a.is_empty())?;
         let call = self.call.as_ref().filter(|v| ch["code"] == v.code);
-        let snap = call.map(|v| v.snapshot());
         let mut chosen = None;
         for user in list.iter().take(24) {
             let (rect, r) =
@@ -255,10 +254,7 @@ impl App {
             let speaking = !muted
                 && !flag(user, "isMuted")
                 && !flag(user, "isDeafened")
-                && call
-                    .zip(snap.as_ref())
-                    .zip(id)
-                    .is_some_and(|((c, state), id)| c.speaking(id, state));
+                && call.zip(id).is_some_and(|(c, id)| c.speaking(id));
             let center = rect.left_center() + eg::vec2(40., 0.);
             let avatar = self.person(&user["id"]).unwrap_or(user);
             if r.hovered() {
@@ -490,10 +486,10 @@ impl App {
 
     pub fn call_status(&mut self, ui: &mut eg::Ui, p: Palette) {
         let Some(c) = self.call.as_ref() else { return };
-        let snap = c.snapshot();
         let elapsed = c.start.elapsed().as_secs();
-        let joined = snap.joined;
-        let fault = c.audio.mic_fault.load(Relaxed) || c.audio.output_fault.load(Relaxed);
+        let joined = c.joined();
+        let fault = c.audio.unavailable();
+        let mut devices = false;
         let fg = if fault { p.danger } else { p.success };
         let mut leave = false;
         let mut panel = false;
@@ -507,16 +503,13 @@ impl App {
             } else {
                 "Voice connected"
             };
-            ui.label(bold(label, 13.).color(fg))
-                .on_hover_text(if snap.warning.is_empty() {
-                    if snap.relay {
-                        "Relayed audio"
-                    } else {
-                        "Peer audio"
-                    }
-                } else {
-                    &snap.warning
+            if fault {
+                devices = w::hand(ui.link(bold(label, 13.).color(fg))).clicked();
+            } else {
+                ui.label(bold(label, 13.).color(fg)).on_hover_ui(|ui| {
+                    ui.label(c.connection_hint());
                 });
+            }
             ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
                 leave = w::tool_at(
                     ui,
@@ -611,6 +604,9 @@ impl App {
                 );
             }
         }
+        if devices {
+            self.open_audio_devices();
+        }
         if show_effects {
             self.open_voice_effects()
         }
@@ -690,7 +686,9 @@ impl App {
                 c.audio.mute.load(Relaxed)
             });
             let deaf = call.is_some_and(|c| c.audio.deaf.load(Relaxed));
+            let fault = call.is_some_and(|c| c.audio.unavailable());
             let title = match (call.is_some(), mute, deaf) {
+                _ if fault => "Check audio devices",
                 (true, _, true) => "Undeafen to use the microphone",
                 (true, true, _) => "Unmute",
                 (true, false, _) => "Mute",
@@ -710,7 +708,7 @@ impl App {
             .on_hover_text("Right-click for the voice changer");
             let show_effects = self.devices.effect_menu(&mic, p, call);
             if let Some(c) = call {
-                if mic.clicked() && !deaf {
+                if mic.clicked() && !deaf && !fault {
                     c.mute(!mute)
                 }
                 if w::tool_at(
@@ -751,6 +749,9 @@ impl App {
                     self.open_voice();
                     self.nav.narrow = false
                 }
+            }
+            if mic.clicked() && fault {
+                self.open_audio_devices();
             }
             if show_effects {
                 self.open_voice_effects();
@@ -892,7 +893,7 @@ impl App {
         }
     }
 
-    fn header(&mut self, ui: &mut eg::Ui, p: Palette, narrow: bool, members: bool) {
+    fn header(&mut self, ui: &mut eg::Ui, p: Palette, narrow: bool, members: bool, room: bool) {
         let dm = flag(&self.active, "is_dm");
         let voice_ok = self.retry.is_none()
             && self.active["code"].is_string()
@@ -948,7 +949,9 @@ impl App {
             } else {
                 34.
             };
-            let label_space = (available - controls - 68. - find_w - 18.).max(34.);
+            let inbox = !self.prefs.streamer;
+            let label_space =
+                (available - controls - 68. - find_w - 18. - if inbox { 34. } else { 0. }).max(34.);
             let (rect, r) = ui.allocate_exact_size(
                 eg::vec2(label_space, 36.),
                 if dm {
@@ -1025,13 +1028,43 @@ impl App {
                     self.nav.find = !self.nav.find;
                     self.nav.focus_find = self.nav.find;
                 }
+                if inbox {
+                    let r = w::tool(
+                        ui,
+                        p,
+                        i::INBOX,
+                        &format!(
+                            "Inbox, saved messages and reminders   {}",
+                            w::shortcut("Shift + U")
+                        ),
+                        self.inbox.open(),
+                    );
+                    if self.inbox.has_items() {
+                        ui.painter().circle_filled(
+                            r.rect.right_top() + eg::vec2(-4., 4.),
+                            4.,
+                            p.accent,
+                        );
+                    }
+                    if r.clicked()
+                        || (ui.memory(|m| m.top_modal_layer().is_none())
+                            && w::command_shift(ui.ctx(), eg::Key::U))
+                    {
+                        self.open_inbox(false);
+                    }
+                }
                 let count = self.online();
                 let hint = format!("Members  ·  {count} online");
                 if w::tool(ui, p, i::USERS, &hint, members && self.nav.pins.is_none()).clicked() {
-                    self.nav.members = Some(!members || self.nav.pins.is_some());
+                    if room {
+                        self.nav.members = Some(!members || self.nav.pins.is_some());
+                    } else {
+                        self.nav.member_drawer = !members;
+                    }
                     self.nav.pins = None;
                 }
                 if w::tool(ui, p, i::PIN, "Pinned messages", self.nav.pins.is_some()).clicked() {
+                    self.nav.member_drawer = false;
                     if self.nav.pins.is_some() {
                         self.nav.pins = None
                     } else {
@@ -1155,6 +1188,9 @@ impl App {
         let layout = self.addons.layout;
         let available = ctx.available_rect().width();
         let narrow = available < 722.;
+        if !narrow {
+            self.nav.narrow = false;
+        }
         let compact = matches!(layout, Layout::Compact | Layout::Chrome);
         let side = if compact {
             215.
@@ -1176,9 +1212,16 @@ impl App {
         }
         let width = ctx.available_rect().width();
         let room = width > 716.;
-        let members = self.nav.members.unwrap_or(
-            room && width > 800. && layout != Layout::Focus && !flag(&self.active, "is_dm"),
-        );
+        // A desktop sidebar preference must not turn into a blocking modal
+        // when the window is resized. Only a click opens the small drawer.
+        let members = if room {
+            self.nav.member_drawer = false;
+            self.nav
+                .members
+                .unwrap_or(width > 800. && layout != Layout::Focus && !flag(&self.active, "is_dm"))
+        } else {
+            self.nav.member_drawer
+        };
         eg::TopBottomPanel::top("channel")
             .frame(
                 eg::Frame::new()
@@ -1186,7 +1229,7 @@ impl App {
                     .inner_margin(eg::Margin::symmetric(12, 9)),
             )
             .show(ctx, |ui| {
-                self.header(ui, p, narrow, members);
+                self.header(ui, p, narrow, members, room);
             });
         if (members || self.nav.pins.is_some()) && room {
             eg::SidePanel::right("context")
@@ -1218,7 +1261,7 @@ impl App {
                 self.nav.narrow = false;
             }
         }
-        if !room && (self.nav.members == Some(true) || self.nav.pins.is_some()) {
+        if !room && !self.inbox.open() && (self.nav.member_drawer || self.nav.pins.is_some()) {
             let r = eg::Modal::new("members-drawer".into())
                 .frame(
                     eg::Frame::new()
@@ -1240,7 +1283,7 @@ impl App {
                         ));
                         ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
                             if w::tool(ui, p, i::X, "Close", false).clicked() {
-                                self.nav.members = Some(false);
+                                self.nav.member_drawer = false;
                                 self.nav.pins = None;
                             }
                         });
@@ -1248,7 +1291,7 @@ impl App {
                     self.right_panel(ui, p);
                 });
             if r.should_close() || self.profiles.card.is_some() {
-                self.nav.members = Some(false);
+                self.nav.member_drawer = false;
                 self.nav.pins = None;
             }
         }

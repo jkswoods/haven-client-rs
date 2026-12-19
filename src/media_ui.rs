@@ -16,17 +16,8 @@ fn near(ui: &eg::Ui) -> bool {
     let clip = ui.clip_rect();
     y > clip.top() - 450. && y < clip.bottom() + 220.
 }
-fn public_links(ch: &Value, m: &Value) -> bool {
-    ![
-        "is_dm",
-        "is_group",
-        "is_private",
-        "is_nsfw",
-        "encrypted",
-        "e2e_enabled",
-    ]
-    .iter()
-    .any(|k| flag(ch, k))
+fn public_links(ch: &Value, m: &Value, channels: &[Value]) -> bool {
+    crate::chat::public_channel(ch, channels)
         && !flag(m, "_opened")
         && !flag(m, "encrypted")
         && !dm::protected(m)
@@ -61,7 +52,7 @@ impl App {
                 })
                 .inner;
         }
-        let allow = public_links(&self.active, m);
+        let allow = public_links(&self.active, m, &self.channels);
         let mut action = None;
         let mut files = vec![];
         let mut pics = vec![];
@@ -685,8 +676,8 @@ fn encrypted_links_never_leave_the_client() {
     use serde_json::json;
     let public = json!({"code":"11111111"});
     let m = json!({"content":"https://example.org/path"});
-    assert!(public_links(&public, &m));
-    assert!(!public_links(&public, &json!({"_opened":true})));
+    assert!(public_links(&public, &m, &[]));
+    assert!(!public_links(&public, &json!({"_opened":true}), &[]));
     for field in [
         "is_private",
         "encrypted",
@@ -695,6 +686,6 @@ fn encrypted_links_never_leave_the_client() {
         "is_nsfw",
         "e2e_enabled",
     ] {
-        assert!(!public_links(&json!({(field):1}), &m))
+        assert!(!public_links(&json!({(field):1}), &m, &[]))
     }
 }

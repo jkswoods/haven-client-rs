@@ -2,6 +2,7 @@
 //! the attachment drops its receiver. Only Send can start a network transfer.
 mod canvas;
 mod render;
+mod screenshot;
 mod ui;
 
 use crate::{
@@ -23,6 +24,7 @@ type ResultRx<T> = Receiver<Result<T, &'static str>>;
 
 #[derive(Default)]
 pub struct Workspace {
+    capture: Option<screenshot::Capture>,
     source: Option<Pending>,
     pending: Option<ResultRx<render::Loaded>>,
     ready: Option<Original>,
@@ -32,8 +34,18 @@ pub struct Workspace {
 
 struct Original {
     pixels: Arc<image::RgbaImage>,
-    size: usize,
+    // A screen frame has dimensions but no encoded file until Apply.
+    size: Option<usize>,
     texture: eg::TextureHandle,
+}
+impl Original {
+    fn description(&self) -> String {
+        let (w, h) = self.pixels.dimensions();
+        match self.size {
+            Some(bytes) => format!("{w} × {h}  ·  {}", bytes_label(bytes)),
+            None => format!("{w} × {h}"),
+        }
+    }
 }
 fn bytes_label(n: usize) -> String {
     if n >= 1024 * 1024 {
@@ -44,7 +56,7 @@ fn bytes_label(n: usize) -> String {
 }
 impl Workspace {
     pub fn open(&self) -> bool {
-        self.editor.is_some()
+        self.editor.is_some() || self.capture.is_some()
     }
     fn inspect(&mut self, ctx: &eg::Context, file: &Pending) {
         if !self.source.as_ref().is_some_and(|v| v.same_source(file)) {
@@ -171,6 +183,9 @@ impl Editor {
 
 impl App {
     pub fn attachment_bar(&mut self, ui: &mut eg::Ui, p: Palette) {
+        if self.files.picture.open() && self.files.picture.source.is_none() {
+            return;
+        }
         let Some(file) = &self.files.pending else {
             self.files.picture = Default::default();
             return;
@@ -216,8 +231,7 @@ impl App {
                         ui.add(eg::Label::new(bold(&title, 14.)).truncate())
                             .on_hover_text(title);
                         if let Some(ready) = &state.ready {
-                            let (w, h) = ready.pixels.dimensions();
-                            let data = format!("{w} × {h}  ·  {}", bytes_label(ready.size));
+                            let data = ready.description();
                             let label =
                                 if matches!(file, Pending::Edited { .. }) && available > 225. {
                                     format!("Edited copy  ·  {data}")
@@ -261,13 +275,25 @@ impl App {
         if !self.files.picture.open() {
             return;
         }
+        let screenshot = self.files.picture.source.is_none();
+        if screenshot {
+            if !self.can_screenshot() {
+                self.files.picture = Workspace::default();
+                return;
+            }
+            if self.files.picture.capture.is_some() {
+                self.poll_screenshot(ctx, p);
+                return;
+            }
+        }
         if !self.can_post()
-            || !self
-                .files
-                .pending
-                .as_ref()
-                .zip(self.files.picture.source.as_ref())
-                .is_some_and(|(a, b)| a.same_source(b))
+            || !screenshot
+                && !self
+                    .files
+                    .pending
+                    .as_ref()
+                    .zip(self.files.picture.source.as_ref())
+                    .is_some_and(|(a, b)| a.same_source(b))
         {
             self.files.picture = Default::default();
             return;
@@ -277,7 +303,11 @@ impl App {
             return;
         };
         if editor.dialog(ctx, p, source) {
-            state.editor = None;
+            if screenshot {
+                *state = Workspace::default();
+            } else {
+                state.editor = None;
+            }
             self.nav.composer_focus = true;
         } else if let Some(edited) = editor.poll() {
             self.files.pending = Some(edited);

@@ -19,6 +19,7 @@ impl Route {
     fn new(app: &App) -> Option<Self> {
         let b = &app.board;
         if !app.connected
+            || app.prefs.streamer
             || !app.addons.wheel()
             || !b.prefs.enabled
             || b.recorder.active()
@@ -303,6 +304,8 @@ impl Hud {
 
 #[derive(Default)]
 pub struct Overlay {
+    screenshot_enabled: bool,
+    pub(crate) screenshot_error: String,
     route: Option<Route>,
     talk: Option<talk::Target>,
     talk_error: String,
@@ -311,6 +314,64 @@ pub struct Overlay {
     error: String,
 }
 impl Overlay {
+    pub(crate) fn screenshot(&mut self, ctx: &eg::Context, app: &App, owner: &App) -> bool {
+        if !app.prefs.global_screenshot && !self.screenshot_enabled {
+            self.screenshot_error.clear();
+            return false;
+        }
+        // The game wheel may belong to a call on a different server. Its
+        // existing binding always takes precedence over the capture hotkey.
+        let trigger = platform::screenshot_key();
+        let conflict = owner.board.enabled()
+            && owner.addons.wheel()
+            && owner.board.prefs.shortcut.hotkey() == Some(trigger);
+        let requested = app.prefs.global_screenshot
+            && app.can_screenshot()
+            && !app.board.recorder.active()
+            && !owner.board.recorder.active()
+            && !owner
+                .call
+                .as_ref()
+                .is_some_and(|c| c.screen.live() || c.screen.choosing() || c.screen.requesting());
+        let releasing = !conflict
+            && self
+                .route
+                .as_ref()
+                .is_some_and(|route| route.binding.hotkey() == Some(trigger));
+        if releasing && requested {
+            // update() will release the previous route at the end of this
+            // frame. Wait a pass so registration cannot race that unbind.
+            ctx.request_repaint();
+            return false;
+        }
+        let enabled = requested && !conflict;
+        if enabled != self.screenshot_enabled {
+            self.screenshot_enabled = enabled;
+            let mut bind = || {
+                if enabled && self.shortcuts.is_none() {
+                    self.shortcuts = Some(Shortcuts::new(ctx)?);
+                }
+                if let Some(keys) = &mut self.shortcuts {
+                    keys.bind_screenshot(enabled)?;
+                }
+                Ok::<(), String>(())
+            };
+            self.screenshot_error = bind().err().unwrap_or_default();
+        }
+        if conflict && requested {
+            self.screenshot_error =
+                "The soundboard uses this shortcut. Change its binding first.".into();
+        } else if !requested {
+            self.screenshot_error.clear();
+        }
+        self.shortcuts.as_ref().is_some_and(|k| k.take_screenshot())
+            && enabled
+            && self.hud.is_none()
+            && !app.files.picture.open()
+            && !app.board.open
+            && !app.addons.open
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+    }
     fn bind(&mut self, ctx: &eg::Context, route: Option<Route>) -> Result<(), String> {
         self.hud = None;
         self.error.clear();
@@ -324,7 +385,10 @@ impl Overlay {
         if self.shortcuts.is_none() {
             self.shortcuts = Some(Shortcuts::new(ctx)?)
         }
-        self.shortcuts.as_mut().unwrap().register(&target.binding)
+        self.shortcuts
+            .as_mut()
+            .unwrap()
+            .register(&target.binding, ctx)
     }
     fn bind_voice(&mut self, ctx: &eg::Context, app: &App) -> Result<(), String> {
         let Some(target) = &self.talk else {
@@ -390,7 +454,7 @@ impl Overlay {
         if let Some(hud) = &mut self.hud {
             hud.blocked |= blocked;
         }
-        while let Some(action) = keys.next(ctx) {
+        while let Some(action) = keys.next() {
             match action {
                 Gesture::Begin => {
                     if self.hud.as_ref().is_some_and(|h| h.toast.is_none()) {

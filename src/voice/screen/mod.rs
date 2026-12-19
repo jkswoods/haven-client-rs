@@ -4,6 +4,7 @@ mod capture;
 mod frame;
 pub(crate) mod ui;
 mod viewer;
+pub(crate) use capture::screenshot;
 pub(super) use capture::Source;
 pub(super) use viewer::Sink;
 
