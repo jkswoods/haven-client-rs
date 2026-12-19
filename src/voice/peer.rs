@@ -1,6 +1,6 @@
 mod video;
 use super::{
-    audio::{Controls, FRAME, RATE},
+    audio::{Controls, RATE},
     screen, Status, Wire,
 };
 use crate::s;
@@ -239,50 +239,7 @@ impl Room {
                 {
                     return;
                 }
-                tokio::spawn(async move {
-                    let Ok(mut decoder) = opus::Decoder::new(RATE, opus::Channels::Mono) else {
-                        return;
-                    };
-                    let mut pcm = vec![0f32; 5760];
-                    let mut last: Option<u16> = None;
-                    let mut length = FRAME;
-                    while let Ok((packet, _)) = remote.read_rtp().await {
-                        if audio.stop.load(Relaxed) {
-                            break;
-                        }
-                        let seq = packet.header.sequence_number;
-                        if let Some(previous) = last {
-                            let gap = seq.wrapping_sub(previous);
-                            if gap == 0 || gap > 32768 {
-                                continue;
-                            }
-                            if (2..=5).contains(&gap) {
-                                for _ in 1..gap {
-                                    if let Ok(n) =
-                                        decoder.decode_float(&[], &mut pcm[..length], false)
-                                    {
-                                        audio.enqueue(id, &pcm[..n]);
-                                    }
-                                }
-                            }
-                        }
-                        last = Some(seq);
-                        if let Ok(n) = decoder.decode_float(&packet.payload, &mut pcm, false) {
-                            if n == 0 {
-                                continue;
-                            }
-                            length = n;
-                            audio.enqueue(id, &pcm[..n]);
-                            if let Ok(mut st) = state.lock() {
-                                st.received += n as u64;
-                                if pcm[..n].iter().any(|v| v.abs() > 0.025) {
-                                    st.audible += 1;
-                                    st.last_sound.insert(id, std::time::Instant::now());
-                                }
-                            }
-                        }
-                    }
-                });
+                tokio::spawn(super::reception::read(remote, id, audio, state));
             })
         }));
         let sender = pc.add_track(self.local.clone()).await.map_err(fail)?;
@@ -426,6 +383,7 @@ impl Room {
         if let Ok(mut st) = self.state.lock() {
             st.links.remove(&id);
             st.last_sound.remove(&id);
+            st.quality.remove(&id);
         }
     }
     pub async fn close(&mut self) {

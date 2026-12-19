@@ -150,6 +150,12 @@ impl Mixer {
     pub fn remove(&mut self, id: i64) {
         self.peers.remove(&id);
     }
+    pub(super) fn can_wait(&self, id: i64) -> bool {
+        // Keep 4 ms of callback margin above the 12 ms reorder window.
+        self.peers
+            .get(&id)
+            .is_none_or(|p| !p.ready || p.buf.len() >= 16 * RATE as usize / 1000)
+    }
     fn push(&mut self, id: i64, data: &[f32]) {
         let p = self.peers.entry(id).or_default();
         p.buf.extend(data.iter().copied());

@@ -666,7 +666,7 @@ fn participants(ui: &mut eg::Ui, p: Palette, call: &Voice, own: &serde_json::Val
     ui.colored_label(
         p.muted,
         format!(
-            "{} connected  ·  {}  ·  {} packets received",
+            "{} connected  ·  {}",
             snap.links
                 .values()
                 .filter(|s| s.as_str() == "connected")
@@ -675,8 +675,7 @@ fn participants(ui: &mut eg::Ui, p: Palette, call: &Voice, own: &serde_json::Val
                 "Relay required"
             } else {
                 "Direct connections allowed"
-            },
-            snap.received
+            }
         ),
     );
     if !snap.warning.is_empty() {
@@ -705,9 +704,27 @@ fn participants(ui: &mut eg::Ui, p: Palette, call: &Voice, own: &serde_json::Val
             } else {
                 snap.links.get(&id).map_or("Connecting", String::as_str)
             };
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(bold(s(u, "username"), 14.));
                 ui.colored_label(if talking { p.success } else { p.muted }, state);
+                if let Some(q) = snap.quality.get(&id).filter(|q| q.recent()) {
+                    let loss = q.loss();
+                    let (label, colour) = if loss >= 8. || q.jitter_ms >= 45 {
+                        ("Poor audio link", p.danger)
+                    } else if loss >= 2. || q.jitter_ms >= 20 {
+                        ("Unsteady audio", p.secondary)
+                    } else {
+                        ("Good audio link", p.muted)
+                    };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        ui.label(w::glyph(i::ACTIVITY, 14., colour));
+                        ui.label(R::new(label).color(colour).size(12.));
+                    }).response.on_hover_text(format!(
+                        "Incoming voice · Last {} packets\n{} missing ({loss:.1}%) · {} reordered\n{} ms jitter · Before Opus repair",
+                        q.packets + q.missing, q.missing, q.reordered, q.jitter_ms
+                    ));
+                }
             });
             let mut percent = call.audio.mixer.lock().unwrap().volume(id);
             let old = percent;

@@ -4,6 +4,7 @@ pub mod audio;
 pub mod effects;
 mod peer;
 pub mod process;
+mod reception;
 pub mod recording;
 pub mod screen;
 pub mod test_audio;
@@ -41,6 +42,7 @@ pub struct Snapshot {
     pub warning: String,
     pub links: BTreeMap<i64, String>,
     pub last_sound: BTreeMap<i64, Instant>,
+    pub quality: BTreeMap<i64, reception::Quality>,
     pub received: u64,
     pub audible: u64,
 }

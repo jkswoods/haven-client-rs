@@ -170,6 +170,12 @@ fn native_voice_round_trip() {
         let x = a.voice.snapshot();
         let y = b.voice.snapshot();
         if x.audible >= 20 && y.audible >= 20 {
+            for snapshot in [&x, &y] {
+                assert!(snapshot
+                    .quality
+                    .values()
+                    .any(|q| q.recent() && q.packets >= 20));
+            }
             println!(
                 "Received {} and {} decoded samples, with {} and {} audible packets",
                 x.received, y.received, x.audible, y.audible

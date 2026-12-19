@@ -83,6 +83,10 @@ Use **Test my voice** to listen to a four-second sample privately. During a call
 
 <img src="docs/effects.png" width="440" alt="Voice changer with the Bright preset and the private microphone test" />
 
+## Call quality in development builds
+
+Open **Voice settings → In call** to check incoming audio for each participant. Hover the status for recent packet gaps, reordering and jitter. A gap counts even when Opus repairs it. The indicator updates as packets arrive and clears after a pause. It measures the sound coming to your device. It can’t tell you how others hear your microphone.
+
 ## Push to talk in games
 
 In development builds, select **Voice settings → Input mode → Push to talk** and enable **Use push to talk in other apps**. Choose an unused function key from **F1** to **F11**. Haven reserves it during a call on your active server. If the soundboard wheel or another app already uses the key, choose a different one. On Linux, global shortcuts require X11.
