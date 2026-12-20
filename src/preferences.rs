@@ -13,6 +13,7 @@ pub(crate) struct Preferences {
     pub undo_seconds: u8,
     pub streamer: bool,
     pub global_screenshot: bool,
+    pub provider_previews: bool,
 }
 const DELAYS: [u8; 5] = [0, 3, 5, 10, 15];
 impl Preferences {
@@ -86,6 +87,14 @@ impl Preferences {
             });
         });
         ui.add_space(10.);
+        w::caption(ui, p, "Link previews");
+        w::dim(p).show(ui, |ui|{
+            ui.set_width(ui.available_width());
+            w::hand(ui.checkbox(&mut self.provider_previews,bold("Load extra details automatically",15.).color(p.text)));
+            help(ui,"Public cards can contact Steam, GitHub, TikTok, Urban Dictionary, Google Maps for short links and OpenStreetMap for map tiles. These services can see your IP address and the item requested. Tiles are cached on this device.");
+            help(ui,"Leave this off to choose on each card. Direct lookups are disabled in private conversations and Streamer Mode.");
+        });
+        ui.add_space(10.);
         w::caption(ui, p, "Screenshots");
         w::dim(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -128,6 +137,7 @@ fn preferences_upgrade_independently_and_shortcuts_are_opt_in() {
             streamer: true,
             undo_seconds,
             global_screenshot: true,
+            provider_previews: true,
         };
         assert_eq!(
             Preferences::from_bytes(&serde_json::to_vec(&prefs).unwrap()),

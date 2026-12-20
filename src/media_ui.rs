@@ -10,6 +10,7 @@ use crate::{
     widgets as w, App, C, R,
 };
 use serde_json::Value;
+mod previews;
 
 fn near(ui: &eg::Ui) -> bool {
     let y = ui.next_widget_position().y;
@@ -321,6 +322,9 @@ impl App {
     /// Lay out the entire preview once. A slow provider, a tall portrait,
     /// missing metadata or a thumbnail retry can only change the pixels inside.
     fn link_card(&self, ui: &mut eg::Ui, p: Palette, url: &str) -> Option<Action> {
+        if let Some(item) = media::links::Target::detect(url) {
+            return self.provider_card(ui, p, url, item);
+        }
         let id = ui.id().with("expand");
         let folded = self.media.folded.borrow().contains(&id);
         let width = ui.available_width().clamp(1., 470.);

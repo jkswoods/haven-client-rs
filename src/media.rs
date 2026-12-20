@@ -1,7 +1,10 @@
-//! Bounded, authenticated, per-session media. URL previews and off-site
-//! artwork go through Haven. The client never visits a pasted URL to embed it.
+//! Bounded, per-session media. Preview permission and remote artwork go
+//! through Haven. Opt-in public lookups have a separate, credential-free
+//! request path and accept only validated provider identifiers.
+pub(crate) mod links;
 use crate::{dm::Cipher, eg, files, protocol, s};
 use image::{AnimationDecoder, DynamicImage, ImageFormat, ImageReader};
+use links::{maps::Tile, Data, Query, Target};
 use serde_json::Value;
 use std::{
     cell::RefCell,
@@ -64,6 +67,7 @@ pub struct Card {
     pub detail: String,
     pub images: Vec<String>,
     pub video: bool,
+    pub(crate) resolved: Option<Target>,
 }
 fn clean(s: &str, n: usize) -> String {
     s.split_whitespace()
@@ -104,9 +108,24 @@ impl Card {
                 }
             }
         }
-        if title.is_empty() && detail.is_empty() && images.is_empty() {
+        let target = Target::detect(url);
+        if !v.is_object()
+            || v.get("error").is_some_and(|e| !e.is_null())
+            || v["blocked"] == true
+            || v["enabled"] == false
+        {
             return None;
         }
+        if title.is_empty()
+            && detail.is_empty()
+            && images.is_empty()
+            && (target.is_none() || v.get("title").is_none())
+        {
+            return None;
+        }
+        // An allowlisted page can have empty Open Graph fields. Keep the
+        // permission result, and only trust matching types for short links.
+        let resolved = target.and_then(|item| item.resolved(s(v, "url")));
         Some(Self {
             site,
             host,
@@ -114,6 +133,7 @@ impl Card {
             detail,
             images,
             video: v["video"].is_string() || v["kind"] == "youtube",
+            resolved,
         })
     }
 }
@@ -232,6 +252,8 @@ pub fn decode(data: &[u8], size: u32) -> Result<Frames> {
 enum Key {
     Image(String, Option<[u8; 32]>, u32),
     Preview(String),
+    Lookup(Query),
+    Tile(Tile),
     Custom,
 }
 struct Job {
@@ -241,6 +263,7 @@ struct Job {
 enum Outcome {
     Image(Frames),
     Preview(Card),
+    Lookup(Arc<Data>),
     Custom(Vec<(String, String)>),
 }
 struct Provider {
@@ -311,6 +334,8 @@ impl Provider {
                 }
                 Ok(Outcome::Image(decode(&data, *size)?))
             }
+            Key::Lookup(query) => query.fetch().map(|v| Outcome::Lookup(Arc::new(v))),
+            Key::Tile(tile) => Ok(Outcome::Image(decode(&tile.fetch()?, 256)?)),
             Key::Preview(url) => {
                 if external(url).is_none() {
                     return Err("Invalid URL.".into());
@@ -377,6 +402,7 @@ enum Cached {
     Error(String),
     Movie(Movie),
     Info(Arc<Card>),
+    Lookup(Arc<Data>),
 }
 struct Entry {
     value: Cached,
@@ -510,12 +536,31 @@ impl Media {
         if let Some(item) = store.get_mut(key) {
             item.used = now;
             let expired = match &item.value {
-                Cached::Info(_) => item.created.elapsed() > Duration::from_secs(600),
+                Cached::Info(_) | Cached::Lookup(_) => {
+                    item.created.elapsed() > Duration::from_secs(600)
+                }
                 Cached::Error(_) => item.created.elapsed() > Duration::from_secs(120),
                 Cached::Pending => item.created.elapsed() > Duration::from_secs(90),
                 _ => false,
             };
             if !expired {
+                return;
+            }
+        }
+        // Leave room for ordinary chat assets when users scroll quickly
+        // past multiple store pages or drag a map.
+        if matches!(key, Key::Lookup(_) | Key::Tile(_)) {
+            let limit = if matches!(key, Key::Tile(_)) { 6 } else { 2 };
+            if store
+                .iter()
+                .filter(|(k, v)| {
+                    std::mem::discriminant(*k) == std::mem::discriminant(key)
+                        && matches!(v.value, Cached::Pending)
+                })
+                .take(limit)
+                .count()
+                == limit
+            {
                 return;
             }
         }
@@ -571,6 +616,7 @@ impl Media {
                     })
                 }
                 Ok(Outcome::Preview(v)) => Cached::Info(Arc::new(v)),
+                Ok(Outcome::Lookup(v)) => Cached::Lookup(v),
                 Ok(Outcome::Custom(list)) => {
                     self.emojis = list;
                     self.emoji_version += 1;
@@ -615,6 +661,41 @@ impl Media {
             Some(Cached::Error(e)) => Load::Failed(e.clone()),
             _ => Load::Waiting,
         }
+    }
+    pub(crate) fn lookup(&self, query: &Query, request: bool) -> Load<Arc<Data>> {
+        let key = Key::Lookup(query.clone());
+        if request {
+            self.queue(&key, None)
+        }
+        match self.store.borrow().get(&key).map(|i| &i.value) {
+            Some(Cached::Lookup(value)) => Load::Ready(value.clone()),
+            Some(Cached::Error(err)) => Load::Failed(err.clone()),
+            _ => Load::Waiting,
+        }
+    }
+    pub(crate) fn retry_lookup(&self, query: &Query) {
+        self.store.borrow_mut().remove(&Key::Lookup(query.clone()));
+    }
+    pub(crate) fn tile(
+        &self,
+        ctx: &eg::Context,
+        tile: Tile,
+        request: bool,
+    ) -> Load<eg::TextureHandle> {
+        let key = Key::Tile(tile);
+        if request {
+            self.queue(&key, None)
+        }
+        match self.store.borrow().get(&key).map(|i| &i.value) {
+            Some(Cached::Movie(m)) => Load::Ready(m.frame(ctx)),
+            Some(Cached::Error(err)) => Load::Failed(err.clone()),
+            _ => Load::Waiting,
+        }
+    }
+    pub(crate) fn retry_tiles(&self) {
+        self.store
+            .borrow_mut()
+            .retain(|k, v| !(matches!(k, Key::Tile(_)) && matches!(v.value, Cached::Error(_))));
     }
     pub fn retry(&self, url: &str) {
         self.store.borrow_mut().retain(|k, v| {

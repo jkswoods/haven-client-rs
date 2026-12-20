@@ -1,0 +1,385 @@
+//! Provider JSON is treated as untrusted text. All request origins here are
+//! constants. Short links yield a new validated ID, never a followed redirect.
+use super::{clean, external, param, tiktok_link, Query, Repo, Target};
+use crate::{protocol, s};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+pub(in crate::media) const AGENT: &str = concat!(
+    "HavenNative/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/jkswoods/haven-client-rs)"
+);
+const UNAVAILABLE: &str =
+    "Details unavailable. The provider may have limited requests or removed this item.";
+const LIMIT: u64 = 1_572_864;
+
+#[derive(Default, Debug)]
+pub(crate) struct Game {
+    pub title: String,
+    pub blurb: String,
+    pub price: String,
+    pub currency: String,
+    pub discount: u32,
+    pub original: String,
+    pub reviews: String,
+    pub positive: Option<u32>,
+    pub total: u64,
+    pub developer: String,
+    pub gallery: Vec<String>,
+}
+#[derive(Default, Debug)]
+pub(crate) struct Repository {
+    pub summary: String,
+    pub stars: u64,
+    pub forks: u64,
+    pub language: String,
+    pub license: String,
+    pub branch: String,
+    pub avatar: Option<String>,
+    pub topic: Option<Thread>,
+}
+#[derive(Debug)]
+pub(crate) struct Thread {
+    pub title: String,
+    pub author: String,
+    pub state: String,
+    pub body: String,
+    pub comments: u64,
+}
+#[derive(Default, Debug)]
+pub(crate) struct Video {
+    pub title: String,
+    pub poster: Option<String>,
+    pub creator: String,
+    pub sound: String,
+    pub seconds: u64,
+    pub likes: u64,
+    pub views: u64,
+    pub comments: u64,
+}
+#[derive(Debug)]
+pub(crate) struct Definition {
+    pub id: u64,
+    pub author: String,
+    pub text: String,
+    pub example: String,
+    pub up: u64,
+    pub down: u64,
+}
+
+#[derive(Debug)]
+pub(crate) enum Data {
+    Game(Game),
+    Github(Repository),
+    Readme(String),
+    TikTok(Video),
+    Word(Vec<Definition>),
+    Resolved(Target),
+}
+
+fn request(url: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let response = protocol::http_for(Duration::from_secs(6))
+        .get(url)
+        .header("User-Agent", AGENT)
+        .header("Accept", accept)
+        .call()
+        .map_err(|_| UNAVAILABLE)?;
+    match response.status().as_u16() {
+        200..=399 => Ok(response),
+        429 | 403 => Err("The provider declined this request. Try again later.".into()),
+        _ => Err(UNAVAILABLE.into()),
+    }
+}
+fn body(url: &str, accept: &str, limit: u64) -> Result<String, String> {
+    let mut response = request(url, accept)?;
+    if !response.status().is_success() {
+        return Err(UNAVAILABLE.into());
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_string()
+        .map_err(|_| UNAVAILABLE.into())
+}
+fn json_body(url: &str) -> Result<Value, String> {
+    let text = body(url, "application/json", LIMIT)?;
+    serde_json::from_str(&text).map_err(|_| UNAVAILABLE.into())
+}
+
+fn image(text: &str, domains: &[&str]) -> Option<String> {
+    let u = external(text)?;
+    let host = u.host_str()?;
+    (u.scheme() == "https"
+        && u.port().is_none()
+        && domains.iter().any(|&domain| {
+            host == domain
+                || host
+                    .strip_suffix(domain)
+                    .is_some_and(|base| base.ends_with('.'))
+        }))
+    .then(|| text.to_owned())
+}
+fn count(v: &Value) -> u64 {
+    v.as_u64()
+        .or_else(|| v.as_str()?.parse().ok())
+        .unwrap_or_default()
+}
+fn plain(text: &str, n: usize) -> String {
+    let text = text
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "’")
+        .replace("&nbsp;", " ");
+    clean(&text, n)
+}
+
+impl Game {
+    pub(in crate::media) fn parse(id: u32, listing: &Value, ratings: &Value) -> Option<Self> {
+        let result = &listing[id.to_string()];
+        let game = &result["data"];
+        if result["success"] != true
+            || game["steam_appid"]
+                .as_u64()
+                .is_some_and(|other| other != u64::from(id))
+        {
+            return None;
+        }
+        let mut out = Game {
+            title: plain(s(game, "name"), 112),
+            blurb: plain(s(game, "short_description"), 340),
+            developer: clean(game["developers"][0].as_str().unwrap_or_default(), 64),
+            ..Default::default()
+        };
+        let price = &game["price_overview"];
+        if game["is_free"] == true {
+            out.price = "Free to play".into()
+        } else if !s(price, "final_formatted").is_empty() {
+            out.price = clean(s(price, "final_formatted"), 24);
+            out.currency = clean(s(price, "currency"), 6);
+            out.original = clean(s(price, "initial_formatted"), 24);
+            out.discount = count(&price["discount_percent"]).min(100) as u32;
+        } else if game["release_date"]["coming_soon"] == true {
+            out.price = clean(s(&game["release_date"], "date"), 28);
+        }
+        let score = &ratings["response"]["query_summary"];
+        out.total = count(&score["total_reviews"]);
+        if out.total > 0 {
+            out.reviews = clean(s(score, "review_score_desc"), 54);
+            let positive = count(&score["total_positive"]);
+            if positive <= out.total && !score["total_positive"].is_null() {
+                out.positive = Some((positive as f64 * 100. / out.total as f64).round() as u32);
+            }
+        }
+        if out.reviews.is_empty() && count(&game["metacritic"]["score"]) > 0 {
+            out.reviews = format!(
+                "Metacritic  {}/100",
+                count(&game["metacritic"]["score"]).min(100)
+            );
+        }
+        let pictures = game["screenshots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|shot| s(shot, "path_thumbnail"))
+            .chain([s(game, "header_image")]);
+        for uri in pictures
+            .filter_map(|u| image(u, &["steamstatic.com", "steamcontent.com"]))
+            .take(20)
+        {
+            if !out.gallery.contains(&uri) {
+                out.gallery.push(uri)
+            }
+        }
+        (!out.title.is_empty()).then_some(out)
+    }
+}
+
+impl Repository {
+    pub(in crate::media) fn parse(repo: &Repo, v: &Value, issue: &Value) -> Option<Self> {
+        if !s(v, "full_name").eq_ignore_ascii_case(&repo.slug) || v["private"] != false {
+            return None;
+        }
+        let mut data = Self {
+            summary: clean(s(v, "description"), 360),
+            stars: count(&v["stargazers_count"]),
+            forks: count(&v["forks_count"]),
+            language: clean(s(v, "language"), 36),
+            license: clean(s(&v["license"], "spdx_id"), 36),
+            branch: clean(s(v, "default_branch"), 52),
+            avatar: image(
+                s(&v["owner"], "avatar_url"),
+                &["avatars.githubusercontent.com"],
+            ),
+            topic: None,
+        };
+        if data.license == "NOASSERTION" {
+            data.license.clear()
+        }
+        if let Some((pull, n)) = repo.thread {
+            if count(&issue["number"]) == u64::from(n) && pull == issue["pull_request"].is_object()
+            {
+                data.topic = Some(Thread {
+                    title: clean(s(issue, "title"), 160),
+                    author: clean(s(&issue["user"], "login"), 39),
+                    state: if !issue["pull_request"]["merged_at"].is_null() {
+                        "merged".into()
+                    } else {
+                        clean(s(issue, "state"), 15)
+                    },
+                    body: clean(s(issue, "body"), 2800),
+                    comments: count(&issue["comments"]),
+                })
+            }
+        }
+        Some(data)
+    }
+}
+
+impl Video {
+    pub(in crate::media) fn parse(id: &str, page: &str) -> Option<Self> {
+        // Public TikTok pages can include a JSON record even when oEmbed
+        // only supplies a player. Ignore scripts, HTML and all stream URLs.
+        let (_, start) = page.split_once("id=\"__UNIVERSAL_DATA_FOR_REHYDRATION__\"")?;
+        let (_, json) = start.split_once('>')?;
+        let (json, _) = json.split_once("</script>")?;
+        let data: Value = serde_json::from_str(json).ok()?;
+        let clip = &data["__DEFAULT_SCOPE__"]["webapp.video-detail"]["itemInfo"]["itemStruct"];
+        if s(clip, "id") != id {
+            return None;
+        }
+        let stats = &clip["stats"];
+        Some(Self {
+            title: clean(s(clip, "desc"), 600),
+            creator: clean(s(&clip["author"], "nickname"), 60),
+            sound: clean(s(&clip["music"], "title"), 86),
+            seconds: count(&clip["video"]["duration"]),
+            poster: image(
+                s(&clip["video"], "cover"),
+                &[
+                    "tiktokcdn.com",
+                    "tiktokcdn-us.com",
+                    "tiktokcdn-eu.com",
+                    "tiktokv.com",
+                ],
+            ),
+            likes: count(&stats["diggCount"]),
+            views: count(&stats["playCount"]),
+            comments: count(&stats["commentCount"]),
+        })
+    }
+    fn oembed(id: &str, v: &Value) -> Option<Self> {
+        if v["embed_product_id"].as_str().is_some_and(|n| n != id) {
+            return None;
+        }
+        let data = Self {
+            title: clean(s(v, "title"), 600),
+            creator: clean(s(v, "author_name"), 60),
+            poster: image(
+                s(v, "thumbnail_url"),
+                &[
+                    "tiktokcdn.com",
+                    "tiktokcdn-us.com",
+                    "tiktokcdn-eu.com",
+                    "tiktokv.com",
+                ],
+            ),
+            ..Default::default()
+        };
+        (!data.title.is_empty() || data.poster.is_some()).then_some(data)
+    }
+}
+
+pub(in crate::media) fn definitions(term: &str, v: &Value) -> Option<Vec<Definition>> {
+    let text = |input: &str| clean(input, 2400).replace(['[', ']'], "");
+    let entries = v["list"]
+        .as_array()?
+        .iter()
+        .take(16)
+        .filter(|entry| s(entry, "word").trim().to_lowercase() == term.to_lowercase())
+        .filter_map(|entry| {
+            let def = text(s(entry, "definition"));
+            (!def.is_empty()).then(|| Definition {
+                id: count(&entry["defid"]),
+                author: clean(s(entry, "author"), 48),
+                text: def,
+                example: text(s(entry, "example")),
+                up: count(&entry["thumbs_up"]),
+                down: count(&entry["thumbs_down"]),
+            })
+        })
+        .collect::<Vec<_>>();
+    (!entries.is_empty()).then_some(entries)
+}
+
+impl Query {
+    pub(in crate::media) fn fetch(&self) -> Result<Data, String> {
+        let data = match self {
+            Query::Game(id) => {
+                let listing = json_body(&format!(
+                    "https://store.steampowered.com/api/appdetails?appids={id}&l=english"
+                ))?;
+                let input =
+                    param(&json!({"appid":id,"languages":["all"],"num_per_page":1}).to_string());
+                let ratings=json_body(&format!("https://api.steampowered.com/IUserReviewsService/GetAppReviews/v1/?input_json={input}")).unwrap_or_default();
+                Game::parse(*id, &listing, &ratings).map(Data::Game)
+            }
+            Query::Repo(repo) => {
+                let base = format!("https://api.github.com/repos/{}", repo.slug);
+                let metadata = json_body(&base)?;
+                let issue = repo
+                    .thread
+                    .and_then(|(_, n)| json_body(&format!("{base}/issues/{n}")).ok())
+                    .unwrap_or_default();
+                Repository::parse(repo, &metadata, &issue).map(Data::Github)
+            }
+            Query::Readme(slug) => {
+                let md = body(
+                    &format!("https://api.github.com/repos/{slug}/readme"),
+                    "application/vnd.github.raw+json",
+                    384 * 1024,
+                )?;
+                let text = md
+                    .lines()
+                    .filter(|s| !s.trim().starts_with(['<', '[', '!']))
+                    .take(80)
+                    .map(|line| clean(line.trim_start_matches('#'), 420))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (!text.trim().is_empty()).then(|| Data::Readme(text))
+            }
+            Query::Word(word) => {
+                let v = json_body(&format!(
+                    "https://api.urbandictionary.com/v0/define?term={}",
+                    param(word)
+                ))?;
+                definitions(word, &v).map(Data::Word)
+            }
+            Query::TikTok(author, id) => {
+                let link = tiktok_link(author, id);
+                let page = body(&link, "text/html", LIMIT).unwrap_or_default();
+                Video::parse(id, &page)
+                    .or_else(|| {
+                        let data = json_body(&format!(
+                            "https://www.tiktok.com/oembed?url={}",
+                            param(&link)
+                        ))
+                        .ok()?;
+                        Video::oembed(id, &data)
+                    })
+                    .map(Data::TikTok)
+            }
+            Query::Share(share) => {
+                let response = request(&share.address(), "text/html")?;
+                response
+                    .headers()
+                    .get("Location")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|url| Target::Share(share.clone()).resolved(url))
+                    .map(Data::Resolved)
+            }
+        };
+        data.ok_or_else(|| UNAVAILABLE.into())
+    }
+}
