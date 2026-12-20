@@ -106,6 +106,10 @@ Open [Settings → Chat & privacy](docs/chat-privacy.png). These preferences app
 
 The alpha.8 preview recognises eleven kinds of public links. The title bar lets you copy the original link, open it in your browser or collapse the card. Put angle brackets around a link to suppress its preview, for example `<https://github.com/rust-lang/rust>`.
 
+[![A native Steam preview with screenshots, price, discount and review score](docs/link-previews/steam.png)](docs/link-previews.md)
+
+[See all eleven previews and their controls](docs/link-previews.md)
+
 | Shared link | What you can do in the message |
 | --- | --- |
 | **Steam** store game | Check the regional price, discount and [review summary](https://partner.steamgames.com/doc/webapi/IUserReviewsService#GetAppReviews). Browse screenshots with arrows or thumbnails and click a screenshot to enlarge it. |
@@ -114,7 +118,7 @@ The alpha.8 preview recognises eleven kinds of public links. The title bar lets 
 | **YouTube** | Adjust the shared start time in ten-second steps. Click the time to return to the beginning, copy a timed link or play from that point on YouTube. |
 | **TikTok** | Read the full caption, inspect the creator and available audio and engagement details, or open the post on TikTok. |
 | **Urban Dictionary** | Flip through definitions, look up related words, switch to an example or copy the displayed text. |
-| **Twitch** | Browse recordings and reported broadcasts, open channel chat and schedules or adjust a video’s start time. |
+| **Twitch** | Browse recent videos and see when a channel is live. Open channel chat or the schedule, or adjust a recording’s start time. |
 | **Spotify** | Open albums, tracks, playlists and podcasts in Spotify. Copy the Spotify URI. On supported albums, choose **Browse tracks** to step through songs and find one on Spotify. |
 | **X** | Read the post, check available counts, browse photos, copy the text or visit the author. |
 | **Reddit** | Switch between a post and its gallery, visit the community, copy a short link or choose **Best**, **Top** or **New** before opening comments on Reddit. |
@@ -124,7 +128,7 @@ The alpha.8 preview recognises eleven kinds of public links. The title bar lets 
 
 Spotify album tracks are an extra step. Only **Browse tracks** sends a public album link to [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API). Albums without a matching release still open in Spotify. X and Reddit use the text and artwork available from Haven. The client makes no direct calls to their social APIs.
 
-Extra lookups stay off in Streamer Mode. Private, encrypted and restricted conversations skip public cards. The client respects server preview restrictions. Provider availability, region and rate limits can affect the details shown. Videos open on the original platform. Cards keep the same height as their data and images load.
+Extra lookups stay off in Streamer Mode. Private, encrypted and restricted conversations skip public cards. If Haven asks the client to slow down, it waits before retrying nearby cards. Server preview restrictions, region and provider availability can affect the details shown. Videos open on the original platform. Cards keep the same height as their data and images load.
 
 ## Reading longer conversations
 
@@ -229,9 +233,13 @@ The sounds were made with [ElevenLabs](https://elevenlabs.io). They are embedded
 
 **Folders in the alpha.8 preview.** In **Sounds**, a name like `Games - Reactions - Laugh` puts **Laugh** inside **Games → Reactions**. Keep the spaces around the dash. **Air-horn** stays one title. Click a folder to browse, use the back arrow to go up or search across all folders.
 
-Select **New folder**, then **Move sounds here** to choose several clips. Use the folder icon on a sound to move it individually, return it to **Server sounds** or restore its original folder. Remove an empty personal folder with the bin icon. These choices belong to your account on this device and server. They leave everyone's shared sound names, edits and triggers alone.
+Choose **New folder**, enter a name and select **Create folder**. In the empty folder, choose **Move sounds here**, select your clips, then choose **Move here**. Choose **Add sounds** to add more later.
+
+Use the folder icon on a sound to move it individually, return it to **Server sounds** or restore its original folder. Remove an empty personal folder with the bin icon. These choices belong to your account on this device and server. They leave everyone's shared sound names, edits and triggers alone.
 
 Pin a folder to any free or occupied slot and open it from **My wheel**. In a game, hold the shortcut and point at the folder briefly, then move to a sound and release. A number key opens a folder immediately. Inside, **8** returns, and **7** turns the page when labelled **Next page**. Releasing over a folder plays nothing. Existing saved wheels keep their assignments.
+
+<a href="docs/folder-root.png"><img src="docs/folder-root.png" width="31%" alt="Local folders and sounds in the server library" /></a> <a href="docs/folder.png"><img src="docs/folder.png" width="31%" alt="Sounds and a nested folder inside Reactions" /></a> <a href="docs/folder-wheel.png"><img src="docs/folder-wheel.png" width="31%" alt="Reactions on the soundboard wheel with Back in slot 8" /></a>
 
 Each sound has a **Play** button. Check the destination above the list. While you’re unmuted in a call that allows sounds, Play sends to the call and the headphones button previews privately. Outside a call or while muted, Play is private. WebM and Ogg recordings with Opus audio are supported. Only the first 30 seconds of longer recordings play.
 
