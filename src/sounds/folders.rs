@@ -343,9 +343,6 @@ impl Board {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 #[cfg(feature = "preview-examples")]
 impl Board {
     pub(crate) fn example_folder(&mut self, folder: &str, wheel: bool) {
@@ -396,3 +393,6 @@ impl Board {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

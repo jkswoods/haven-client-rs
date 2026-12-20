@@ -180,8 +180,14 @@ impl Panel<'_> {
         if text.is_empty() || area.width() < 4. || area.height() < 3. {
             return 0.;
         }
-        let mut job =
-            eg::text::LayoutJob::simple(text.to_owned(), font(size, strong), ink, area.width());
+        let (mut job, decor) = crate::rich::preview_job(
+            self.ui,
+            &self.app.media,
+            text,
+            font(size, strong),
+            ink,
+            area.width(),
+        );
         job.wrap.max_rows = rows;
         job.wrap.overflow_character = Some('…');
         let galley = self.draw.layout_job(job);
@@ -191,9 +197,12 @@ impl Panel<'_> {
         } else {
             0.
         };
+        let pos = area.min + eg::vec2(0., pad);
+        let clip = self.draw.clip_rect().intersect(area);
         self.draw
-            .with_clip_rect(self.draw.clip_rect().intersect(area))
-            .galley(area.min + eg::vec2(0., pad), galley, ink);
+            .with_clip_rect(clip)
+            .galley(pos, galley.clone(), ink);
+        decor.paint(self.ui, &self.app.media, &galley, pos, clip, false);
         height
     }
     fn centred(&self, b: eg::Rect, text: &str, size: f32, color: C) {
@@ -443,11 +452,17 @@ impl Panel<'_> {
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 ui.set_width((area.width() - 10.).max(1.));
-                ui.add(
-                    eg::Label::new(R::new(body).size(14.).color(self.p.secondary))
-                        .wrap()
-                        .selectable(true),
+                let (job, decor) = crate::rich::preview_job(
+                    ui,
+                    &self.app.media,
+                    body,
+                    font(14., false),
+                    self.p.secondary,
+                    ui.available_width(),
                 );
+                let galley = ui.painter().layout_job(job);
+                let response = ui.add(eg::Label::new(galley.clone()).selectable(true));
+                decor.paint(ui, &self.app.media, &galley, response.rect.min, area, false);
             });
     }
 }

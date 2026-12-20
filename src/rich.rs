@@ -202,6 +202,45 @@ fn add_emoji(ui: &eg::Ui, job: &mut LayoutJob, decor: &mut Decor, code: &str, si
         decor.append(&code[n..], None);
     }
 }
+/// Treat third-party text as plain text. Only built-in Unicode emoji get
+/// an overlay, never links, mentions, custom emotes or chat formatting.
+pub(crate) fn preview_job(
+    ui: &eg::Ui,
+    media: &Media,
+    text: &str,
+    font: eg::FontId,
+    ink: C,
+    width: f32,
+) -> (LayoutJob, Decor) {
+    let mut decor = Decor::default();
+    let mut spans = Vec::new();
+    if !text.is_ascii() {
+        plain(Some(media), text, &mut spans);
+    }
+    if spans.len() <= 1 && !matches!(spans.first(), Some(Span::Emoji(_))) {
+        return (LayoutJob::simple(text.to_owned(), font, ink, width), decor);
+    }
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width;
+    let size = font.size;
+    let normal = TextFormat {
+        font_id: font,
+        color: ink,
+        ..Default::default()
+    };
+    for span in spans {
+        match span {
+            Span::Emoji(code) => add_emoji(ui, &mut job, &mut decor, code, size),
+            Span::Plain(s) => {
+                job.append(s, 0., normal.clone());
+                decor.append(s, None);
+            }
+            _ => unreachable!("plain text only contains text and emoji"),
+        }
+    }
+    (job, decor)
+}
+
 pub fn layout(
     ui: &eg::Ui,
     media: &Media,
@@ -361,7 +400,7 @@ impl Decor {
                                 eg::pos2(x + size * 0.5 + 1., bounds.center().y),
                                 eg::Vec2::splat(*size),
                             );
-                            if clip.intersects(rect) {
+                            if clip.intersects(rect) && row.glyphs[start].chr != '…' {
                                 emoji::paint(ui, media, code, rect);
                             }
                         }

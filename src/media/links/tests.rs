@@ -146,3 +146,27 @@ fn public_fields_are_bounded_and_html_is_never_executed() {
     assert!(data.avatar.is_none());
     assert!(Repository::parse(&repo, &json!({"full_name":"a/b","private":true}), &issue).is_none());
 }
+
+#[test]
+fn readme_excerpts_drop_multiline_badges_and_keep_the_actual_heading_and_prose() {
+    let input = r#"<div align="center">
+    <img
+        src="https://example.org/image.jpg"
+        width="40%">
+    </div>
+    [![Tests](https://example.org/badge)](https://example.org/test)
+    <!-- this never belongs in the preview -->
+    # Read me
+    This is [the project](https://example.org/project) and
+    its **guide**.
+    - Step one
+    - Step two
+    [the project]: https://example.org/
+    "#;
+    let text = api::excerpt(input);
+    assert_eq!(
+        text,
+        "Read me\n\nThis is the project and its guide.\n• Step one\n• Step two"
+    );
+    assert!(!text.contains("https://"));
+}

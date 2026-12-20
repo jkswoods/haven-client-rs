@@ -99,8 +99,8 @@ impl Example {
         };
         let data=match &q{
             Query::Game(_)=>Data::Game(Game{title:"Example".into(),gallery:(0..6).map(|n|format!("https://cdn.steamstatic.com/s{n}.jpg")).collect(),price:"£9.50".into(),reviews:"Very Positive".into(),positive:Some(95),total:3456,..Default::default()}),
-            Query::Repo(_)=>Data::Github(Repository{summary:"A useful library".into(),stars:90,forks:18,language:"Rust".into(),..Default::default()}),
-            Query::Word(_)=>Data::Word(api::definitions("GG",&json!({"list":[{"word":"GG","definition":"Good game","example":"GG to both teams"},{"word":"GG","definition":"Second meaning"}]})).unwrap()),
+            Query::Repo(_)=>Data::Github(Repository{summary:"A useful library".into(),tags:vec!["compiler".into()],stars:90,forks:18,language:"Rust".into(),..Default::default()}),
+            Query::Word(_)=>Data::Word(api::definitions("GG",&json!({"list":[{"word":"GG","definition":"Good [game]","example":"GG to both teams"},{"word":"GG","definition":"Second meaning"}]})).unwrap()),
             Query::TikTok(..)=>Data::TikTok(Video{title:"This is a caption.".into(),views:54,seconds:62,..Default::default()}),
             _=>unreachable!(),
         };
@@ -349,4 +349,50 @@ fn rapid_map_motion_cannot_occupy_every_media_worker() {
     let jobs = rx.try_iter().collect::<Vec<_>>();
     assert_eq!(jobs.len(), 3);
     assert!(matches!(jobs[2].key, Key::Preview(_)));
+}
+
+#[test]
+fn topic_and_dictionary_links_are_explicit_and_keep_the_original_card() {
+    for (url, name, destination) in [
+        (GITHUB, "compiler", "https://github.com/topics/compiler"),
+        (
+            URBAN,
+            "game",
+            "https://www.urbandictionary.com/define.php?term=game",
+        ),
+    ] {
+        let item = Example::new(url);
+        item.info();
+        item.details();
+        let original = item.show().y;
+        assert_eq!(item.click(name).opens(), Some(destination));
+        assert_eq!(item.show().y, original);
+    }
+}
+
+#[test]
+fn provider_text_keeps_unicode_and_does_not_parse_remote_chat_markup() {
+    let ctx = eg::Context::default();
+    let media = Media::default();
+    let _ = ctx.run_ui(Default::default(), |ui| {
+        let body =
+            "Look 😍❤️ https://example.org/ @everyone <:other:123456789123456789> ||hidden||";
+        let (job, decor) = crate::rich::preview_job(
+            ui,
+            &media,
+            body,
+            eg::FontId::proportional(14.),
+            C::WHITE,
+            210.,
+        );
+        assert_eq!(job.text, body);
+        assert!(decor.links.is_empty());
+        assert_eq!(
+            job.sections
+                .iter()
+                .filter(|s| s.format.color == C::TRANSPARENT && s.format.font_id.size > 1.)
+                .count(),
+            2
+        );
+    });
 }

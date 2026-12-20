@@ -179,12 +179,35 @@ impl eframe::App for Gallery {
                     self.bounds = ctx.content_rect().size();
                     return;
                 }
-                ui.set_width(width - 40.);
-                ui.push_id(self.page, |ui| {
-                    self.app
-                        .row(ui, p, Layout::Standard, &m, false, Some(s(case, "clock")));
-                });
-                self.bounds = eg::vec2(width, ui.min_rect().bottom() + 20.);
+                // A central panel always fills the viewport. Lay out a real
+                // row inside a bounded child so a phone-width example reflows.
+                let bounds = eg::Rect::from_min_size(
+                    ui.next_widget_position(),
+                    eg::vec2(width - 40., ui.available_height()),
+                );
+                let mut row = ui.new_child(
+                    eg::UiBuilder::new()
+                        .id_salt(self.page)
+                        .max_rect(bounds)
+                        .layout(eg::Layout::top_down(eg::Align::Min)),
+                );
+                self.app.row(
+                    &mut row,
+                    p,
+                    Layout::Standard,
+                    &m,
+                    false,
+                    Some(s(case, "clock")),
+                );
+                self.bounds = eg::vec2(width, row.min_rect().bottom() + 20.);
+                if self.frame == 5 {
+                    let size = row.min_rect();
+                    if size.right() > bounds.right() + 1.
+                        || self.bounds.y > ctx.content_rect().height() + 1.
+                    {
+                        eprintln!("{} exceeds viewport {size:?} {bounds:?}", s(case, "name"));
+                    }
+                }
             });
         self.frame += 1;
         if self.frame == 6 {
@@ -218,6 +241,7 @@ pub(crate) fn capture() -> eframe::Result {
         },
         Box::new(move |cc| {
             theme::fonts(&cc.egui_ctx);
+            crate::emoji::preload(&cc.egui_ctx);
             Ok(Box::new(Gallery {
                 app,
                 cases,

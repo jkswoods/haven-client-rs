@@ -110,10 +110,10 @@ The alpha.8 preview recognises six kinds of public links. The title bar lets you
 | --- | --- |
 | **Steam** store game | Check the regional price, discount and [review summary](https://partner.steamgames.com/doc/webapi/IUserReviewsService#GetAppReviews). Browse screenshots with arrows or thumbnails and click a screenshot to enlarge it. |
 | **Google Maps** | Pan and zoom a shared point, copy coordinates, choose a travel mode and [open directions](https://developers.google.com/maps/documentation/urls/get-started). A place name alone gives you a search destination. |
-| **GitHub** | See project statistics, read a README excerpt, inspect an issue or pull request and copy the HTTPS clone URL. |
+| **GitHub** | See project statistics, explore topics, read a README excerpt, inspect an issue or pull request and copy the HTTPS clone URL. |
 | **YouTube** | Adjust the shared start time in ten-second steps. Click the time to return to the beginning, copy a timed link or play from that point on YouTube. |
 | **TikTok** | Read the full caption, inspect the creator and available audio and engagement details, or open the post on TikTok. |
-| **Urban Dictionary** | Flip through definitions, switch to an example or copy the displayed text. |
+| **Urban Dictionary** | Flip through definitions, look up related words, switch to an example or copy the displayed text. |
 
 **Privacy.** Haven checks the public link first and proxies preview images. Extra details are optional. Choose **Load** or **Explore map** on an individual card, or enable **Settings → Chat & privacy → Load extra details automatically**. The setting applies across servers on this device. Direct requests expose your IP address and the requested item to the provider. Google Maps short links and TikTok short links may need a lookup. Maps with coordinates use map tiles [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright), cached on your device.
 

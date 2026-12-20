@@ -38,6 +38,7 @@ pub(crate) struct Repository {
     pub branch: String,
     pub avatar: Option<String>,
     pub topic: Option<Thread>,
+    pub tags: Vec<String>,
 }
 #[derive(Debug)]
 pub(crate) struct Thread {
@@ -64,6 +65,7 @@ pub(crate) struct Definition {
     pub author: String,
     pub text: String,
     pub example: String,
+    pub related: Vec<String>,
     pub up: u64,
     pub down: u64,
 }
@@ -213,6 +215,16 @@ impl Repository {
                 &["avatars.githubusercontent.com"],
             ),
             topic: None,
+            tags: v["topics"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(24)
+                .filter_map(Value::as_str)
+                .filter(|name| super::string(name, 50, "-"))
+                .take(6)
+                .map(str::to_owned)
+                .collect(),
         };
         if data.license == "NOASSERTION" {
             data.license.clear()
@@ -228,13 +240,82 @@ impl Repository {
                     } else {
                         clean(s(issue, "state"), 15)
                     },
-                    body: clean(s(issue, "body"), 2800),
+                    body: excerpt(s(issue, "body")),
                     comments: count(&issue["comments"]),
                 })
             }
         }
         Some(data)
     }
+}
+
+/// GitHub can mix multiline HTML, badges and Markdown, especially at the
+/// top of a README. Keep a bounded plain-text excerpt and fetch no links.
+pub(super) fn excerpt(md: &str) -> String {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?is)<!--.*?-->|<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|</?[a-z][^<>]*>|!\[[^\]]*\]\([^\)]*\)").unwrap()
+    });
+    static LINK: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\[([^\[\]\n]+)\](?:\([^\)\n]*\)|\[[^\]\n]*\])?").unwrap());
+    let text = MARKUP.replace_all(md, " ");
+    let mut out = String::new();
+    let mut separate = false;
+    let mut code = false;
+    for line in text.lines().take(512) {
+        let line = line.trim();
+        if line.starts_with("```") || line.starts_with("~~~") {
+            code = !code;
+            separate = true;
+            continue;
+        }
+        if line.is_empty() {
+            separate = true;
+            continue;
+        }
+        if line.starts_with('[') && line.contains("]:") || line == "---" || line == "===" {
+            continue;
+        }
+        let heading = line.starts_with('#');
+        let bullet = line.starts_with("- ") || line.starts_with("* ");
+        let words = if code {
+            clean(line, 420)
+        } else {
+            let visible = LINK
+                .replace_all(line, "$1")
+                .replace("**", "")
+                .replace("__", "")
+                .replace('`', "");
+            let content = if bullet {
+                visible.get(2..).unwrap_or_default()
+            } else {
+                visible.trim_start_matches(['#', '>'])
+            };
+            plain(content, 420)
+        };
+        if words.is_empty() || words.starts_with("https://") {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(if separate || heading {
+                "\n\n"
+            } else if bullet || code {
+                "\n"
+            } else {
+                " "
+            });
+        }
+        if bullet {
+            out.push_str("• ")
+        }
+        out.push_str(&words);
+        separate = heading;
+        if out.len() >= 9000 {
+            break;
+        }
+    }
+    out
 }
 
 impl Video {
@@ -299,12 +380,35 @@ pub(in crate::media) fn definitions(term: &str, v: &Value) -> Option<Vec<Definit
         .take(16)
         .filter(|entry| s(entry, "word").trim().to_lowercase() == term.to_lowercase())
         .filter_map(|entry| {
-            let def = text(s(entry, "definition"));
+            let raw = s(entry, "definition");
+            let def = text(raw);
+            let mut related = Vec::new();
+            for word in raw
+                .split('[')
+                .skip(1)
+                .take(32)
+                .filter_map(|s| s.split_once(']').map(|(term, _)| term.trim()))
+            {
+                if word.len() <= 42
+                    && word.chars().any(char::is_alphabetic)
+                    && clean(word, 32) == word
+                    && !word.eq_ignore_ascii_case(term)
+                    && !related
+                        .iter()
+                        .any(|s: &String| s.eq_ignore_ascii_case(word))
+                {
+                    related.push(word.to_owned());
+                    if related.len() == 5 {
+                        break;
+                    }
+                }
+            }
             (!def.is_empty()).then(|| Definition {
                 id: count(&entry["defid"]),
                 author: clean(s(entry, "author"), 48),
                 text: def,
                 example: text(s(entry, "example")),
+                related,
                 up: count(&entry["thumbs_up"]),
                 down: count(&entry["thumbs_down"]),
             })
@@ -340,13 +444,7 @@ impl Query {
                     "application/vnd.github.raw+json",
                     384 * 1024,
                 )?;
-                let text = md
-                    .lines()
-                    .filter(|s| !s.trim().starts_with(['<', '[', '!']))
-                    .take(80)
-                    .map(|line| clean(line.trim_start_matches('#'), 420))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let text = excerpt(&md);
                 (!text.trim().is_empty()).then_some(Data::Readme(text))
             }
             Query::Word(word) => {

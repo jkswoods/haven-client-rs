@@ -105,6 +105,13 @@ fn timecode(text: &str) -> Option<u32> {
     }
     secs.checked_add(number).filter(|n| *n <= MAX_SECONDS)
 }
+pub(crate) fn word_link(word: &str) -> String {
+    format!(
+        "https://www.urbandictionary.com/define.php?term={}",
+        param(word)
+    )
+}
+
 pub(crate) fn youtube_link(id: &str, secs: u32) -> String {
     if secs == 0 {
         format!("https://youtu.be/{id}")

@@ -1,6 +1,40 @@
 use super::*;
 
 impl Panel<'_> {
+    fn related(&self, region: eg::Rect, names: &[String], projects: bool) {
+        let mut x = region.left();
+        for (n, tag) in names.iter().enumerate() {
+            let width = w::text_width(self.ui, tag, font(12., true)) + 20.;
+            if x + width > region.right() {
+                continue;
+            }
+            let bounds = rect(x, region.top(), width, 24.);
+            let hint = if projects {
+                format!("Browse {tag} projects on GitHub")
+            } else {
+                format!("Look up {tag} on Urban Dictionary")
+            };
+            let r = self.hit(("related", n), bounds, &hint);
+            let alpha = if r.hovered() || r.has_focus() {
+                0.24
+            } else {
+                0.10
+            };
+            self.draw
+                .rect_filled(bounds, 12, self.ink.gamma_multiply(alpha));
+            self.centred(bounds, tag, 12., self.ink);
+            if r.clicked() {
+                let url = if projects {
+                    format!("https://github.com/topics/{tag}")
+                } else {
+                    links::word_link(tag)
+                };
+                open(self.ui, &url);
+            }
+            x += width + 6.;
+        }
+    }
+
     pub(super) fn github(
         &mut self,
         state: &mut State,
@@ -119,7 +153,7 @@ impl Panel<'_> {
             } else {
                 &info.title
             };
-            self.text(
+            let h = self.text(
                 article,
                 summary,
                 14.,
@@ -127,8 +161,22 @@ impl Panel<'_> {
                 false,
                 if wide { 2 } else { 4 },
             );
-            if self.hit("summary", article, summary).clicked() {
+            let link = rect(
+                left,
+                article.top(),
+                article.width(),
+                h.min(article.height()),
+            );
+            if !summary.is_empty() && self.hit("summary", link, summary).clicked() {
                 open(self.ui, self.url)
+            }
+            if let Some(g) = github.filter(|_| repo.thread.is_none() && article.height() >= h + 30.)
+            {
+                self.related(
+                    rect(left, article.top() + h + 8., b.width(), 24.),
+                    &g.tags,
+                    true,
+                );
             }
         }
         let copy_width = if wide { 112. } else { 32. };
@@ -302,7 +350,29 @@ impl Panel<'_> {
         } else {
             "Choose a definition to see its meaning and examples."
         };
-        let area = rect(left, top + 49., b.width(), bottom - top - 59.);
+        let mut area = rect(left, top + 49., b.width(), bottom - top - 59.);
+        if let Some(d) = entry.filter(|d| !example && !d.related.is_empty()) {
+            // Use spare space for related words. A long definition gets
+            // the whole reading area instead of losing lines to controls.
+            let height = self
+                .draw
+                .layout(
+                    body.to_owned(),
+                    font(14., false),
+                    p.secondary,
+                    (b.width() - 10.).max(1.),
+                )
+                .size()
+                .y;
+            if height + 36. <= area.height() {
+                area.max.y = area.top() + height + 5.;
+                self.related(
+                    rect(left, area.top() + height + 10., b.width(), 24.),
+                    &d.related,
+                    false,
+                );
+            }
+        }
         self.scroll_text(area, body, ("definition-body", index, example));
         if let Some(d) = entry {
             self.entry_footer(state, b, d, example, body)
