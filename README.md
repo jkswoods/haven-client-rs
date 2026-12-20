@@ -2,11 +2,9 @@
 
 An independent desktop client for self-hosted Haven. Rust and egui draw the native interface. The client connects directly to Haven over HTTPS and Socket.IO. It uses WebRTC and Opus for voice. No Electron, browser or system WebView is required.
 
-**[Download Haven Native 0.0.2-alpha.7](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.7)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
+**[Download Haven Native 0.0.2-alpha.8](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.8)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
 
-**New in alpha.7** · See who’s in voice before joining, send stickers as images and right-click to edit text. [Type a phrase](#voice-triggers) to trigger a sound, try [voice effects with a two-second delay](#voice-changer) and [turn games down during speech](#call-quality). No server changes are needed.
-
-**Coming in alpha.8** · [Call health](#call-quality) · [Shared media](#browse-shared-media) · [Start at login](#start-at-login) · [Link previews](docs/link-previews.md) · [Soundboard folders](#soundboard-in-calls-and-games)
+**New in alpha.8** · Check [call health](#call-quality), browse [shared media](#browse-shared-media), organise [soundboard folders](#soundboard-in-calls-and-games) and explore [interactive previews for eleven sites](docs/link-previews.md). You can also [start Haven at login](#start-at-login). No server changes are needed.
 
 ![Haven Native showing the server sidebar, a channel with a shared photo, emoji and the member list](docs/preview.png)
 
@@ -16,12 +14,12 @@ An independent desktop client for self-hosted Haven. Rust and egui draw the nati
 
 | System | Installer or disk image | Portable or unpacked build |
 | --- | --- | --- |
-| Windows x64 | [Setup](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-Windows-x64-Setup.exe) | [Portable EXE](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-Windows-x64.exe) |
-| Mac with Apple silicon | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-macOS-arm64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-macOS-arm64.zip) |
-| Mac with Intel | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-macOS-x86_64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-macOS-x86_64.zip) |
-| Linux x86-64 | [Debian package](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-Linux-x86_64.deb) | [Tarball](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-Linux-x86_64.tar.gz) |
+| Windows x64 | [Setup](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-Windows-x64-Setup.exe) | [Portable EXE](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-Windows-x64.exe) |
+| Mac with Apple silicon | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-macOS-arm64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-macOS-arm64.zip) |
+| Mac with Intel | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-macOS-x86_64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-macOS-x86_64.zip) |
+| Linux x86-64 | [Debian package](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-Linux-x86_64.deb) | [Tarball](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-Linux-x86_64.tar.gz) |
 
-The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare the file’s SHA-256 digest with the [published checksums](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/SHA256SUMS.txt). Linux builds target Ubuntu 24.04 and compatible distributions.
+The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare the file’s SHA-256 digest with the [published checksums](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/SHA256SUMS.txt). Linux builds target Ubuntu 24.04 and compatible distributions.
 
 On Windows, run **Setup** to add Haven Native to the Start menu and create an optional desktop shortcut. The portable EXE runs directly from a writable folder. On macOS, drag the app out of the disk image before opening it.
 
@@ -46,7 +44,7 @@ The Haven icon in the system tray, or menu bar on macOS, restores a minimised wi
 
 ### Start at login
 
-In alpha.8, open **Settings → Startup & updates → Start at login** to open the normal Haven window when you sign in to your computer. The option is off by default. It applies to your computer account across all Haven servers, works before you connect and leaves **Keep me signed in** unchanged. Turn it off in the same place to remove the login item.
+Turn on **Settings → Startup & updates → Start at login** to open the normal Haven window when you sign in to your computer. The option is off by default. It applies to your computer account across all Haven servers, works before you connect and leaves **Keep me signed in** unchanged. Turn it off in the same place to remove the login item.
 
 - **Windows** also offers the option on a fresh installation. If Windows pauses startup, check **Settings → Apps → Startup**. Reinstalling respects your choice.
 - **macOS 13 or later** uses Apple’s Login Items. Move Haven Native.app to Applications first. If macOS asks for approval, use **Open Login Items** in Haven.
@@ -116,7 +114,7 @@ Open [Settings → Chat & privacy](docs/chat-privacy.png). These preferences app
 
 ## Interactive link previews
 
-The alpha.8 preview recognises eleven kinds of public links. The title bar lets you copy the original link, open it in your browser or collapse the card. Put angle brackets around a link to suppress its preview, for example `<https://github.com/rust-lang/rust>`.
+Haven Native recognises links from eleven services. The title bar lets you copy the original link, open it in your browser or collapse the card. Put angle brackets around a link to suppress its preview, for example `<https://github.com/rust-lang/rust>`.
 
 [![A native Steam preview with screenshots, price, discount and review score](docs/link-previews/steam.png)](docs/link-previews.md)
 
@@ -144,7 +142,7 @@ Extra lookups stay off in Streamer Mode. Private, encrypted and restricted conve
 
 ## Browse shared media
 
-In alpha.8, click the **photos** icon near Search or press **Ctrl+Shift+G** (**⌘+Shift+G** on macOS). The grid starts at the newest loaded photos. Search by sender or filename, or choose **Load earlier** to include an earlier page of messages. Tabs appear when there is more than one kind of media.
+Click the **photos** icon near Search or press **Ctrl+Shift+G** (**⌘+Shift+G** on macOS). The grid starts at the newest loaded photos. Search by sender or filename, or choose **Load earlier** to include an earlier page of messages. Tabs appear when there is more than one kind of media.
 
 - **[Audio](docs/shared-audio.png)** lists voice notes and supported recordings. Play privately, pause, seek or save a copy. Opening the list never downloads a recording.
 - **[Files](docs/shared-files.png)** lists the other uploads, including videos. Save a file to open it in a local app. On either list, the speech bubble jumps to the original message.
@@ -236,7 +234,7 @@ Open [Settings → Voice & audio → Call mix](docs/call-mix.png).
 
 Right-click a caller in the channel list to change their volume or mute them just for you. Click the speaker again to restore their level, or use the reset arrow for 100%. Haven remembers these choices locally for your account on this server.
 
-Open **Settings → Voice & audio → In call** to adjust everyone’s volume and check incoming audio for each participant. In alpha.8, choose **⋯ → Call health** to open this tab directly. Choose a caller, then select **Latency**, **Packet loss** or **Jitter** to chart the last minute. Hover the chart to read an earlier value. Changing callers or closing the panel clears its history.
+Open **Settings → Voice & audio → In call** to adjust everyone’s volume and check incoming audio for each participant. During a call, choose **⋯ → Call health** to open this tab directly. Choose a caller, then select **Latency**, **Packet loss** or **Jitter** to chart the last minute. Hover the chart to read an earlier value. Changing callers or closing the panel clears its history.
 
 ![Call health showing latency, packet loss and jitter for a fictional caller](docs/call-health.png)
 
@@ -264,7 +262,7 @@ The sounds were made with [ElevenLabs](https://elevenlabs.io). They are embedded
 
 ## Soundboard in calls and games
 
-**Folders in the alpha.8 preview.** In **Sounds**, a name like `Games - Reactions - Laugh` puts **Laugh** inside **Games → Reactions**. Keep the spaces around the dash. **Air-horn** stays one title. Click a folder to browse, use the back arrow to go up or search across all folders.
+In **Sounds**, a name like `Games - Reactions - Laugh` puts **Laugh** inside **Games → Reactions**. Keep the spaces around the dash. **Air-horn** stays one title. Click a folder to browse, use the back arrow to go up or search across all folders.
 
 Choose **New folder**, enter a name and select **Create folder**. In the empty folder, choose **Move sounds here**, select your clips, then choose **Move here**. Choose **Add sounds** to add more later.
 
@@ -324,13 +322,13 @@ Choose **+** beside Direct Messages or open a profile to start a conversation. S
 
 Haven Native supports encrypted one-to-one messages, replies, edits, attachments and signed messages in existing groups. Open **Encryption** to set up group signing or share a new group key after membership changes. The client remembers key fingerprints per account and server. If a contact’s keys change, verify the displayed information with the person over a trusted channel before accepting it. Messages from before you joined, unavailable backups and messages with unverifiable keys can stay locked.
 
-Private conversations use local search over loaded messages. Public links and remote images use Haven’s preview and media services, with [optional provider lookups](#interactive-link-previews) in alpha.8. Private and encrypted conversations do not automatically send pasted links for previews. Server policies can disable these services.
+Private conversations use local search over loaded messages. Public links and remote images use Haven’s preview and media services, with [optional provider lookups](#interactive-link-previews). Private and encrypted conversations do not automatically send pasted links for previews. Server policies can disable these services.
 
 ## Updating
 
 Open **Settings → Startup & updates** in alpha.8, **Settings → Updates** in alpha.5 through alpha.7 or **Updates** in alpha.2 through alpha.4. Enable **Include pre-releases** and choose **Check for updates**. If automatic downloads are off, choose **Download update**. Automatic checks contact GitHub at startup and every six hours.
 
-For older versions, [download the build for your system](#choose-a-build) and install it manually once. If you already run an alpha.7 preview from GitHub Actions or a local build, download the release directly. The updater skips builds with the same version number.
+For older versions, [download the build for your system](#choose-a-build) and install it manually once. If you already have alpha.8 from GitHub Actions or a local build, download the release directly. The updater skips builds with the same version number.
 
 **Install and restart** verifies the signed manifest, version, platform, size and SHA-256 digest, then tests the new executable before replacing the old one. Finish any calls and save drafts before restarting. Use a writable app folder on macOS, the per-user installation or portable executable on Windows, or a writable binary on Linux. For managed Linux installations, download and install the new package from Releases.
 
@@ -358,7 +356,7 @@ Use stable Rust, a C/C++ toolchain and CMake. On Ubuntu, install `libasound2-dev
 
 ```sh
 cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
 cargo run --locked
 ```

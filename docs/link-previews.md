@@ -1,6 +1,6 @@
 # Interactive message previews
 
-**Haven Native · alpha.8 development preview**
+**Haven Native · 0.0.2-alpha.8**
 
 These are screenshots of the Rust message row on macOS. The chat names and messages are fictional. Each card uses a saved public example. Live status, prices, ratings and counts can change.
 
