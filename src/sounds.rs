@@ -8,6 +8,8 @@ pub use decoder::audio_file;
 use decoder::{decode, decode_limit, Problem};
 mod editor;
 pub use editor::Note;
+mod folders;
+use folders::{Item, Page};
 mod overlay;
 mod panel;
 pub(crate) mod platform;

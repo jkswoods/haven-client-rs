@@ -87,6 +87,7 @@ pub(super) fn wave(samples: &[f32], divisor: u32) -> Result<Vec<u8>, String> {
 }
 
 pub(super) struct Receipt {
+    pub added: bool,
     pub path: String,
     pub replaces: Option<String>,
     pub note: String,
@@ -250,6 +251,7 @@ impl Change {
                     format!("Added {name} to server sounds.")
                 };
                 Ok(Receipt {
+                    added: true,
                     path,
                     note,
                     replaces: None,
@@ -308,6 +310,7 @@ impl Change {
                             return Err(e);
                         }
                         return Ok(Receipt {
+                            added: false,
                             path,
                             replaces,
                             note: format!("Saved {name}. Volume did not save. {e}"),
@@ -315,6 +318,7 @@ impl Change {
                     }
                 }
                 Ok(Receipt {
+                    added: false,
                     path,
                     replaces,
                     note: format!("Saved {name} for everyone at {level}%."),

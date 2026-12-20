@@ -203,6 +203,12 @@ The sounds were made with [ElevenLabs](https://elevenlabs.io). They are embedded
 
 ## Soundboard in calls and games
 
+**Folders in the alpha.8 preview.** In **Sounds**, a name like `Games - Reactions - Laugh` puts **Laugh** inside **Games → Reactions**. Keep the spaces around the dash. **Air-horn** stays one title. Click a folder to browse, use the back arrow to go up or search across all folders.
+
+Select **New folder**, then **Move sounds here** to choose several clips. Use the folder icon on a sound to move it individually, return it to **Server sounds** or restore its original folder. Remove an empty personal folder with the bin icon. These choices belong to your account on this device and server. They leave everyone's shared sound names, edits and triggers alone.
+
+Pin a folder to any free or occupied slot and open it from **My wheel**. In a game, hold the shortcut and point at the folder briefly, then move to a sound and release. A number key opens a folder immediately. Inside, **8** returns, and **7** turns the page when labelled **Next page**. Releasing over a folder plays nothing. Existing saved wheels keep their assignments.
+
 Each sound has a **Play** button. Check the destination above the list. While you’re unmuted in a call that allows sounds, Play sends to the call and the headphones button previews privately. Outside a call or while muted, Play is private. WebM and Ogg recordings with Opus audio are supported. Only the first 30 seconds of longer recordings play.
 
 Choose **Edit** (the pencil in a narrow window) to trim a sound and adjust its volume on **This device**. Reset and save to restore playback. With Manage Soundboard permission, **Server** changes the name or volume for everyone. To replace uploaded audio, trim it or choose another file, then confirm **Replace**. **New copy** preserves the original. Built-in recordings can be copied or adjusted in volume.

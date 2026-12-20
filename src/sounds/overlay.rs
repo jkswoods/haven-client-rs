@@ -48,7 +48,10 @@ impl Route {
             || !app.addons.wheel()
             || !b.prefs.enabled
             || b.recorder.active()
-            || (b.open && matches!(b.tab, Tab::Add | Tab::Triggers))
+            || (b.open
+                && (matches!(b.tab, Tab::Add | Tab::Triggers)
+                    || b.folders.organizing()
+                    || b.assigning))
         {
             return None;
         }
@@ -137,6 +140,8 @@ struct Hud {
     #[cfg(target_os = "windows")]
     keyed: bool,
     aim: Aim,
+    page: Page,
+    dwell: Option<(usize, Instant)>,
     began: Instant,
     drawn: bool,
     top: eg::Pos2,
@@ -161,6 +166,8 @@ impl Hud {
             #[cfg(target_os = "windows")]
             keyed: false,
             aim,
+            page: Page::default(),
+            dwell: None,
             began: Instant::now(),
             drawn: false,
             top,
@@ -172,6 +179,53 @@ impl Hud {
             toast: None,
         }
     }
+    fn navigate(&mut self, item: &Item, board: &mut Board, keyed: bool) {
+        self.page.advance(item, board);
+        board.set_game_sounds(self.page.sounds(board));
+        // A wedge changes meaning when we enter a folder. Require a fresh
+        // selection before release can ever broadcast the sound underneath.
+        let start = self.aim.centre + self.aim.delta;
+        self.aim = Aim::new(start, self.aim.centre, self.aim.threshold);
+        self.aim.keyed = keyed;
+        self.dwell = None;
+        self.drawn = false;
+        self.began = Instant::now();
+    }
+    fn choose(&mut self, n: usize, board: &mut Board) {
+        self.dwell = None;
+        if let Some(item) = self
+            .page
+            .items(board)
+            .get(n)
+            .and_then(Option::as_ref)
+            .filter(|item| item.sound().is_none())
+        {
+            self.navigate(item, board, true);
+        } else if n < COUNT {
+            self.aim.key(n);
+        }
+    }
+    fn point(&mut self, pt: eg::Pos2, board: &mut Board) {
+        self.aim.point(pt);
+        let Some(n) = self.aim.choice.filter(|_| !self.aim.keyed) else {
+            self.dwell = None;
+            return;
+        };
+        let entries = self.page.items(board);
+        let Some(item) = entries[n].as_ref().filter(|item| item.sound().is_none()) else {
+            self.dwell = None;
+            return;
+        };
+        match self.dwell {
+            Some((slot, since)) if slot == n => {
+                if since.elapsed() >= Duration::from_millis(340) {
+                    self.navigate(item, board, false);
+                }
+            }
+            _ => self.dwell = Some((n, Instant::now())),
+        }
+    }
+
     fn note(&mut self, text: impl Into<String>, ok: bool) {
         self.toast = Some((Instant::now(), text.into(), ok));
     }
@@ -287,8 +341,11 @@ impl Hud {
                                 p.accent,
                             );
                         }
+                        let items = self.page.items(&app.board);
                         let wheel = radial::Wheel {
                             deck: &app.board,
+                            items: &items,
+                            caption: self.page.caption(&app.board),
                             live: true,
                             hover: self.aim.choice,
                             selected: None,
@@ -298,13 +355,19 @@ impl Hud {
                         let t = (self.began.elapsed().as_secs_f32() / 0.1).min(1.);
                         wheel.paint(ui, c, 214. * unit * (1. - 0.06 * (1. - t).powi(3)));
                         let aim = &self.aim;
-                        let ready = aim
-                            .choice
-                            .and_then(|n| app.board.slot(n))
+                        let selected = aim.choice.and_then(|n| items[n].as_ref());
+                        let ready = selected
+                            .and_then(Item::sound)
                             .and_then(|id| app.board.audio(id))
                             .is_some();
                         let hint = if aim.choice.is_none() {
-                            if aim.keyed {
+                            if self.page.nested() && self.numbers {
+                                if items[COUNT - 2] == Some(Item::More) {
+                                    "7 next page    ·    8 back    ·    Release to cancel"
+                                } else {
+                                    "8 back    ·    Release to cancel"
+                                }
+                            } else if aim.keyed {
                                 "Press 1–8 to choose    ·    Release to cancel"
                             } else if self.numbers_busy {
                                 "Number keys busy    ·    Move to choose"
@@ -313,8 +376,16 @@ impl Hud {
                             } else {
                                 "Move to choose    ·    Release here to cancel"
                             }
+                        } else if selected.is_some_and(|item| item.sound().is_none()) {
+                            "Keep pointing to open    ·    Release to cancel"
                         } else if !ready {
-                            "Sound unavailable    ·    Release to cancel"
+                            if selected.and_then(Item::sound).is_some_and(|id| {
+                                matches!(app.board.sample(id), None | Some(Sample::Loading(_)))
+                            }) {
+                                "Loading sound…    ·    Release to cancel"
+                            } else {
+                                "Sound unavailable    ·    Release to cancel"
+                            }
                         } else if !private && muted {
                             "Release and try again when unmuted"
                         } else if aim.keyed {
@@ -457,6 +528,7 @@ impl Overlay {
                 keys.release_talk();
             }
             if target != self.route {
+                app.board.set_game_sounds([None; COUNT]);
                 if let Err(error) = self.bind(ctx, target) {
                     self.error = error;
                 }
@@ -507,6 +579,7 @@ impl Overlay {
                         continue;
                     };
                     let numbers = route.numbers && keys.numbers();
+                    app.board.set_game_sounds([None; COUNT]);
                     let mut hud = Hud::new(
                         screen,
                         ctx.zoom_factor(),
@@ -519,8 +592,8 @@ impl Overlay {
                     self.hud = Some(hud);
                 }
                 Gesture::Choose(n) => {
-                    if let Some(h) = &mut self.hud {
-                        h.aim.key(n)
+                    if let Some(h) = self.hud.as_mut().filter(|h| h.toast.is_none()) {
+                        h.choose(n, &mut app.board)
                     }
                 }
                 Gesture::Cancel => {
@@ -549,8 +622,14 @@ impl Overlay {
                         self.hud = None;
                         continue;
                     }
-                    let Some(id) = h.aim.choice.and_then(|i| app.board.slot(i)) else {
-                        h.note("Empty slot", false);
+                    let items = h.page.items(&app.board);
+                    let Some(id) = h
+                        .aim
+                        .choice
+                        .and_then(|i| items[i].as_ref())
+                        .and_then(Item::sound)
+                    else {
+                        self.hud = None;
                         continue;
                     };
                     // A missing clip never queues a delayed transmission. Check
@@ -574,7 +653,7 @@ impl Overlay {
                             h.note(
                                 format!(
                                     "{mode}  ·  {}",
-                                    crate::chat::preview(&app.board.list[id].name, 34)
+                                    crate::chat::preview(app.board.sound_title(id), 34)
                                 ),
                                 true,
                             );
@@ -583,6 +662,9 @@ impl Overlay {
                     }
                 }
             }
+        }
+        if self.hud.as_ref().is_none_or(|h| h.toast.is_some()) {
+            app.board.set_game_sounds([None; COUNT]);
         }
         if let Some(h) = &mut self.hud {
             if let Some((since, _, _)) = &h.toast {
@@ -594,10 +676,11 @@ impl Overlay {
                 if h.began.elapsed() > Duration::from_secs(9) {
                     keys.release_numbers();
                     self.hud = None;
+                    app.board.set_game_sounds([None; COUNT]);
                     return;
                 }
                 if let Some(pt) = keys.pointer.location() {
-                    h.aim.point(pt)
+                    h.point(pt, &mut app.board)
                 }
             }
             h.draw(ctx, app, private);
@@ -607,6 +690,49 @@ impl Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_folder_gesture_never_also_selects_the_sound_beneath_it() {
+        let centre = eg::pos2(960., 540.);
+        let mut hud = Hud::new(
+            Screen {
+                bounds: eg::Rect::from_center_size(centre, eg::vec2(1920., 1080.)),
+                pointer: centre,
+                scale: 1.,
+            },
+            1.,
+            100,
+            true,
+            true,
+        );
+        let mut b = Board::default();
+        b.list.push(Clip {
+            name: "Cheers - Bell".into(),
+            path: "/sounds/chime.wav".into(),
+            level: 1.,
+        });
+        b.first_eight();
+        let point = centre - eg::vec2(0., 122.);
+        hud.point(point, &mut b);
+        assert!(hud.dwell.is_some());
+        hud.dwell.as_mut().unwrap().1 -= Duration::from_secs(1);
+        hud.point(point, &mut b);
+        assert!(hud.page.nested());
+        assert_eq!(b.folders.game[0], Some(0));
+        hud.point(point, &mut b);
+        assert!(hud.aim.choice.is_none());
+        hud.point(centre, &mut b);
+        hud.point(point, &mut b);
+        assert_eq!(hud.aim.choice, Some(0));
+        hud.choose(7, &mut b);
+        assert!(!hud.page.nested());
+        assert!(b.folders.game.iter().all(Option::is_none));
+        hud.choose(0, &mut b);
+        assert!(hud.page.nested());
+        hud.point(centre + eg::vec2(130., 0.), &mut b);
+        assert!(hud.aim.choice.is_none());
+        hud.choose(0, &mut b);
+        assert_eq!(hud.aim.choice, Some(0));
+    }
     #[test]
     fn centre_cancels_and_a_locked_mouse_cannot_override_number_keys() {
         let mut a = Aim::new(eg::pos2(120., 80.), eg::pos2(120., 80.), 40.);

@@ -1,5 +1,5 @@
-//! The eight positions are saved by server path, never by the current sort
-//! order. A removed clip leaves an empty slot instead of playing a substitute.
+//! Slots identify clips by server path and folders by their local path.
+//! A removed item leaves an empty slot instead of playing a substitute.
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
@@ -50,6 +50,7 @@ struct PlayRequest {
 pub(super) struct Settings {
     slots: Option<Slots>,
     pub edits: HashMap<String, Adjustment>,
+    pub folders: folders::Locations,
     pub enabled: bool,
     pub shortcut: platform::Binding,
     pub size: u32,
@@ -61,6 +62,7 @@ impl Default for Settings {
         Self {
             slots: None,
             edits: HashMap::new(),
+            folders: Default::default(),
             enabled: false,
             shortcut: Default::default(),
             size: 100,
@@ -78,12 +80,13 @@ impl Settings {
         prefs.size = prefs.size.clamp(65, 130);
         prefs.level = prefs.level.min(100);
         prefs.shortcut.validate();
+        prefs.folders.validate();
         prefs.edits.retain(|path, e| {
             valid(path) && e.end_ms > e.start_ms && e.end_ms <= 30_000 && e.level <= 100
         });
         if let Some(slots) = &mut prefs.slots {
             for slot in slots.iter_mut() {
-                if !valid(slot) {
+                if !valid(slot) && folders::pinned(slot).is_none() {
                     slot.clear()
                 }
             }
@@ -139,6 +142,7 @@ pub struct Board {
     pub open: bool,
     pub(super) tab: Tab,
     pub(super) prefs: Settings,
+    pub(super) folders: folders::Browser,
     pub(super) list: Vec<Clip>,
     pub(super) query: String,
     pub(super) selected: Option<usize>,
@@ -194,6 +198,7 @@ impl Board {
         if !self.busy() {
             self.editor.close_edit();
         }
+        self.folders.reset();
         self.open = true;
         self.tab = Tab::Library;
         self.pending_play = None;
@@ -252,6 +257,7 @@ impl Board {
         self.triggers.detach();
         self.cache.retain(|_, s| matches!(s, Sample::Loading(_)));
         self.list.clear();
+        self.folders.clear();
         self.visible.clear();
         self.resolved.fill(None);
         self.prepared = false;
@@ -263,6 +269,7 @@ impl Board {
         self.playback = None;
         self.preview = None;
         self.list.clear();
+        self.folders.clear();
         self.visible.clear();
         self.resolved.fill(None);
         self.prepared = false;
@@ -275,8 +282,9 @@ impl Board {
     }
     pub(super) fn first_eight(&mut self) {
         let mut slots: Slots = Default::default();
-        for (slot, clip) in slots.iter_mut().zip(&self.list) {
-            *slot = clip.path.clone()
+        self.ensure_folders();
+        for (slot, key) in slots.iter_mut().zip(self.default_wheel()) {
+            *slot = key;
         }
         self.prefs.slots = Some(slots);
         self.changed()
@@ -285,17 +293,21 @@ impl Board {
         self.prepared = false;
         self.resolved = std::array::from_fn(|n| {
             let path = self.prefs.slots.as_ref()?.get(n)?;
-            if path.is_empty() {
+            if !path.starts_with('/') {
                 return None;
             }
             self.list.iter().position(|c| &c.path == path)
         });
     }
-    fn changed(&mut self) {
+    pub(super) fn changed(&mut self) {
+        self.folders.reset();
         self.resolve_slots();
         self.revision = self.revision.wrapping_add(1);
         self.dirty = true;
         self.assigning = false;
+    }
+    pub(super) fn slot_key(&self, n: usize) -> Option<&str> {
+        self.prefs.slots.as_ref()?.get(n).map(String::as_str)
     }
     pub(super) fn slot(&self, n: usize) -> Option<usize> {
         self.resolved.get(n).copied().flatten()
@@ -308,13 +320,16 @@ impl Board {
             .position(|s| *s == self.list[id].path)
     }
     pub(super) fn place(&mut self, index: usize, id: Option<usize>) {
-        if index >= COUNT {
-            return;
-        }
         let path = id
             .and_then(|id| self.list.get(id))
             .map(|c| c.path.clone())
             .unwrap_or_default();
+        self.place_key(index, path)
+    }
+    pub(super) fn place_key(&mut self, index: usize, path: String) {
+        if index >= COUNT {
+            return;
+        }
         let slots = self.prefs.slots.get_or_insert_with(Default::default);
         if let Some(old) = slots.iter().position(|s| *s == path && !path.is_empty()) {
             slots.swap(old, index);
@@ -339,6 +354,7 @@ impl Board {
         self.prepared = false;
         self.pending_play = None;
         self.selected = Some(id);
+        self.folders.pin = None;
         self.assigning = false;
         self.hint.clear();
     }
@@ -367,7 +383,9 @@ impl Board {
             .selected
             .into_iter()
             .filter(|_| self.open)
+            .chain(self.folders.game.into_iter().flatten())
             .chain(self.trigger_sounds())
+            .chain(self.wheel_sounds())
             .chain(
                 (0..COUNT)
                     .filter(|_| self.open && self.tab != Tab::Triggers || self.prefs.enabled)
@@ -679,6 +697,7 @@ impl App {
                             }
                         }
                         b.prefs.edits.remove(old);
+                        b.prefs.folders.replace(old, &receipt.path);
                         b.triggers.replace(old, &receipt.path);
                         b.dirty = true;
                     }
@@ -706,6 +725,10 @@ impl App {
             b.open = false;
             b.preview = None;
         }
+        if !b.open {
+            b.folders.reset();
+            b.assigning = false;
+        }
         let triggers_on = b.trigger_cache(trigger_call.is_some());
         if !b.open && !(voice && b.prefs.enabled) && !triggers_on {
             if b.idle.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(90) {
@@ -728,6 +751,7 @@ impl App {
             match r {
                 Ok(list) => {
                     b.list = list;
+                    b.index_folders();
                     b.hint = if b.list.is_empty() {
                         "No sounds on this server.".into()
                     } else {
@@ -740,6 +764,7 @@ impl App {
                     }
                     if let Some(done) = b.editor.show_after_refresh.take() {
                         if let Some(idx) = b.list.iter().position(|s| s.path == done.path) {
+                            b.show_receipt_folder(idx, done.added);
                             b.select(idx);
                         }
                         b.hint = done.note;

@@ -63,6 +63,8 @@ pub(super) fn waveform(
 
 pub(super) struct Wheel<'a> {
     pub deck: &'a Board,
+    pub items: &'a [Option<Item>; COUNT],
+    pub caption: Option<String>,
     pub live: bool,
     pub hover: Option<usize>,
     pub selected: Option<usize>,
@@ -104,7 +106,7 @@ impl Wheel<'_> {
         draw.circle_filled(c, r, base);
         draw.circle_stroke(c, r, eg::Stroke::new(1_f32, shade(base, quiet, 0.4)));
         for n in 0..COUNT {
-            let item = self.deck.slot(n);
+            let item = self.items[n].as_ref();
             let assigned = item.is_some();
             let active = self.hover == Some(n);
             let current = !self.live && self.selected == Some(n);
@@ -180,8 +182,8 @@ impl Wheel<'_> {
                 key_ink,
             );
             match item {
-                Some(id) => {
-                    let name = &self.deck.list[id].name;
+                Some(entry) => {
+                    let name = entry.title(self.deck);
                     let label_width = if n == 2 || n == 6 {
                         r * 0.51
                     } else {
@@ -198,6 +200,15 @@ impl Wheel<'_> {
                         );
                     }
                     let wave = center + eg::vec2(0., if small { 10. } else { 29. * scale });
+                    let Some(id) = entry.sound() else {
+                        let icon = match entry {
+                            Item::Folder(_) => i::FOLDER_OPEN,
+                            Item::Back => i::ARROW_LEFT,
+                            _ => i::CHEVRON_RIGHT,
+                        };
+                        w::icon(draw, wave, icon, (17. * scale).max(12.), tint);
+                        continue;
+                    };
                     match self.deck.sample(id) {
                         Some(Sample::Ready(data)) => waveform(
                             draw,
@@ -225,7 +236,11 @@ impl Wheel<'_> {
                     w::icon(
                         draw,
                         center + eg::vec2(0., 7. * scale),
-                        if self.live { i::VOLUME_X } else { i::PLUS },
+                        if self.live || self.caption.is_some() {
+                            i::VOLUME_X
+                        } else {
+                            i::PLUS
+                        },
                         20. * scale,
                         quiet,
                     );
@@ -238,19 +253,57 @@ impl Wheel<'_> {
             r * 0.359,
             eg::Stroke::new(1.6 * scale, shade(base, accent, 0.52)),
         );
-        let active = self.hover.or(self.selected).and_then(|n| self.deck.slot(n));
+        let active = self
+            .hover
+            .or(self.selected)
+            .and_then(|n| self.items[n].as_ref());
+        let nav = if self.deck.assigning && !self.live {
+            self.deck
+                .folders
+                .pin
+                .as_deref()
+                .map(|path| (folders::leaf(path), "Choose slot"))
+        } else if let Some(entry) = active {
+            entry.sound().is_none().then(|| {
+                (
+                    entry.title(self.deck),
+                    if self.live { "Hold here" } else { "Select" },
+                )
+            })
+        } else {
+            self.caption
+                .as_deref()
+                .map(|name| (name, if self.live { "8  ·  Back" } else { "Back" }))
+        };
         let item = if self.deck.assigning && !self.live {
             self.deck.selected
         } else {
-            active
+            active.and_then(Item::sound)
         };
-        if let Some(id) = item {
+        if let Some((name, instruction)) = nav {
+            label(
+                draw,
+                c - eg::vec2(0., 9. * scale),
+                name,
+                (15. * scale).max(10.),
+                r * 0.60,
+                fg,
+            );
+            label(
+                draw,
+                c + eg::vec2(0., 21. * scale),
+                instruction,
+                (12. * scale).max(9.),
+                r * 0.54,
+                accent,
+            );
+        } else if let Some(id) = item {
             let caption = match self.deck.sample(id) {
                 Some(Sample::Ready(clip)) => format!("{:.1} s", clip.duration()),
                 Some(Sample::Failed(_)) => "Unavailable".into(),
                 _ => "Loading…".into(),
             };
-            let text = wheel_label(&self.deck.list[id].name, 13);
+            let text = wheel_label(self.deck.sound_title(id), 13);
             label(
                 draw,
                 c - eg::vec2(0., 10. * scale),

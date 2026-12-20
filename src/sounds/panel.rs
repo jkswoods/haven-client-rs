@@ -1,6 +1,5 @@
 use super::{editor::Scope, *};
 use crate::chat::preview;
-use crate::widgets::EditMenu as _;
 const DIGITS: [eg::Key; COUNT] = [
     eg::Key::Num1,
     eg::Key::Num2,
@@ -17,68 +16,36 @@ impl Board {
         let full = self.tab == Tab::Library;
         let mut visible = vec![];
         ui.set_width(ui.available_width());
-        let search = ui.edit(
-            eg::TextEdit::singleline(&mut self.query)
-                .hint_text("Find a sound")
-                .margin(9)
-                .desired_width(ui.available_width() - 18.),
-        );
-        let filter = self.query.trim().to_lowercase();
-        let ids = self
-            .list
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| filter.is_empty() || c.name.to_lowercase().contains(&filter))
-            .map(|(id, _)| id)
-            .collect::<Vec<_>>();
-        // Never send a previously selected clip that a new search has hidden.
-        if full && search.changed() && self.selected.is_some_and(|id| !ids.contains(&id)) {
-            self.deselect();
-        }
-        let to_voice = scope.allowed && scope.call.is_some_and(|c| c.joined() && !c.audio.silent());
-        if search.lost_focus() && ui.input(|i| i.key_pressed(eg::Key::Enter)) {
-            if let Some(id) = ids.first() {
-                self.select(*id)
-            }
-        }
-        ui.add_space(3.);
-        ui.horizontal(|ui| {
-            w::caption(ui, p, &format!("Server sounds   ·   {}", ids.len()));
-            if full {
-                ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                    let (target, glyph, color) = if let Some(c) = scope.call.filter(|_| to_voice) {
-                        (
-                            format!("Play to {}", preview(&c.name, 15)),
-                            i::RADIO,
-                            p.accent,
-                        )
-                    } else {
-                        ("Play privately".to_owned(), i::HEADPHONES, p.secondary)
-                    };
-                    ui.label(R::new(target).size(13.).color(color));
-                    ui.label(w::glyph(glyph, 15., color));
-                });
-            }
-        });
-        if ids.is_empty() && self.loading.is_none() && !filter.is_empty() {
-            ui.colored_label(p.muted, "No matching sounds.");
-        }
-        if self.loading.is_some() {
-            ui.spinner();
-        }
+        let target = scope
+            .call
+            .filter(|c| scope.allowed && c.joined() && !c.audio.silent())
+            .map(|c| c.name.as_str());
+        let to_voice = target.is_some();
+        let Some(items) = self.library_rows(ui, p, height, target) else {
+            return;
+        };
         // Leave a whole number of rows visible at rest. When scrolling we
         // still clip at the list boundary so controls below remain clear.
         let row_height = if full { 42. } else { 38. };
         let gap = ui.spacing().item_spacing.y;
-        let space = height - 74.;
+        let space = height - 80.;
         let rows = ((space + gap) / (row_height + gap)).floor().max(1.);
         eg::ScrollArea::vertical()
-            .id_salt(("sounds", full))
+            .id_salt(("sounds", full, self.library_location()))
             .auto_shrink([false, false])
             .max_height(rows * (row_height + gap) - gap)
-            .show_rows(ui, if full { 42. } else { 38. }, ids.len(), |ui, range| {
+            .show_rows(ui, row_height, items.len(), |ui, range| {
                 for index in range {
-                    let id = ids[index];
+                    let id = match &items[index] {
+                        Item::Sound(id) => *id,
+                        Item::Folder(path) => {
+                            if self.folder_row(ui, p, path, row_height, full) {
+                                break;
+                            }
+                            continue;
+                        }
+                        _ => continue,
+                    };
                     if full {
                         visible.push(id);
                     }
@@ -97,7 +64,7 @@ impl Board {
                     let wide = rect.width() > 526.;
                     let edit_width = if wide { 72. } else { 30. };
                     let actions = if full {
-                        86. + edit_width + if to_voice { 36. } else { 0. }
+                        120. + edit_width + if to_voice { 36. } else { 0. }
                     } else {
                         0.
                     };
@@ -166,6 +133,11 @@ impl Board {
                         Some(Sample::Loading(_)) => ("…".into(), p.muted),
                         _ => (String::new(), p.muted),
                     };
+                    let caption = if row.width() < 165. {
+                        String::new()
+                    } else {
+                        caption
+                    };
                     draw.text(
                         right,
                         eg::Align2::RIGHT_CENTER,
@@ -177,7 +149,7 @@ impl Board {
                     let available =
                         right.x - pos.x - extra - if caption.is_empty() { 0. } else { 53. };
                     let mut text = eg::text::LayoutJob::simple_singleline(
-                        clip.name.clone(),
+                        self.row_name(id),
                         eg::FontId::proportional(14.),
                         p.text,
                     );
@@ -191,6 +163,15 @@ impl Board {
                     } else {
                         &clip.name
                     };
+                    let mut relocate = false;
+                    if full {
+                        response.context_menu(|ui| {
+                            if w::hand(ui.button("Move to folder…")).clicked() {
+                                relocate = true;
+                                ui.close()
+                            }
+                        });
+                    }
                     let select = w::hand(response).on_hover_text(tip).clicked();
                     let mut request = None;
                     let mut edit_requested = false;
@@ -262,6 +243,14 @@ impl Board {
                         } else {
                             w::tool(&mut buttons, p, i::PENCIL, "Edit sound", false).clicked()
                         };
+                        relocate |=
+                            w::tool(&mut buttons, p, i::FOLDER_OPEN, "Move to folder", false)
+                                .clicked();
+                    }
+                    if relocate {
+                        self.move_sound(id);
+                        visible.clear();
+                        break;
                     }
                     if select {
                         self.select(id);
@@ -285,9 +274,17 @@ impl Board {
         let hovered = r
             .hover_pos()
             .and_then(|pos| radial::hit(pos - rect.center(), radius));
-        let selected = self.selected.and_then(|id| self.position(id));
+        let items = self.folders.page.items(self);
+        let selected = self.selected.and_then(|id| {
+            items
+                .iter()
+                .position(|node| node.as_ref().and_then(Item::sound) == Some(id))
+        });
+        let nested = self.folders.page.nested();
         radial::Wheel {
             deck: self,
+            items: &items,
+            caption: self.folders.page.caption(self),
             live: false,
             hover: hovered,
             selected,
@@ -303,32 +300,34 @@ impl Board {
                 .position(|key| ui.input(|i| i.key_pressed(*key)))
         };
         let clicked = if let Some(n) = hovered {
-            let label = self
-                .slot(n)
-                .map(|id| self.list[id].name.as_str())
+            let label = items[n]
+                .as_ref()
+                .map(|item| item.title(self))
                 .unwrap_or("Empty slot");
             let tip = if self.assigning {
                 format!("Place in slot {}", n + 1)
             } else {
                 format!("{}   ·   {label}", n + 1)
             };
-            if r.clicked_by(eg::PointerButton::Secondary) && self.slot(n).is_some() {
-                self.select(self.slot(n).unwrap());
+            if r.clicked_by(eg::PointerButton::Secondary) && !self.assigning {
+                if let Some(id) = items[n].as_ref().and_then(Item::sound) {
+                    self.select(id);
+                }
             }
             w::hand(r).on_hover_text(tip).clicked().then_some(n)
         } else {
+            if nested
+                && r.hover_pos()
+                    .is_some_and(|pos| pos.distance(rect.center()) < radius * 0.39)
+                && w::hand(r).on_hover_text("Go back").clicked()
+            {
+                self.wheel_navigate(&Item::Back);
+                return;
+            }
             None
         };
         if let Some(n) = clicked.or(hotkey) {
-            if self.assigning {
-                self.place(n, self.selected);
-                self.hint = format!("Saved in slot {}.", n + 1);
-            } else if let Some(id) = self.slot(n) {
-                self.select(id)
-            } else {
-                self.tab = Tab::Library;
-                self.hint = "Select a sound, then choose Place on wheel.".into();
-            }
+            self.choose_slot(n, items[n].as_ref());
         }
     }
     fn game_panel(&mut self, ui: &mut eg::Ui, p: Palette, height: f32, talk: Option<u8>) {
@@ -362,12 +361,12 @@ impl Board {
             });
             ui.add_space(6.);
             ui.label(bold("How to play",15.));
-            ui.label("Hold the shortcut to open the wheel in the centre of your screen. Move to a sound and release to play. Return to the centre to cancel.");
+            ui.label("Hold the shortcut to open the wheel in the centre of your screen. Move to a sound and release to play. Hold over a folder to open it, then move again. Return to the centre to cancel.");
             if self.prefs.numbers{
-                ui.label("If your game locks the cursor, hold the shortcut and press 1–8 to choose. Release to play. Press 0 while holding to stop playback.");
+                ui.label("If your game locks the cursor, hold the shortcut and press 1–8 to choose. Inside a folder, 8 goes back and 7 turns the page when shown. Release to play. Press 0 to stop.");
             }
             ui.add_space(6.);
-            let ready=(0..COUNT).filter_map(|n|self.slot(n)).filter(|&i|self.audio(i).is_some()).count();
+            let ready=self.ready_slots();
             ui.colored_label(p.muted,format!("{ready} of {COUNT} slots ready   ·   Saved for this server"));
         });
     }
@@ -408,6 +407,7 @@ impl Board {
                         };
                         if w::labeled(ui, p, i::PIN, label, false, 144., 32.).clicked() {
                             self.tab = Tab::Wheel;
+                            self.folders.reset();
                             self.assigning = true;
                         }
                         if let Some(n) = slot {
@@ -461,7 +461,12 @@ impl Board {
         } else if self.assigning {
             format!(
                 "Choose a slot for {}",
-                selected.map_or("this sound", |c| &c.name)
+                self.folders
+                    .pin
+                    .as_deref()
+                    .map(folders::leaf)
+                    .or_else(|| selected.map(|c| c.name.as_str()))
+                    .unwrap_or("this sound")
             )
         } else if !self.hint.is_empty() {
             self.hint.clone()
@@ -478,6 +483,8 @@ impl Board {
             msg.message().into()
         } else if let Some(clip) = selected {
             clip.name.clone()
+        } else if let Some(folder) = self.folders.page.caption(self) {
+            format!("{folder}  ·  8 to go back")
         } else if !allowed {
             "Join a voice channel to share sounds.".into()
         } else {
@@ -510,7 +517,8 @@ impl Board {
             if !private {
                 if self.assigning {
                     if ui.button("Cancel").clicked() {
-                        self.assigning = false
+                        self.assigning = false;
+                        self.folders.reset();
                     }
                 } else if let Some(id) = self.selected {
                     let slot = self.position(id);
@@ -533,6 +541,7 @@ impl Board {
                     .clicked()
                     {
                         self.tab = Tab::Wheel;
+                        self.folders.reset();
                         self.assigning = true;
                     }
                     if let Some(n) = slot {
@@ -678,7 +687,16 @@ impl App {
             b.open_list();
             b.hint = "You need Manage Soundboard permission to upload.".into();
         }
-        let before = b.prefs.clone();
+        let controls = |prefs: &Settings| {
+            (
+                prefs.enabled,
+                prefs.size,
+                prefs.level,
+                prefs.numbers,
+                prefs.shortcut.clone(),
+            )
+        };
+        let before = controls(&b.prefs);
         let response = eg::Modal::new("wheel".into())
             .backdrop_color(p.rail.linear_multiply(0.42))
             .frame(w::panel(p))
@@ -717,6 +735,7 @@ impl App {
                             }
                             if w::hand(ui.selectable_value(&mut b.tab, tab, label)).changed() {
                                 b.assigning = false;
+                                b.folders.reset();
                                 b.prepared = false;
                             }
                         }
@@ -765,7 +784,7 @@ impl App {
                         });
                     }
                 });
-                if matches!(b.tab, Tab::Add | Tab::Triggers) {
+                if matches!(b.tab, Tab::Add | Tab::Triggers) || b.folders.organizing() {
                     return;
                 }
                 ui.add_space(6.);
@@ -778,7 +797,12 @@ impl App {
             } else if b.tab == Tab::Triggers && b.triggers.back() {
                 b.prepared = false;
             } else if b.assigning {
-                b.assigning = false
+                b.assigning = false;
+                b.folders.reset();
+            } else if b.tab == Tab::Library && b.library_back() {
+                b.prepared = false;
+            } else if b.tab == Tab::Wheel && b.folders.page.nested() {
+                b.wheel_navigate(&Item::Back);
             } else if b.editor.editing() && !b.busy() {
                 b.stop(scope.call);
                 b.open_list();
@@ -795,7 +819,7 @@ impl App {
         if !b.open || b.tab != Tab::Triggers {
             b.triggers.close();
         }
-        if b.prefs != before {
+        if controls(&b.prefs) != before {
             b.dirty = true;
         }
     }
