@@ -98,7 +98,11 @@ impl Board {
         p: Palette,
         height: f32,
         target: Option<&str>,
-    ) -> Option<Vec<Item>> {
+    ) -> Option<Arc<[Item]>> {
+        if self.loading.is_some() {
+            ui.spinner();
+            return None;
+        }
         self.ensure_folders();
         let full = self.tab == Tab::Library;
         if full && self.folders.organizing() {
@@ -134,7 +138,7 @@ impl Board {
         }
         let path = self.folders.path.clone();
         let filtering = !self.query.trim().is_empty();
-        let rows = self.folders.tree.rows(&path, &self.query);
+        let rows = self.folders.rows(&self.query);
         if full
             && response.changed()
             && self
@@ -251,10 +255,6 @@ impl Board {
         }
         if add {
             self.organize(Organizer::collect());
-            return None;
-        }
-        if self.loading.is_some() {
-            ui.spinner();
             return None;
         }
         if rows.is_empty() {

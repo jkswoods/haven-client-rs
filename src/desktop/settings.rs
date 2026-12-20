@@ -102,7 +102,7 @@ impl Page {
             Self::Server(section)=>section.matches(query,&app.access_rights)||app.nav.server.to_lowercase().contains(query),
             _=>[label,hint,match self{
                 Self::Account=>"add server sign out profile status account appearance themes extensions privacy plugins security encryption keys passwords",
-                Self::Chat=>"privacy delay undo send message screenshot streamer mode collections reminders",
+                Self::Chat=>"privacy delay undo send message screenshot streamer mode collections reminders link preview cards steam youtube tiktok github maps dictionary",
                 Self::Voice=>"device krisp suppression voice changer filter volume gain mic test sound output balance soundboard ducking deafen headset disconnect",
                 Self::Notifications=>"sounds mute volume cue preview elevenlabs tts speech aloud",
                 Self::Game=>"games game overlay people highlight speaker mini panel transparency window tray",

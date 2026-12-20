@@ -1,0 +1,352 @@
+//! Drive the real message widgets without a network, login or display.
+use super::*;
+use crate::{
+    theme::{self, Palette},
+    App, C,
+};
+use links::{api, Game, Repository, Video};
+use serde_json::json;
+const STEAM: &str = "https://store.steampowered.com/app/9/Example/";
+const GITHUB: &str = "https://github.com/example/project";
+const MAPS:&str="https://www.google.com/maps/place/Tower+Bridge/@51.50546,-0.07536,16z/data=!3d51.50546!4d-0.07536";
+const TIKTOK: &str = "https://www.tiktok.com/@example/video/123456789";
+const YOUTUBE: &str = "https://youtu.be/aqz-KE-bpKQ?t=78";
+const URBAN: &str = "https://www.urbandictionary.com/define.php?term=GG";
+
+struct Example {
+    app: App,
+    ctx: eg::Context,
+    width: f32,
+    url: &'static str,
+    msg: Value,
+    p: Palette,
+}
+struct Shot {
+    output: eg::FullOutput,
+    y: f32,
+}
+impl Shot {
+    fn find(&self, label: &str) -> Option<eg::Pos2> {
+        self.output.shapes.iter().find_map(|s| match &s.shape {
+            eg::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+            _ => None,
+        })
+    }
+    fn at(&self, label: &str) -> eg::Pos2 {
+        self.find(label)
+            .unwrap_or_else(|| panic!("Missing {label}"))
+    }
+    fn opens(&self) -> Option<&str> {
+        self.output
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                eg::OutputCommand::OpenUrl(link) => Some(link.url.as_str()),
+                _ => None,
+            })
+    }
+    fn copies(&self, value: &str) -> bool {
+        self.output
+            .platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd,eg::OutputCommand::CopyText(v) if v==value))
+    }
+}
+
+impl Example {
+    fn new(url: &'static str) -> Self {
+        let ctx = eg::Context::default();
+        theme::fonts(&ctx);
+        let p = Palette::default();
+        p.apply(&ctx);
+        let mut app = App {
+            active: json!({"code":"example"}),
+            ..Default::default()
+        };
+        app.prefs.provider_previews = true;
+        Self {
+            ctx,
+            app,
+            p,
+            url,
+            msg: json!({"content":url}),
+            width: 620.,
+        }
+    }
+    fn put(&self, key: Key, value: Cached) {
+        let now = Instant::now();
+        self.app.media.store.borrow_mut().insert(
+            key,
+            Entry {
+                value,
+                used: now,
+                created: now,
+            },
+        );
+    }
+    fn info(&self) {
+        let v = json!({"title":"Example title","description":"A description","image":"https://example.org/photo.jpg"});
+        self.put(
+            Key::Preview(self.url.into()),
+            Cached::Info(Arc::new(Card::parse(self.url, &v).unwrap())),
+        );
+    }
+    fn details(&self) {
+        let Some(q) = Target::detect(self.url).unwrap().lookup() else {
+            return;
+        };
+        let data=match &q{
+            Query::Game(_)=>Data::Game(Game{title:"Example".into(),gallery:(0..6).map(|n|format!("https://cdn.steamstatic.com/s{n}.jpg")).collect(),price:"£9.50".into(),reviews:"Very Positive".into(),positive:Some(95),total:3456,..Default::default()}),
+            Query::Repo(_)=>Data::Github(Repository{summary:"A useful library".into(),stars:90,forks:18,language:"Rust".into(),..Default::default()}),
+            Query::Word(_)=>Data::Word(api::definitions("GG",&json!({"list":[{"word":"GG","definition":"Good game","example":"GG to both teams"},{"word":"GG","definition":"Second meaning"}]})).unwrap()),
+            Query::TikTok(..)=>Data::TikTok(Video{title:"This is a caption.".into(),views:54,seconds:62,..Default::default()}),
+            _=>unreachable!(),
+        };
+        self.put(Key::Lookup(q), Cached::Lookup(Arc::new(data)));
+    }
+    fn image(&self, src: &str, size: u32) {
+        let tex = self.ctx.load_texture(
+            "fixture",
+            eg::ColorImage::filled([32, 16], C::WHITE),
+            Default::default(),
+        );
+        self.put(
+            Key::Image(src.into(), None, size),
+            Cached::Movie(Movie {
+                frames: vec![(tex, 0)],
+                duration: 0,
+                pixels: 512,
+            }),
+        );
+    }
+    fn frame(&self, events: Vec<eg::Event>) -> Shot {
+        let mut y = 0.;
+        let output = self.ctx.run_ui(
+            eg::RawInput {
+                screen_rect: Some(eg::Rect::from_min_size(
+                    eg::Pos2::ZERO,
+                    eg::vec2(self.width, 790.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |root| {
+                eg::CentralPanel::default().show_inside(root, |ui| {
+                    self.app.message_content(ui, self.p, &self.msg, 15.);
+                    y = ui.next_widget_position().y;
+                });
+            },
+        );
+        Shot { output, y }
+    }
+    fn show(&self) -> Shot {
+        self.frame(vec![])
+    }
+    fn click(&self, label: &str) -> Shot {
+        self.show();
+        self.click_at(self.show().at(label))
+    }
+    fn click_at(&self, pos: eg::Pos2) -> Shot {
+        let pointer = |pressed| {
+            vec![
+                eg::Event::PointerMoved(pos),
+                eg::Event::PointerButton {
+                    pos,
+                    button: eg::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        self.frame(pointer(true));
+        self.frame(pointer(false))
+    }
+}
+
+#[test]
+fn all_six_previews_keep_row_height_on_load_retry_and_failure() {
+    for link in [GITHUB, STEAM, TIKTOK, YOUTUBE, MAPS, URBAN] {
+        let mut item = Example::new(link);
+        for width in [250., 335., 410., 475., 620.] {
+            item.app.media.store.get_mut().clear();
+            item.width = width;
+            let y = item.show().y;
+            assert!(y >= 200., "{link}");
+            item.info();
+            assert_eq!(item.show().y, y, "{link}");
+            item.details();
+            assert_eq!(item.show().y, y, "{link}");
+            item.image("https://example.org/photo.jpg", 768);
+            assert_eq!(item.show().y, y, "{link}");
+            item.put(Key::Preview(link.into()), Cached::Error("Offline".into()));
+            assert_eq!(item.show().y, y, "{link}");
+            item.app.media.retry(link);
+            assert_eq!(item.show().y, y, "{link}");
+        }
+    }
+}
+
+#[test]
+fn provider_traffic_requires_a_public_allowed_visible_card_and_consent() {
+    let mut item = Example::new(STEAM);
+    let (tx, rx) = mpsc::sync_channel(20);
+    item.app.media.queued = Some(tx);
+    item.app.prefs.provider_previews = false;
+    item.show();
+    assert!(matches!(rx.try_recv().unwrap().key, Key::Preview(_)));
+    assert!(rx.try_recv().is_err());
+    item.put(Key::Preview(STEAM.into()), Cached::Error("HTTP 403".into()));
+    item.app.prefs.provider_previews = true;
+    item.show();
+    assert!(rx.try_recv().is_err());
+    item.info();
+    item.app.active = json!({"code":"private","is_dm":true});
+    item.show();
+    item.app.active = json!({"code":"restricted","code_visibility":"private"});
+    item.show();
+    item.app.active = json!({"code":"example"});
+    item.msg["_opened"] = true.into();
+    item.show();
+    item.msg["_opened"] = false.into();
+    item.msg["encrypted"] = true.into();
+    item.show();
+    item.msg["encrypted"] = false.into();
+    assert!(rx.try_recv().is_err());
+    item.app.prefs.streamer = true;
+    item.show();
+    assert!(!rx.try_iter().any(|job| matches!(job.key, Key::Lookup(_))));
+    item.app.prefs.streamer = false;
+    item.app.prefs.provider_previews = false;
+    item.show();
+    assert!(rx.try_recv().is_err());
+    item.click("Load price, reviews & photos");
+    item.show();
+    assert!(matches!(
+        rx.try_recv().unwrap().key,
+        Key::Lookup(Query::Game(9))
+    ));
+    item.show();
+    assert!(rx.try_recv().is_err());
+    for v in [
+        json!({"blocked":true,"title":"not allowed"}),
+        json!({"error":"forbidden"}),
+        json!({}),
+        json!({"enabled":false,"title":null}),
+    ] {
+        assert!(Card::parse(STEAM, &v).is_none());
+    }
+}
+
+#[test]
+fn youtube_adjustment_changes_copy_and_play_actions_only_for_this_row() {
+    let item = Example::new(YOUTUBE);
+    item.info();
+    item.show().at("1:18");
+    item.click(&crate::icons::PLUS.to_string());
+    item.show().at("1:28");
+    assert!(item
+        .click("Copy timed link")
+        .copies("https://youtu.be/aqz-KE-bpKQ?t=88"));
+    assert_eq!(
+        item.click("Play at 1:28").opens(),
+        Some("https://youtu.be/aqz-KE-bpKQ?t=88")
+    );
+    item.click("1:28");
+    item.show().at("0:00");
+    item.click("0:00");
+    item.show().at("1:18");
+}
+
+#[test]
+fn gallery_pages_without_opening_a_browser() {
+    let item = Example::new(STEAM);
+    item.info();
+    item.details();
+    for n in 0..6 {
+        item.image(&format!("https://cdn.steamstatic.com/s{n}.jpg"), 768);
+    }
+    let first = item.show();
+    first.at("1 / 6");
+    let next = item.click(&crate::icons::CHEVRON_RIGHT.to_string());
+    assert!(next.opens().is_none());
+    item.show().at("2 / 6");
+    item.click(&crate::icons::CHEVRON_LEFT.to_string());
+    item.click(&crate::icons::CHEVRON_LEFT.to_string());
+    let last = item.show();
+    last.at("6 / 6");
+    assert_eq!(first.y, last.y);
+    assert_eq!(item.click("View store").opens(), Some(STEAM));
+}
+
+#[test]
+fn a_map_switches_directions_and_copies_the_actual_pin() {
+    let item = Example::new(MAPS);
+    item.info();
+    item.click("Walk");
+    let result = item.click("Directions");
+    assert!(result.opens().unwrap().ends_with("travelmode=walking"));
+    let pos = item.show().at("Tower Bridge");
+    let copy = item
+        .show()
+        .output
+        .shapes
+        .into_iter()
+        .filter_map(|s| match s.shape {
+            eg::Shape::Text(t) if t.galley.text() == crate::icons::COPY.to_string() => {
+                Some(t.pos + t.galley.size() * 0.5)
+            }
+            _ => None,
+        })
+        .find(|v| (v.y - pos.y).abs() < 16.)
+        .unwrap();
+    assert!(item.click_at(copy).copies("51.505460, -0.075360"));
+}
+
+#[test]
+fn readmes_examples_and_captions_expand_in_place() {
+    let gh = Example::new(GITHUB);
+    gh.info();
+    gh.details();
+    gh.put(
+        Key::Lookup(Query::Readme("example/project".into())),
+        Cached::Lookup(Arc::new(Data::Readme("README text".into()))),
+    );
+    gh.click("README");
+    gh.show().at("README text");
+    gh.click("Overview");
+    assert!(gh
+        .click("Copy clone")
+        .copies("https://github.com/example/project.git"));
+    let word = Example::new(URBAN);
+    word.info();
+    word.details();
+    word.show().at("Good game");
+    word.click("Example");
+    word.show().at("GG to both teams");
+    word.click(&crate::icons::CHEVRON_RIGHT.to_string());
+    word.show().at("Second meaning");
+    let clip = Example::new(TIKTOK);
+    clip.info();
+    clip.details();
+    clip.click("Caption");
+    clip.show().at("Back");
+    assert_eq!(clip.click("Watch").opens(), Some(TIKTOK));
+}
+
+#[test]
+fn rapid_map_motion_cannot_occupy_every_media_worker() {
+    let mut media = Media::default();
+    let (tx, rx) = mpsc::sync_channel(10);
+    media.queued = Some(tx);
+    let ctx = eg::Context::default();
+    for x in 0..8 {
+        let _ = media.tile(&ctx, Tile::new(9, x, 1).unwrap(), true);
+    }
+    let _ = media.lookup(&Query::Game(7), true);
+    let _ = media.preview("https://example.org/", true);
+    let jobs = rx.try_iter().collect::<Vec<_>>();
+    assert_eq!(jobs.len(), 3);
+    assert!(matches!(jobs[2].key, Key::Preview(_)));
+}

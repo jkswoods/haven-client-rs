@@ -552,12 +552,11 @@ impl Media {
         // Leave room for ordinary chat assets when users scroll quickly
         // past multiple store pages or drag a map.
         if matches!(key, Key::Lookup(_) | Key::Tile(_)) {
-            let limit = if matches!(key, Key::Tile(_)) { 6 } else { 2 };
+            let limit = 2;
             if store
                 .iter()
                 .filter(|(k, v)| {
-                    std::mem::discriminant(*k) == std::mem::discriminant(key)
-                        && matches!(v.value, Cached::Pending)
+                    matches!(k, Key::Lookup(_) | Key::Tile(_)) && matches!(v.value, Cached::Pending)
                 })
                 .take(limit)
                 .count()
@@ -1046,3 +1045,5 @@ mod stability {
         }
     }
 }
+#[cfg(test)]
+mod preview_tests;

@@ -107,7 +107,7 @@ impl Gallery {
             );
         }
     }
-    fn save(&self, image: &eg::ColorImage, scale: f32) {
+    fn write_png(&self, image: &eg::ColorImage, scale: f32) {
         let [w, h] = image.size;
         let width = w.min((self.bounds.x * scale).ceil() as usize);
         let height = h.min((self.bounds.y * scale).ceil() as usize);
@@ -145,7 +145,7 @@ impl eframe::App for Gallery {
                 _ => None,
             })
         }) {
-            self.save(&image, ctx.pixels_per_point());
+            self.write_png(&image, ctx.pixels_per_point());
             self.page += 1;
             self.frame = 0;
         }

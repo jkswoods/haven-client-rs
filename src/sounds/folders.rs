@@ -212,12 +212,23 @@ impl Tree {
 pub(super) struct Browser {
     tree: Tree,
     path: String,
+    rows: Option<(String, String, Arc<[Item]>)>,
     dialog: Option<panel::Organizer>,
     pub pin: Option<String>,
     pub page: Page,
     pub game: [Option<usize>; COUNT],
 }
 impl Browser {
+    fn rows(&mut self, query: &str) -> Arc<[Item]> {
+        if let Some((path, last, items)) = &self.rows {
+            if path == &self.path && last == query {
+                return items.clone();
+            }
+        }
+        let items: Arc<[Item]> = self.tree.rows(&self.path, query).into();
+        self.rows = Some((self.path.clone(), query.to_owned(), items.clone()));
+        items
+    }
     pub fn reset(&mut self) {
         self.dialog = None;
         self.pin = None;
@@ -231,6 +242,7 @@ impl Browser {
     }
     pub fn clear(&mut self) {
         self.reset();
+        self.rows = None;
         self.tree = Tree::default();
         self.game = [None; COUNT];
     }
@@ -244,6 +256,7 @@ impl Board {
     }
     pub(super) fn index_folders(&mut self) {
         let view = &mut self.folders;
+        view.rows = None;
         view.tree = Tree::build(&self.list, &self.prefs.folders);
         view.path = view.tree.nearest(std::mem::take(&mut view.path));
         view.page = Page::default();
