@@ -17,7 +17,13 @@ fn command(exe: &Path) -> Result<String, &'static str> {
         .filter(|s| exe.is_absolute() && !s.contains('='))
         .ok_or(LOCATION)?;
     // Exec uses desktop string escaping followed by argument quoting. No shell.
-    let mut line = String::from("Exec=\"");
+    // GIO checks argv[0] for existence before converting %% to %. Only for
+    // that case, let env exec the absolute path as an argument after expansion.
+    let mut line = String::from(if path.contains('%') {
+        "Exec=/usr/bin/env -- \""
+    } else {
+        "Exec=\""
+    });
     for ch in path.chars() {
         match ch {
             '\\' => line.push_str(r"\\\\"),
@@ -67,7 +73,7 @@ impl Entry {
         };
         if !header.any(|s| s == MARKER)
             || commands.next().is_some()
-            || !exec.starts_with("Exec=\"/")
+            || !(exec.starts_with("Exec=\"/") || exec.starts_with("Exec=/usr/bin/env -- \"/"))
             || !exec.ends_with(&format!("\" {ARG}"))
         {
             return Err(FOREIGN);
@@ -234,7 +240,7 @@ mod tests {
         }
         assert_eq!(
             command(Path::new("/Häven 100% $\"a\\b\u{60}")).unwrap(),
-            "Exec=\"/Häven 100%% \\\\$\\\\\"a\\\\\\\\b\\\\\u{60}\" --start-at-login"
+            "Exec=/usr/bin/env -- \"/Häven 100%% \\\\$\\\\\"a\\\\\\\\b\\\\\u{60}\" --start-at-login"
         );
     }
 
@@ -243,35 +249,36 @@ mod tests {
     fn desktop_entry_launches_only_the_expected_local_program() {
         use std::{process::Command, thread, time::Duration};
         let dir = Scratch::new();
-        let exe = "Häven 100% $HOME ' \u{60} \" \\ test";
-        let path = dir.0.join(exe);
-        let result = dir.0.join(format!("{exe}.result"));
-        fs::write(
-            &path,
-            "#!/bin/sh\nprintf '%s %s' \"$#\" \"$1\" > \"$0.result\"\n",
-        )
-        .unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        let item = dir.entry(exe);
-        item.set(true).unwrap();
-        assert!(Command::new("desktop-file-validate")
-            .arg(&item.file)
-            .status()
-            .unwrap()
-            .success());
-        assert!(Command::new("gio")
-            .arg("launch")
-            .arg(&item.file)
-            .status()
-            .unwrap()
-            .success());
-        for _ in 0..100 {
-            if fs::read_to_string(&result).is_ok_and(|v| v == format!("1 {ARG}")) {
-                item.set(false).unwrap();
-                return;
+        'paths: for exe in ["Häven Native", "Häven 100% $HOME ' \u{60} \" \\ test"] {
+            let path = dir.0.join(exe);
+            let result = dir.0.join(format!("{exe}.result"));
+            fs::write(
+                &path,
+                "#!/bin/sh\nprintf '%s %s' \"$#\" \"$1\" > \"$0.result\"\n",
+            )
+            .unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            let item = dir.entry(exe);
+            item.set(true).unwrap();
+            assert!(Command::new("desktop-file-validate")
+                .arg(&item.file)
+                .status()
+                .unwrap()
+                .success());
+            assert!(Command::new("gio")
+                .arg("launch")
+                .arg(&item.file)
+                .status()
+                .unwrap()
+                .success());
+            for _ in 0..100 {
+                if fs::read_to_string(&result).is_ok_and(|v| v == format!("1 {ARG}")) {
+                    item.set(false).unwrap();
+                    continue 'paths;
+                }
+                thread::sleep(Duration::from_millis(25));
             }
-            thread::sleep(Duration::from_millis(25));
+            panic!("The desktop did not launch {exe} with the expected single argument");
         }
-        panic!("The desktop did not launch the expected executable and single argument");
     }
 }
