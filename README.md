@@ -6,6 +6,8 @@ An independent desktop client for self-hosted Haven. Rust and egui draw the nati
 
 **New in alpha.7** · See who’s in voice before joining, send stickers as images and right-click to edit text. [Type a phrase](#voice-triggers) to trigger a sound, try [voice effects with a two-second delay](#voice-changer) and [turn games down during speech](#call-quality). No server changes are needed.
 
+**Coming in alpha.8** · [Call health](#call-quality) · [Shared media](#browse-shared-media) · [Start at login](#start-at-login) · [Link previews](docs/link-previews.md) · [Soundboard folders](#soundboard-in-calls-and-games)
+
 ![Haven Native showing the server sidebar, a channel with a shared photo, emoji and the member list](docs/preview.png)
 
 *Channel view on macOS using a local demonstration server and fictional accounts.*
@@ -49,6 +51,8 @@ In alpha.8, open **Settings → Startup & updates → Start at login** to open t
 - **Windows** also offers the option on a fresh installation. If Windows pauses startup, check **Settings → Apps → Startup**. Reinstalling respects your choice.
 - **macOS 13 or later** uses Apple’s Login Items. Move Haven Native.app to Applications first. If macOS asks for approval, use **Open Login Items** in Haven.
 - **Linux** uses your desktop’s XDG autostart folder. For a portable Windows or Linux build, keep it in a permanent folder. If you move it, enable the option from the new location to switch copies.
+
+[View startup and update settings](docs/start-at-login.png)
 
 ## In a call
 
@@ -142,10 +146,14 @@ Extra lookups stay off in Streamer Mode. Private, encrypted and restricted conve
 
 In alpha.8, click the **photos** icon near Search or press **Ctrl+Shift+G** (**⌘+Shift+G** on macOS). The grid starts at the newest loaded photos. Search by sender or filename, or choose **Load earlier** to include an earlier page of messages. Tabs appear when there is more than one kind of media.
 
-- **Audio** lists voice notes and supported recordings. Play privately, pause, seek or save a copy. Opening the list never downloads a recording.
-- **Files** lists the other uploads, including videos. Save a file to open it in a local app. On either list, the speech bubble jumps to the original message.
+- **[Audio](docs/shared-audio.png)** lists voice notes and supported recordings. Play privately, pause, seek or save a copy. Opening the list never downloads a recording.
+- **[Files](docs/shared-files.png)** lists the other uploads, including videos. Save a file to open it in a local app. On either list, the speech bubble jumps to the original message.
 
-Open a photo from the grid or chat. Use **←** and **→** or the filmstrip to move between messages. Click to zoom, scroll to adjust and drag to pan. **Go to message** takes you to the original post. **Esc** returns to where you were reading. Use the photos icon to return to your filtered grid.
+Open a photo from the grid or chat. Use **←** and **→** or the filmstrip to move between messages. Click to zoom, scroll to adjust and drag to pan. **Go to message** takes you to the original post. **Esc** returns to where you were reading. Use the photos icon to return to your filtered grid. Uploaded images have a save button. Linked images have a button to visit their source.
+
+<a href="docs/shared-media.png"><img src="docs/shared-media.png" width="48%" alt="Photos in Shared media with a sender name under each thumbnail" /></a> <a href="docs/photo.png"><img src="docs/photo.png" width="48%" alt="Photo viewer with a filmstrip, zoom, save and Go to message" /></a>
+
+*Sample posts with [Cosmic Cliffs](https://science.nasa.gov/asset/webb/cosmic-cliffs-in-the-carina-nebula-nircam-image/) by NASA, ESA, CSA and STScI, plus images credited in the [preview gallery](docs/link-previews.md).*
 
 The browser skips stickers, spoilers, locked files and disappearing messages. Decrypted conversation attachments stay on the normal encrypted download path. Direct image links appear only in public conversations and load through Haven’s media proxy. Streamer Mode closes the browser.
 
@@ -229,6 +237,10 @@ Open [Settings → Voice & audio → Call mix](docs/call-mix.png).
 Right-click a caller in the channel list to change their volume or mute them just for you. Click the speaker again to restore their level, or use the reset arrow for 100%. Haven remembers these choices locally for your account on this server.
 
 Open **Settings → Voice & audio → In call** to adjust everyone’s volume and check incoming audio for each participant. In alpha.8, choose **⋯ → Call health** to open this tab directly. Choose a caller, then select **Latency**, **Packet loss** or **Jitter** to chart the last minute. Hover the chart to read an earlier value. Changing callers or closing the panel clears its history.
+
+![Call health showing latency, packet loss and jitter for a fictional caller](docs/call-health.png)
+
+*Sample readings. [See what happens when packets go missing.](docs/call-loss.png)*
 
 Latency is the latest round trip over the existing WebRTC connection. Blank readings mean there’s no recent sample. Hover a participant’s status for recent packet gaps, reordering and jitter. A gap counts even when Opus repairs it. The indicator updates as packets arrive and clears after a pause. It measures the sound coming to your device. It can’t tell you how others hear your microphone.
 
