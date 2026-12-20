@@ -260,6 +260,17 @@ fn detections_expire_on_delay_call_change_overflow_mute_and_key_up() {
     assert!(audio.words.input.lock().unwrap().is_none());
 }
 
+pub(crate) fn reference_sentence() -> Vec<f32> {
+    let sample = include_bytes!("../../../tests/sound/light-up.wav");
+    // Official 16 kHz mono test sentence, presented at our call rate.
+    sample[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .flat_map(|&b| [i16::from_le_bytes(b) as f32 / 32768.; 3])
+        .collect()
+}
+
 #[test]
 fn typed_triggers_use_the_local_model_and_preserve_mixed_clip_indices() {
     let model = Model::default();
@@ -269,14 +280,7 @@ fn typed_triggers_use_the_local_model_and_preserve_mixed_clip_indices() {
         &model,
     )
     .unwrap();
-    let sample = include_bytes!("../../../tests/sound/light-up.wav");
-    // Official 16 kHz mono test sentence, presented at our call rate.
-    let pcm = sample[44..]
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .flat_map(|&b| [i16::from_le_bytes(b) as f32 / 32768.; 3])
-        .collect::<Vec<_>>();
+    let pcm = reference_sentence();
     let play = |m: &mut Matches, pcm: &[f32]| {
         pcm.as_chunks::<FRAME>()
             .0

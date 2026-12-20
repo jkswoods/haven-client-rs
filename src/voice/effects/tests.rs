@@ -82,7 +82,35 @@ fn changing_or_disabling_an_effect_drops_its_buffer() {
         let mut dry = tone(20, 214.);
         fx.apply(&mut dry, Settings::default());
         assert_eq!(dry, tone(20, 214.));
-        assert!(fx.pitch.is_none() && fx.delay.is_none() && fx.envelope.is_none());
+        assert!(
+            fx.pitch.is_none()
+                && fx.delay.is_none()
+                && fx.envelope.is_none()
+                && fx.speech.is_none()
+        );
+    }
+}
+
+#[test]
+fn only_neural_scouser_uses_the_classifier_and_switching_discards_lookahead() {
+    let mut fx = Effects::default();
+    for preset in Preset::ALL {
+        let mut options = settings(preset);
+        for enabled in [true, false, true] {
+            options.pronunciation = enabled;
+            let mut first = [0.; FRAME];
+            fx.apply(&mut first, options);
+            assert_eq!(
+                fx.speech.as_ref().is_some_and(|s| s.pronunciation()),
+                enabled && preset == Preset::NeuralScouser
+            );
+            if preset == Preset::NeuralScouser {
+                assert_eq!(first, [0.; FRAME]);
+                for n in 0..8 {
+                    fx.apply(&mut tone(n, 172.), options);
+                }
+            }
+        }
     }
 }
 
@@ -166,6 +194,45 @@ fn amplitude(samples: &[f32], hz: f32) -> f32 {
         im -= s * x;
     }
     re.hypot(im) * 2. / samples.len() as f32
+}
+
+#[test]
+fn neural_voices_resynthesise_a_recognisable_phrase_with_similar_level() {
+    use crate::voice::words::{self, Model, Sensitivity};
+    let original = words::tests::reference_sentence();
+    let model = Model::default();
+    let mut recognised = Vec::new();
+    for preset in Preset::ALL.into_iter().filter(|p| p.neural()) {
+        let mut fx = Effects::default();
+        let opts = settings(preset);
+        let mut speech = original.clone();
+        for block in speech.as_chunks_mut::<FRAME>().0 {
+            fx.apply(block, opts);
+        }
+        let change_db = 20. * (rms(&speech) / rms(&original)).log10();
+        let found = model.test("Light up", Sensitivity::More, &speech).unwrap();
+        eprintln!("{preset:?} {change_db:.1} dB, recognised: {found}");
+        if found {
+            recognised.push(preset);
+        }
+        assert!(change_db.abs() < 2., "{preset:?} {change_db}");
+        assert!(
+            speech
+                .iter()
+                .zip(&original)
+                .filter(|(a, b)| (*a - *b).abs() > 0.01)
+                .count()
+                > RATE as usize
+        );
+        for _ in 0..10 {
+            let mut quiet = [0.; FRAME];
+            fx.apply(&mut quiet, opts);
+        }
+        let mut tail = [0.; FRAME];
+        fx.apply(&mut tail, opts);
+        assert_eq!(tail, [0.; FRAME]);
+    }
+    assert_eq!(recognised.len(), 5, "{recognised:?}");
 }
 
 #[test]

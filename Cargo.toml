@@ -26,6 +26,9 @@ time = { version = "0.3", features = ["parsing", "formatting", "local-offset", "
 serde = { version = "1", features = ["derive"] }
 cpal = "0.16"
 opus = "0.4"
+# The voice synthesiser uses the FARGAN and PitchDNN entry points in this
+# exact bundled libopus. The wire codec stays standard Opus.
+opusic-sys = { version = "=0.7.9", features = ["dred"] }
 webrtc = "0.21.4"
 rtc = "0.21.4"
 async-trait = "0.1"

@@ -56,16 +56,19 @@ pub(super) fn picker(ui: &mut eg::Ui, p: Palette, selected: &mut Preset) -> bool
     let mut clicked = false;
     ui.scope(|ui| {
         let width = ui.available_width();
-        let columns = if width < 348. { 2 } else { 4 };
+        let columns = if width < 306. { 2 } else { 4 };
         let captions = width >= 474.;
         let gap = 5.;
         let caption_width = if captions { 62. } else { 0. };
         let cell = (width - caption_width + gap) / columns as f32 - gap;
         ui.spacing_mut().item_spacing = eg::vec2(gap, gap);
-        for (name, group) in ["Pitch", "Voices", "Digital", "Space"]
+        for (name, group) in ["Pitch", "Voices", "Digital", "Space", "Neural"]
             .into_iter()
-            .zip(Preset::ALL.as_chunks::<4>().0)
+            .zip(Preset::GRID.as_chunks::<4>().0)
         {
+            if !captions && group[0].neural() {
+                ui.label(bold("Neural voices", 12.).color(p.muted));
+            }
             for row in group.chunks(columns) {
                 ui.horizontal(|ui| {
                     if captions {
@@ -75,13 +78,30 @@ pub(super) fn picker(ui: &mut eg::Ui, p: Palette, selected: &mut Preset) -> bool
                         );
                     }
                     for &preset in row {
-                        if choice(ui, p, preset, *selected == preset, cell) {
-                            *selected = preset;
+                        let chosen = *selected == preset
+                            || (preset == Preset::Scouser && selected.scouser());
+                        if choice(ui, p, preset, chosen, cell) {
+                            if !chosen {
+                                *selected = preset;
+                            }
                             clicked = true;
                         }
                     }
                 });
             }
+        }
+        if selected.scouser() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(bold("Scouser", 13.).color(p.secondary));
+                for (preset, name) in [
+                    (Preset::Scouser, "Classic"),
+                    (Preset::NeuralScouser, "Neural"),
+                ] {
+                    clicked |= w::hand(ui.selectable_value(selected, preset, name))
+                        .on_hover_text(preset.description())
+                        .clicked();
+                }
+            });
         }
     });
     clicked
@@ -90,6 +110,24 @@ pub(super) fn picker(ui: &mut eg::Ui, p: Palette, selected: &mut Preset) -> bool
 pub(super) fn adjust(ui: &mut eg::Ui, p: Palette, options: &mut Settings) {
     let preset = options.preset;
     ui.label(R::new(preset.description()).size(13.).color(p.secondary));
+    if preset == Preset::NeuralScouser {
+        w::hand(ui.checkbox(&mut options.pronunciation, "Change pronunciation")).on_hover_text(
+            "Record one take, then switch this on and off to compare it. Try saying “Turn back at the first bus stop.”",
+        );
+        if options.pronunciation {
+            ui.label(
+                R::new("Experimental · Shifts some vowels and softens t and k sounds. Adds 30 ms.")
+                    .size(12.)
+                    .color(p.muted),
+            );
+        }
+    } else if preset.neural() {
+        ui.label(
+            R::new("A local model recreates your voice as you speak.")
+                .size(12.)
+                .color(p.muted),
+        );
+    }
     if preset == Preset::Off {
         return;
     }
@@ -163,7 +201,7 @@ mod tests {
     #[test]
     fn all_presets_can_be_selected_at_narrow_and_full_widths() {
         let (ctx, p) = context();
-        for width in [258., 348., 376., 598.] {
+        for width in [258., 306., 320., 348., 376., 598.] {
             let mut active = Preset::Off;
             let frame = |active: &mut Preset, events| {
                 ctx.run_ui(
@@ -185,12 +223,35 @@ mod tests {
                     },
                 )
             };
-            for preset in Preset::ALL.into_iter().rev() {
+            for preset in Preset::GRID.iter().copied().rev() {
                 let pos = locate(&frame(&mut active, vec![]), preset.label());
                 for down in [true, false] {
                     frame(&mut active, pointer(pos, eg::PointerButton::Primary, down));
                 }
                 assert_eq!(active, preset);
+                if preset == Preset::Scouser {
+                    for (label, voice) in [
+                        ("Neural", Preset::NeuralScouser),
+                        ("Classic", Preset::Scouser),
+                    ] {
+                        let frame_output = frame(&mut active, vec![]);
+                        let pos = frame_output
+                            .shapes
+                            .iter()
+                            .rev()
+                            .find_map(|shape| match &shape.shape {
+                                eg::Shape::Text(t) if t.galley.text() == label => {
+                                    Some(t.pos + t.galley.size() * 0.5)
+                                }
+                                _ => None,
+                            })
+                            .unwrap();
+                        for down in [true, false] {
+                            frame(&mut active, pointer(pos, eg::PointerButton::Primary, down));
+                        }
+                        assert_eq!(active, voice);
+                    }
+                }
             }
         }
     }
@@ -227,7 +288,7 @@ mod tests {
             frame(vec![]);
         }
         let output = frame(vec![]);
-        for preset in Preset::ALL {
+        for preset in Preset::GRID {
             let pos = locate(&output, preset.label());
             assert!(pos.x < 520. && pos.y < 480.);
         }
@@ -236,7 +297,14 @@ mod tests {
         for down in [true, false] {
             frame(pointer(pos, eg::PointerButton::Primary, down));
         }
-        assert_eq!(settings.devices.input.effect.preset, Preset::Scouser);
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let pos = locate(&frame(vec![]), "Neural");
+        for down in [true, false] {
+            frame(pointer(pos, eg::PointerButton::Primary, down));
+        }
+        assert_eq!(settings.devices.input.effect.preset, Preset::NeuralScouser);
         assert!(settings.devices.join_muted);
     }
 }

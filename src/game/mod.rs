@@ -143,6 +143,7 @@ enum Status {
     Muted,
     Deaf,
     LocalMute,
+    SpeakingMuted,
 }
 #[derive(Clone, Copy)]
 struct Row<'a> {
@@ -168,7 +169,7 @@ fn status(deaf: bool, muted: bool, silent_here: bool, talking: bool) -> Status {
 
 fn callers<'a>(app: &'a App, call: &'a Voice) -> Vec<Row<'a>> {
     let me = &app.identity;
-    let own = Row {
+    let mut own = Row {
         label: name(me),
         user: me,
         status: status(
@@ -179,6 +180,10 @@ fn callers<'a>(app: &'a App, call: &'a Voice) -> Vec<Row<'a>> {
         ),
         own: true,
     };
+    if call.audio.muted_speech() {
+        own.status = Status::SpeakingMuted;
+        own.label = "You’re muted";
+    }
     let mut list = vec![own];
     let mut seen = std::collections::HashSet::new();
     for peer in &call.roster {
@@ -211,7 +216,9 @@ fn callers<'a>(app: &'a App, call: &'a Voice) -> Vec<Row<'a>> {
 
 fn select(rows: &mut Vec<Row<'_>>, prefs: Prefs) -> usize {
     rows.retain(|row| {
-        (prefs.show_me || !row.own) && (!prefs.speakers_only || row.status == Status::Talking)
+        (prefs.show_me || !row.own)
+            && (!prefs.speakers_only
+                || matches!(row.status, Status::Talking | Status::SpeakingMuted))
     });
     // Keep the normal roster stable. In a large call substitute a hidden
     // speaker for the last quiet row, leaving all other positions unchanged.
@@ -221,7 +228,7 @@ fn select(rows: &mut Vec<Row<'_>>, prefs: Prefs) -> usize {
         let mut quiet = visible
             .iter_mut()
             .rev()
-            .filter(|r| r.status != Status::Talking);
+            .filter(|r| !matches!(r.status, Status::Talking | Status::SpeakingMuted));
         for speaker in other.iter().filter(|r| r.status == Status::Talking) {
             let Some(slot) = quiet.next() else { break };
             *slot = *speaker;

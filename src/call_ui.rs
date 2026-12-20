@@ -90,6 +90,20 @@ impl Default for CallSettings {
     }
 }
 impl CallSettings {
+    #[cfg(feature = "preview-examples")]
+    pub(crate) fn example_voice(&mut self, effects: bool, scouser: bool) {
+        // Never enumerate devices or include saved microphone preferences
+        // when generating public documentation.
+        self.devices = Devices::default();
+        self.devices.warn_muted = true;
+        self.devices.input.effect.preset = if scouser {
+            Preset::NeuralScouser
+        } else {
+            Preset::Iris
+        };
+        self.tab = if effects { 2 } else { 1 };
+    }
+
     fn reset_tab(&mut self) {
         let v = Saved::default();
         match self.tab {
@@ -104,6 +118,7 @@ impl CallSettings {
                 // Reset the filters without opening a push-to-talk mic.
                 let previous = self.devices.input;
                 self.devices.input = v.devices.input;
+                self.devices.warn_muted = false;
                 self.devices.input.push = previous.push;
                 self.devices.input.gain = previous.gain;
                 self.devices.input.effect = previous.effect;
@@ -129,31 +144,36 @@ impl CallSettings {
         call: Option<&Voice>,
     ) -> bool {
         let mut more = false;
-        mic.context_menu(|ui| {
-            ui.set_width((ui.ctx().content_rect().width() - 32.).clamp(200., 376.));
-            ui.horizontal(|ui| {
-                ui.label(w::glyph(i::WAND_SPARKLES, 16., p.accent));
-                ui.label(bold("Voice changer", 14.));
-            });
-            let hint = match call {
-                Some(c) if c.audio.silent() => "Your mic stays muted",
-                Some(_) => "Applies to your microphone",
-                None => "For your next call or recording",
-            };
-            ui.label(R::new(hint).size(12.).color(p.muted));
-            ui.separator();
-            if effects::picker(ui, p, &mut self.devices.input.effect.preset) {
-                if let Some(call) = call {
-                    call.apply(&self.devices, self.volume, false);
+        eg::Popup::context_menu(mic)
+            .close_behavior(eg::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width((ui.ctx().content_rect().width() - 32.).clamp(200., 376.));
+                ui.horizontal(|ui| {
+                    ui.label(w::glyph(i::WAND_SPARKLES, 16., p.accent));
+                    ui.label(bold("Voice changer", 14.));
+                });
+                let hint = match call {
+                    Some(c) if c.audio.silent() => "Your mic stays muted",
+                    Some(_) => "Applies to your microphone",
+                    None => "For your next call or recording",
+                };
+                ui.label(R::new(hint).size(12.).color(p.muted));
+                ui.separator();
+                let variant_open = self.devices.input.effect.preset.scouser();
+                if effects::picker(ui, p, &mut self.devices.input.effect.preset) {
+                    if let Some(call) = call {
+                        call.apply(&self.devices, self.volume, false);
+                    }
+                    if variant_open || !self.devices.input.effect.preset.scouser() {
+                        ui.close();
+                    }
                 }
-                ui.close();
-            }
-            ui.separator();
-            if w::hand(ui.button("Adjust and test…")).clicked() {
-                more = true;
-                ui.close();
-            }
-        });
+                ui.separator();
+                if w::hand(ui.button("Adjust and test…")).clicked() {
+                    more = true;
+                    ui.close();
+                }
+            });
         more
     }
     fn talk_options(&mut self, ui: &mut eg::Ui, p: Palette) {
@@ -321,13 +341,16 @@ impl CallSettings {
             };
             ui.label(
                 R::new(if source.is_none() {
-                    "Start a test or join voice to see your level".into()
+                    "Test your mic or join a call to see its level".into()
                 } else {
                     db
                 })
                 .size(12.)
                 .color(p.muted),
             );
+            if ui.available_width() < 102. {
+                return;
+            }
             ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
                 ui.label(
                     R::new(if config.push {
@@ -627,10 +650,10 @@ impl CallSettings {
             let mut play = None;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.;
-                let name = if preset == Preset::Off {
-                    "Original"
-                } else {
-                    preset.label()
+                let name = match preset {
+                    Preset::Off => "Original",
+                    Preset::NeuralScouser => "Scouser",
+                    _ => preset.label(),
                 };
                 if w::labeled(ui, p, i::PLAY, &format!("Play {name}"), true, 152., 33.).clicked() {
                     play = Some(false);
@@ -656,7 +679,7 @@ impl CallSettings {
         } else {
             ui.add_enabled_ui(call.is_none() || in_call, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    let width = ((ui.available_width() - ui.spacing().item_spacing.x) * 0.5).max(166.);
+                    let width = ((ui.available_width() - ui.spacing().item_spacing.x) * 0.5).max(155.);
                     if w::labeled(ui, p, i::HEADPHONES, "Hear myself · 2 s", true, width, 34.)
                         .on_hover_text("Hear your mic two seconds later as you change effects. Use headphones.")
                         .clicked()
@@ -678,11 +701,15 @@ impl CallSettings {
         } else if self.take.is_some() {
             if in_call {
                 "Compare effects privately. Your mic stays muted."
+            } else if self.devices.input.effect.preset == Preset::NeuralScouser {
+                "Switch pronunciation on or off and replay this take to compare."
             } else {
                 "Compare effects on this take. Leaving this tab clears it."
             }
         } else if in_call {
             "Both tests mute your call mic. It stays muted until you unmute."
+        } else if self.devices.input.effect.preset == Preset::NeuralScouser {
+            "Try “Turn back at the first bus stop.” Use headphones for the live test."
         } else {
             "Listen as you change effects or record a take to compare. Use headphones."
         };
@@ -729,6 +756,9 @@ impl CallSettings {
                         .step_by(20.)
                         .suffix(" ms"),
                 );
+                ui.add_space(6.);
+                w::hand(ui.checkbox(&mut self.devices.warn_muted, "Warn me when I speak while muted"));
+                ui.label(R::new("Keeps the mic on locally while muted. Haven checks for speech without saving or sending it. Deafening stops the check.").size(12.).color(p.muted));
             }
         });
         ui.add_space(5.);
@@ -977,6 +1007,8 @@ impl App {
             self.status = "Couldn’t save your personal call volumes.".into();
         }
         c.screen.poll(ctx, foreground);
+        c.audio
+            .suspend_reminder(self.prefs.streamer || c.screen.live());
         if foreground
             && c.screen.live()
             && ctx.input(|i| i.focused)

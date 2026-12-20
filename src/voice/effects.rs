@@ -4,6 +4,7 @@ use super::audio::{Block, RATE};
 
 mod character;
 mod envelope;
+mod neural;
 mod space;
 use space::Delay;
 
@@ -26,10 +27,15 @@ pub enum Preset {
     Echo,
     Ghost,
     Underwater,
+    Ember,
+    Iris,
+    Titan,
+    Pixie,
+    NeuralScouser,
 }
 
 impl Preset {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 21] = [
         Self::Off,
         Self::Deep,
         Self::Bright,
@@ -46,7 +52,25 @@ impl Preset {
         Self::Echo,
         Self::Ghost,
         Self::Underwater,
+        Self::Ember,
+        Self::Iris,
+        Self::Titan,
+        Self::Pixie,
+        Self::NeuralScouser,
     ];
+    // The variant is selected beside Classic under the Scouser tile.
+    pub const GRID: &'static [Self] = Self::ALL.split_at(Self::ALL.len() - 1).0;
+
+    pub fn scouser(self) -> bool {
+        matches!(self, Self::Scouser | Self::NeuralScouser)
+    }
+
+    pub fn neural(self) -> bool {
+        matches!(
+            self,
+            Self::Ember | Self::Iris | Self::Titan | Self::Pixie | Self::NeuralScouser
+        )
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -57,6 +81,7 @@ impl Preset {
             Self::Girl => "Girl",
             Self::Shrek => "Shrek",
             Self::Scouser => "Scouser",
+            Self::NeuralScouser => "Neural Scouser",
             Self::Monster => "Monster",
             Self::Robot => "Robot",
             Self::Radio => "Radio",
@@ -66,17 +91,26 @@ impl Preset {
             Self::Echo => "Echo",
             Self::Ghost => "Ghost",
             Self::Underwater => "Underwater",
+            Self::Ember => "Ember",
+            Self::Iris => "Iris",
+            Self::Titan => "Titan",
+            Self::Pixie => "Pixie",
         }
     }
     pub fn description(self) -> &'static str {
         match self {
             Self::Off => "Your normal voice.",
+            Self::Ember => "A warm, relaxed lower register with rounded vowels.",
+            Self::Iris => "A clear, higher voice that follows your intonation.",
+            Self::Titan => "A very low, steady voice with a broad resonance.",
+            Self::Pixie => "A small, bright voice with lively changes in pitch.",
             Self::Deep => "Lower your pitch without slowing down speech.",
             Self::Bright => "Raise your pitch without speeding up speech.",
             Self::Helium => "Go up to a full octave higher for a squeaky voice.",
             Self::Girl => "A lighter, higher voice with a soft, airy tone.",
             Self::Shrek => "A low, gravelly ogre voice with warm, rounded vowels.",
             Self::Scouser => "A bright, bouncy twang. Your accent stays your own.",
+            Self::NeuralScouser => "A bright voice with a rising lilt, generated on this device.",
             Self::Monster => "Layer a growling low voice under your own.",
             Self::Robot => "Add a metallic buzz to your voice.",
             Self::Radio => "Sound like a handheld radio.",
@@ -104,6 +138,7 @@ impl Preset {
     fn initial(self) -> u8 {
         match self {
             Self::Off => 0,
+            Self::Ember | Self::Iris | Self::Titan | Self::Pixie | Self::NeuralScouser => 90,
             Self::Deep | Self::Bright | Self::Shrek => 5,
             Self::Girl => 6,
             Self::Helium => 12,
@@ -119,6 +154,7 @@ impl Preset {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub preset: Preset,
+    pub pronunciation: bool,
     values: [u8; Preset::ALL.len()],
 }
 impl Default for Settings {
@@ -129,6 +165,7 @@ impl Default for Settings {
         }
         Self {
             preset: Preset::Off,
+            pronunciation: true,
             values,
         }
     }
@@ -276,6 +313,7 @@ pub(super) struct Effects {
     timbre: character::Timbre,
     envelope: Option<Box<envelope::Envelope>>,
     delay: Option<Delay>,
+    speech: Option<Box<neural::Speech>>,
 }
 impl Effects {
     pub fn clear(&mut self) {
@@ -285,7 +323,13 @@ impl Effects {
     }
     pub fn apply(&mut self, block: &mut Block, settings: Settings) {
         use Preset::*;
-        if self.preset != settings.preset {
+        let pronunciation = settings.preset == NeuralScouser && settings.pronunciation;
+        if self.preset != settings.preset
+            || self
+                .speech
+                .as_ref()
+                .is_some_and(|s| s.pronunciation() != pronunciation)
+        {
             *self = Self {
                 preset: settings.preset,
                 ..Self::default()
@@ -296,6 +340,10 @@ impl Effects {
         let wet = f32::from(amount.min(100)) * 0.01;
         match preset {
             Off => {}
+            Ember | Iris | Titan | Pixie | NeuralScouser => self
+                .speech
+                .get_or_insert_with(|| Box::new(neural::Speech::new(pronunciation)))
+                .apply(block, preset, wet),
             Deep | Bright | Helium | Girl | Shrek => {
                 let range = preset.pitch_range().expect("pitch preset");
                 let distance = f32::from(amount.clamp(*range.start(), *range.end()));

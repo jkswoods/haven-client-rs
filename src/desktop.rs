@@ -1046,6 +1046,58 @@ impl Desktop {
             self.active.open_inbox(true);
         }
     }
+    fn muted_speech_notice(&mut self, ctx: &eg::Context, p: Palette) {
+        let Some((app, call)) = std::iter::once(&self.active)
+            .chain(self.parked.values())
+            .find_map(|app| {
+                let call = app.call.as_ref()?;
+                call.audio.muted_speech().then_some((app, call))
+            })
+        else {
+            return;
+        };
+        if self.prefs.streamer
+            || call.screen.live()
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+        {
+            return;
+        }
+        // Float over the conversation. A short warning should not move the
+        // message list, take keyboard focus, or open another window.
+        let mut back = false;
+        eg::Area::new("talking-while-muted".into())
+            .anchor(eg::Align2::CENTER_TOP, eg::vec2(0., 50.))
+            .order(eg::Order::Foreground)
+            .movable(false)
+            .show(ctx, |ui| {
+                w::panel(p)
+                    .inner_margin(eg::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(w::glyph(i::MIC_OFF, 17., p.danger));
+                            ui.label(bold("You’re muted", 14.).color(p.text));
+                            // If the user has switched servers, show them
+                            // which call is active before offering Unmute.
+                            if app.host != self.active.host {
+                                back = w::hand(ui.button("Back to call")).clicked();
+                            } else if w::hand(ui.button("Unmute")).clicked()
+                                && call.audio.muted_speech()
+                            {
+                                call.mute(false);
+                            }
+                            if w::tool(ui, p, i::X, "Dismiss warning", false).clicked() {
+                                call.audio.dismiss_muted_speech();
+                            }
+                        });
+                    });
+            });
+        if back {
+            self.go(Location {
+                host: app.host.clone(),
+                room: call.code.clone(),
+            });
+        }
+    }
     fn audio_notice(&mut self, root: &mut eg::Ui, p: Palette) {
         let Some((app, audio, reason)) = std::iter::once(&self.active)
             .chain(self.parked.values())
@@ -1329,6 +1381,7 @@ impl eframe::App for Desktop {
             self.active.begin_screenshot(ctx);
         }
         self.active.render(root);
+        self.muted_speech_notice(ctx, p);
         if !self.prefs.streamer {
             self.quick_switch(ctx, p);
             self.server_dialog(ctx, p);

@@ -6,6 +6,8 @@ An independent desktop client for self-hosted Haven. Rust and egui draw the nati
 
 **New in alpha.8** · Check [call health](#call-quality), browse [shared media](#browse-shared-media), organise [soundboard folders](#soundboard-in-calls-and-games) and explore [interactive previews for eleven sites](docs/link-previews.md). You can also [start Haven at login](#start-at-login). No server changes are needed.
 
+**In development after alpha.8** · The source build includes [browser screen share fixes](#screen-sharing), [local neural voices and experimental Scouser pronunciation](#voice-changer) and an [optional reminder when you speak while muted](#call-quality).
+
 ![Haven Native showing the server sidebar, a channel with a shared photo, emoji and the member list](docs/preview.png)
 
 *Channel view on macOS using a local demonstration server and fictional accounts.*
@@ -200,7 +202,11 @@ Screen sharing works in direct WebRTC calls on servers that allow streams.
 
 1. Join a call, choose **⋯ → Share screen** and pick a window or display in the system chooser. Check the private preview and the destination before choosing **Start sharing**. Everyone in the call, including people who join later, can see the share. The client sends video without system sound and leaves your microphone setting unchanged.
 2. Choose **⋯ → Stop sharing** or press **Ctrl+Shift+S** (**⌘+Shift+S** on macOS) in Haven. Leaving voice, disconnecting or switching servers also stops capture.
-3. Choose **Watch** to view someone’s screen alongside chat. Double-click to expand it and press **Esc** to return. Closing the viewer keeps you in voice.
+3. Choose **Watch** or click **LIVE** next to the caller’s name to view their screen alongside chat. Haven adds your name to the viewer list. Double-click to expand the video and press **Esc** to return to chat. Closing the viewer takes you off the list and keeps you in voice.
+
+If a browser shares game sound as a separate track, you hear it while watching. The caller’s local volume and mute apply to both tracks. Closing the viewer stops the game sound. The separate track stays out of voice clips and speaking indicators.
+
+Haven retries when a share starts without a picture. Choose **Retry video** to request a fresh connection to the share without leaving the call. If someone is sharing a camera too, Haven waits for the screen’s stream ID before displaying an ambiguous feed.
 
 The sender targets up to 720p at 15 frames per second. Select **High detail** for up to 1080p. Capture uses the Windows system picker, the macOS 14+ sharing picker or the Linux desktop portal with PipeWire. [See the viewer in a native call](docs/screen.png).
 
@@ -208,22 +214,27 @@ The sender targets up to 720p at 15 frames per second. Select **High detail** fo
 
 Right-click the mic beside your name to switch effects or choose **Off**. For a private preview, choose **Adjust and test** or go to **Settings → Voice & audio → Effects**. You can also search settings for a preset by name or click the active effect in a call.
 
-<img src="docs/effects.png" width="780" alt="Haven Native voice changer showing the four preset rows, the Shrek pitch slider and private playback controls" />
+<img src="docs/effects.png" width="655" alt="Voice changer with Neural Scouser selected, the pronunciation switch and private listening controls" />
 
 | Group | What to try |
 | --- | --- |
 | Pitch | **Deep** and **Bright** move your voice down or up by 1–8 semitones. **Helium** raises it by 9–12 semitones. |
-| Voices | **Girl** adds a higher, lighter tone. **Shrek** adds a low, rough ogre sound. **Scouser** adds a bright twang and bends pitch with each syllable. **Monster** layers a growl under your voice. |
+| Voices | **Girl** adds a higher, lighter tone. **Shrek** adds a low, rough ogre sound. **Scouser** opens a choice of **Classic** and **Neural**. **Monster** layers a growl under your voice. |
 | Digital | **Robot** adds a metallic buzz, **Radio** narrows the frequency range, **Alien** sweeps the pitch and **8-bit** adds arcade crunch. |
 | Space | **Chorus** doubles your voice, **Echo** adds two fading repeats, **Ghost** adds high reflections and **Underwater** muffles and wobbles your voice. |
+| Neural | **Ember** sounds warm and low, **Iris** higher and clearer, **Titan** deep and steady, and **Pixie** bright and animated. |
+
+**Scouser → Neural** adds a rising lilt. Its experimental **Change pronunciation** switch also shifts some vowels and softens some *t* and *k* sounds after vowels. Try recording “Turn back at the first bus stop.” Replay the same take with the switch on and off. It adds 30 ms of lookahead and can miss a sound or change a word you didn’t expect. The result depends on your voice and starting accent. Choose **Classic** for the original pitch effect.
 
 Choose **Hear myself · 2 s** to listen privately as you change effects. You’ll hear what you said two seconds ago. Use headphones to avoid feedback. For a direct comparison, choose **Record 4 s**, try an effect and choose **Original** to replay the same take unfiltered. Use the trash button or leave the tab to discard it. Both tests mute your mic in a call and leave it muted until you unmute.
 
 **Girl** and **Shrek** also have a pitch slider. The other character, digital and space effects have a strength slider. Each preset keeps its own adjustment until you reset all effects or quit. Restarting always starts with **Off**.
 
-These are local microphone filters. Your words and accent stay your own. No voice model, network service or server change is needed. Effects run after noise suppression and voice trigger detection, before soundboard mixing. Muting or releasing push-to-talk cuts off delayed audio immediately.
+Neural voices use the bundled [FARGAN vocoder](https://jmvalin.ca/papers/valin_fargan.pdf) to synthesise speech locally. The [pronunciation model](tools/pronunciation/README.md) detects short speech sounds without generating a transcript. No model download, cloud voice service or server change is needed. Effects run after noise suppression and voice trigger detection, before soundboard mixing. Muting or releasing push-to-talk cuts off delayed audio immediately.
 
 ## Call quality
+
+**Speaking while muted** · Under [Voice & audio → Input mode → Voice activity](docs/input-mode.png), turn on **Warn me when I speak while muted**. It starts off. While you’re muted in a call, this keeps the mic open for a local speech check. Muted audio stays out of the call, soundboard triggers and clips. You can dismiss the reminder or choose **Unmute**. On another server, choose **Back to call** first. The check pauses while deafened, using push-to-talk, sharing your screen, in Streamer Mode, testing your mic privately or recovering from a device loss. Other voices near your microphone can trigger it.
 
 Open [Settings → Voice & audio → Call mix](docs/call-mix.png).
 
@@ -348,7 +359,7 @@ Channel chat includes history, search, drafts, typing indicators, pins, a member
 
 Forums are read-only. Use another Haven client for creating and managing groups, recovery of lost keys, registration, SSO, webcams and SFU calls. This alpha has no acoustic echo cancellation. The encryption implementation has interoperability tests and has not undergone an independent audit.
 
-Earlier live tests used a disposable Haven 4.32.0 server. This version tests voice and screen sharing with three native peers and a separate native-to-Chrome call. Both sides send and receive generated Opus audio and VP8 video over loopback. The message tests also check compatibility with Haven 4.32.0’s direct and group message code. Hardware microphone quality, internet calls, TURN connectivity and overlay behaviour in individual games still need field testing.
+Tests use a disposable Haven 4.32.0 server, native peers and headless Chrome. Browser cases include sharing in both directions, adding a share to a call, joining late, delaying Watch, a delayed stream ID, a lost offer and sharing a camera alongside a game. They check the decoded VP8 picture and distinguish Opus microphone audio from the game. The message tests also check compatibility with Haven 4.32.0’s direct and group message code. Hardware microphone quality, internet calls, TURN connectivity and overlay behaviour in individual games still need field testing.
 
 ## Build and test
 
@@ -375,6 +386,8 @@ python3 -B packaging/osv_gate.py
 This check covers reports available to OSV for the locked Rust packages. The separate [speech library download](packaging/speech-libs.py) uses a pinned version and a checksum for each platform.
 
 ### Integration tests
+
+On macOS or Linux, the [browser call test](src/loopback/browser.rs) also needs Node.js and Google Chrome. With the disposable server described below running, use `cargo test --locked haven_browser_shares_after_native_joins -- --ignored`. Chrome uses a temporary profile, the test server’s own voice module and synthetic media. The test joins an existing voice call, starts sharing from the browser and checks the decoded game picture, voice continuity and viewer list as the native client starts and stops watching.
 
 The [live tests](src/loopback.rs) are opt-in. Use only a disposable loopback Haven server with no external ICE servers, three disposable accounts in a shared voice-enabled channel, stock extensions, test images, custom emoji and soundboard clips. They create keys and a group, change presence, send and delete messages, upload files and join voice. The admin and composer cases require a full administrator as the first test account and `HAVEN_TEST_ADMIN=1`. They edit a server setting, roles, invites, custom emoji and stickers on the disposable server. Set `HAVEN_TEST_PORT`, `HAVEN_TEST_LOGIN`, `HAVEN_TEST_SECOND` and `HAVEN_TEST_THIRD`. The last three values are paths to private login JSON files outside this repository. Run `cargo test --locked loopback:: -- --ignored --test-threads=1` against an idle test server. The suite pauses between groups to respect Haven’s limit of 15 new connections per minute. To test the signed download separately, set `HAVEN_VERIFY_RELEASE` to a published version without its leading v and run `cargo test --locked live_signed_release -- --ignored`.
 

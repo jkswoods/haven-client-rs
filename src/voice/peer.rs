@@ -33,6 +33,46 @@ use webrtc::{
 type Peer = Arc<dyn PeerConnection>;
 type Samples = broadcast::Sender<Arc<Sample>>;
 
+// Chrome puts the game's video and sound in one MediaStream alongside
+// a separate microphone stream. Only treat that pairing as a hint when
+// there really is a separate mic. Never silence a user's only audio track
+// just because their camera shares its stream ID.
+fn paired_audio(desc: &RTCSessionDescription) -> Vec<String> {
+    let Ok(parsed) = desc.unmarshal() else {
+        return Vec::new();
+    };
+    let mut audio = HashSet::new();
+    let mut video = HashSet::new();
+    for media in parsed.media_descriptions.iter().take(32) {
+        if media.media_name.port.value == 0
+            || media.attribute("inactive").is_some()
+            || media.attribute("recvonly").is_some()
+        {
+            continue;
+        }
+        let Some(id) = media
+            .attribute("msid")
+            .flatten()
+            .and_then(|value| value.split_ascii_whitespace().next())
+            .filter(|id| *id != "-" && id.len() <= 128)
+        else {
+            continue;
+        };
+        match media.media_name.media.as_str() {
+            "audio" => audio.insert(id),
+            "video" => video.insert(id),
+            _ => continue,
+        };
+    }
+    if audio.is_subset(&video) {
+        return Vec::new();
+    }
+    audio
+        .intersection(&video)
+        .map(|id| (*id).to_owned())
+        .collect()
+}
+
 pub fn config(data: &Value) -> Result<RTCConfiguration, String> {
     let relay = data["iceTransportPolicy"] == "relay";
     let servers = data["iceServers"]
@@ -202,7 +242,7 @@ impl Room {
             sharing: None,
         }
     }
-    async fn connection(&mut self, id: i64) -> Result<Peer, String> {
+    async fn connection(&mut self, id: i64, initiating: bool) -> Result<Peer, String> {
         if let Some(pc) = self.peers.get(&id) {
             return Ok(pc.clone());
         }
@@ -230,9 +270,17 @@ impl Room {
                 Slot::from(14_000),
                 feedback::Refresh::new(self.feedback.clone()),
             );
-        let settings = SettingEngineBuilder::new()
-            .with_include_loopback_candidate(self.loopback)
-            .build();
+        // Haven's joiner offers first. Chrome and Native answer that initial
+        // actpass offer as the DTLS client. If the other person then shares,
+        // the offer direction reverses, but the existing transport must not.
+        // The default answer would claim the client role a second time.
+        let mut settings =
+            SettingEngineBuilder::new().with_include_loopback_candidate(self.loopback);
+        if initiating {
+            settings = settings
+                .with_answering_dtls_role(rtc::peer_connection::transport::RTCDtlsRole::Server);
+        }
+        let settings = settings.build();
         let handler = Events {
             id,
             wire: self.wire.clone(),
@@ -275,7 +323,7 @@ impl Room {
         if self.peers.contains_key(&id) {
             return Ok(());
         }
-        self.connection(id).await?;
+        self.connection(id, true).await?;
         self.renegotiate(id).await
     }
     async fn send_offer(&mut self, id: i64, pc: Peer) -> Result<(), String> {
@@ -354,7 +402,7 @@ impl Room {
         {
             return Ok(());
         }
-        let pc = self.connection(id).await?;
+        let pc = self.connection(id, false).await?;
         let desc = if inbound {
             RTCSessionDescription::offer(s(&data["offer"], "sdp").into())
         } else {
@@ -366,6 +414,9 @@ impl Room {
                 pc.set_local_description(offer).await.map_err(fail)?;
             }
         }
+        // on_track can fire while applying the remote description.
+        let paired = paired_audio(&desc);
+        self.audio.mixer.lock().unwrap().shared.pair(id, paired);
         pc.set_remote_description(desc).await.map_err(fail)?;
         self.offers.remove(&id);
         for c in self.queued.remove(&id).unwrap_or_default() {

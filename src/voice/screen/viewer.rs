@@ -25,6 +25,7 @@ struct Watch {
     tx: SyncSender<Packet>,
     surface: Arc<Surface>,
     last_pli: Option<Instant>,
+    last_packet: Option<Instant>,
 }
 #[derive(Default)]
 struct Surface {
@@ -87,18 +88,31 @@ impl Sink {
             tx,
             surface,
             last_pli: None,
+            last_packet: None,
         });
         Ok(())
     }
     pub fn stop(&self) {
         self.0.lock().unwrap().take();
     }
-    pub fn current(&self) -> Option<i64> {
-        self.0.lock().unwrap().as_ref().map(|w| w.author)
+    pub(super) fn receiving_since(&self, since: Instant) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|w| w.last_packet)
+            .is_some_and(|t| t.saturating_duration_since(since) > Duration::from_secs(2))
     }
     #[cfg(test)]
     pub(in crate::voice) fn decoded_frames(&self) -> u64 {
         self.rendered().map_or(0, |frame| frame.count)
+    }
+    #[cfg(test)]
+    pub(super) fn simulate_frame(&self, last_packet: Option<Instant>) {
+        let mut guard = self.0.lock().unwrap();
+        let watch = guard.as_mut().unwrap();
+        watch.surface.image.lock().unwrap().count += 1;
+        watch.last_packet = last_packet;
     }
     pub(super) fn rendered(&self) -> Option<Rendered> {
         self.0
@@ -120,6 +134,7 @@ impl Sink {
         {
             return false;
         }
+        w.last_packet = Some(Instant::now());
         if w.tx.try_send(packet).is_err() {
             w.surface.needs_keyframe.store(true, Release);
         }

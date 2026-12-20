@@ -55,6 +55,12 @@ impl Gallery {
         }
         match s(&case, "screen") {
             "health" | "startup" => return,
+            "effects" | "input-mode" => {
+                self.app
+                    .devices
+                    .example_voice(case["screen"] == "effects", case["scouser"] == true);
+                return;
+            }
             "photos" => {
                 self.app.messages = case["messages"].as_array().unwrap().clone();
                 self.artwork(ctx, &case);
@@ -272,6 +278,7 @@ impl eframe::App for Gallery {
                 );
                 match s(case, "screen") {
                     "health" => crate::call_ui::example_health(&mut row, p, case["issue"] == true),
+                    "effects" | "input-mode" => self.app.voice_page(&mut row, p),
                     "startup" => crate::desktop::example_startup(&mut row, p),
                     _ => {
                         self.app.row(
@@ -309,7 +316,12 @@ pub(crate) fn capture() -> eframe::Result {
     fs::create_dir_all(&output).unwrap();
     let cases: Vec<Value> =
         serde_json::from_slice(&fs::read(input.join("examples.json")).unwrap()).unwrap();
-    let viewport = if cases.first().is_some_and(|v| v["compact"] == true) {
+    let viewport = if cases
+        .first()
+        .is_some_and(|v| matches!(s(v, "screen"), "effects" | "input-mode"))
+    {
+        [672., 760.]
+    } else if cases.first().is_some_and(|v| v["compact"] == true) {
         [520., 480.]
     } else {
         [672., 600.]

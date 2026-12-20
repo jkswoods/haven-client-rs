@@ -177,53 +177,97 @@ async fn voice_and_screen_survive_join_share_restart_and_leave() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires Node.js and Google Chrome on a disposable Linux runner"]
+#[ignore = "requires Node.js and Google Chrome with a disposable browser profile"]
 async fn chrome_media_round_trip() {
-    use std::{
-        io::{BufRead, BufReader, Write},
-        process::{Command as Process, Stdio},
-    };
-    let mut browser = Process::new("node")
-        .arg("tests/webrtc.cjs")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut output = browser.stdin.take().unwrap();
-    let reader = BufReader::new(browser.stdout.take().unwrap());
-    let (tx, rx) = mpsc::channel();
-    let stream = std::thread::spawn(move || {
-        for line in reader.lines().map_while(Result::ok) {
-            if tx
-                .send(serde_json::from_str::<(String, Value)>(&line).unwrap())
-                .is_err()
-            {
-                break;
-            }
-        }
-    });
+    for scenario in [
+        "simultaneous",
+        "added",
+        "late",
+        "delayed",
+        "late-id",
+        "retry",
+        "camera",
+    ] {
+        eprintln!("Browser screen share: {scenario}");
+        chrome_share(scenario).await;
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn chrome_share(scenario: &str) {
+    let mut browser = crate::loopback::browser::Chrome::start(scenario);
     let mut client = Client::new(1);
-    let share = screen::Source::synthetic();
-    share.start(false);
-    client.room.set_share(Some(share)).await.unwrap();
+    let (mut screens, media) =
+        screen::Screens::new(client.room.wire.clone(), true, client.room.audio.clone());
+    client.room.sink = media.sink;
+    let ctx = eg::Context::default();
+    if scenario == "simultaneous" {
+        let share = screen::Source::synthetic();
+        share.start(false);
+        client.room.set_share(Some(share)).await.unwrap();
+    } else if scenario != "added" {
+        client.room.offer(2).await.unwrap();
+    }
     let mut stats = Value::Null;
+    let mut phase = if scenario == "simultaneous" { 1 } else { 0 };
+    let mut baseline = 0;
+    let mut stopped = false;
+    let mut requested = false;
+    let mut announcement = None;
+    let check_audio = |client: &Client, watching: bool| {
+        let mix = client.room.audio.mixer.lock().unwrap();
+        let mic = mix.loopback_samples();
+        let game: Vec<_> = mix.shared.buffered().iter().copied().collect();
+        drop(mix);
+        // The page sends two continuous tones, one per Opus track.
+        for (samples, hz, other) in [(mic, 740., 330.), (game, 330., 740.)]
+            .into_iter()
+            .take(1 + usize::from(watching))
+        {
+            let power = |f: f32| {
+                let mut re = 0.;
+                let mut im = 0.;
+                for (i, &x) in samples.iter().rev().take(2 * FRAME).enumerate() {
+                    let (s, c) = (std::f32::consts::TAU * f * i as f32 / RATE as f32).sin_cos();
+                    re += c * x;
+                    im += s * x;
+                }
+                re * re + im * im
+            };
+            assert!(
+                power(hz) > 10. && power(hz) > 4. * power(other),
+                "{scenario} wrong audio track at {hz} Hz"
+            );
+        }
+    };
+    let check_picture = |screens: &screen::Screens| {
+        crate::loopback::browser::check_game_frame(&screens.latest().unwrap().1);
+    };
     let start = Instant::now();
     loop {
-        while let Ok((event, mut body)) = rx.try_recv() {
+        while let Ok((event, mut body)) = browser.events.try_recv() {
             match event.as_str() {
                 "stats" => stats = body,
-                "screen" => client
-                    .room
-                    .sink
-                    .watch(
-                        2,
-                        body["id"].as_str().unwrap().into(),
-                        eg::Context::default(),
-                    )
-                    .unwrap(),
-                "error" => panic!("Chrome reported {body}"),
+                "stop-confirmed" => stopped = true,
+                "webcam-started" => screens.receive(&event, &body),
+                "active-screen-sharers" | "screen-share-started" | "screen-share-stopped" => {
+                    if scenario == "late-id" && phase == 1 && event == "screen-share-started" {
+                        announcement = Some(body);
+                        continue;
+                    }
+                    screens.receive(&event, &body);
+                    if event == "screen-share-stopped" {
+                        assert!(screens.watching().is_none() && screens.latest().is_none());
+                    } else {
+                        assert!(screens.remote.contains_key(&2));
+                        if scenario != "delayed" || phase == 3 {
+                            screens.watch(2, &ctx);
+                        }
+                    }
+                }
+                "error" => panic!("Chrome {scenario} stage {phase} reported {body}"),
                 "voice-offer" | "voice-answer" | "voice-ice-candidate" => {
                     body["from"] = json!({"id":2});
                     client.room.signal(&event, &body).await.unwrap();
@@ -232,29 +276,83 @@ async fn chrome_media_round_trip() {
             }
         }
         while let Ok(command) = client.commands.try_recv() {
-            writeln!(output, "{}", json!(command)).unwrap();
+            if command.0 == "request-screen-renegotiate" {
+                assert_eq!(command.1["sharerId"], 2);
+                requested = true;
+            }
+            browser.send(json!(command));
         }
         client.transmit();
         let audible = client.audible();
         let frames = client.room.sink.decoded_frames();
-        if stats["audible"] == true
-            && stats["frames"].as_u64().unwrap_or_default() >= 3
-            && audible >= 12
-            && frames >= 3
+        let game = client
+            .room
+            .audio
+            .mixer
+            .lock()
+            .unwrap()
+            .shared
+            .buffered()
+            .len();
+        if screens.watching().is_none() {
+            assert_eq!(game, 0, "unwatched game audio");
+        }
+        if phase == 1
+            && matches!(scenario, "delayed" | "late-id")
+            && screens.watching().is_none()
+            && stats["sent"].as_u64().unwrap_or_default() >= 18
         {
-            break;
+            assert_eq!(frames, 0, "unselected video must not be decoded");
+            check_audio(&client, false);
+            if scenario == "late-id" {
+                screens.receive("screen-share-started", &announcement.take().unwrap());
+            }
+            screens.watch(2, &ctx);
+        }
+        screens.poll(&ctx, true);
+        if stats["audible"] == true && audible >= baseline + 12 {
+            match phase {
+                0 => {
+                    browser.send(json!(["add-share", {}]));
+                    baseline = audible;
+                    phase = 1;
+                }
+                1 if scenario == "simultaneous"
+                    && frames >= 3
+                    && stats["frames"].as_u64().unwrap_or_default() >= 3 =>
+                {
+                    check_picture(&screens);
+                    break;
+                }
+                1 if scenario != "simultaneous" && frames >= 5 && game >= 2 * FRAME => {
+                    check_picture(&screens);
+                    check_audio(&client, true);
+                    assert!(scenario != "retry" || requested);
+                    browser.send(json!(["stop-share", {}]));
+                    baseline = audible;
+                    phase = 2;
+                }
+                2 if screens.remote.is_empty() && stopped => {
+                    browser.send(json!(["add-share", {}]));
+                    baseline = audible;
+                    phase = 3;
+                }
+                3 if frames >= 5 && game >= 2 * FRAME => {
+                    check_picture(&screens);
+                    check_audio(&client, true);
+                    break;
+                }
+                _ => {}
+            }
         }
         assert!(
-            browser.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(28),
-            "Chrome {stats}, native audible {audible} video {frames}, links {:?}",
-            client.room.state.lock().unwrap().links
+            browser.running() && start.elapsed() < Duration::from_secs(24),
+            "{scenario} stage {phase}, Chrome {stats}, native audible {audible} game {game} video {frames} error {:?}, links {:?}",
+            screens.video_error(), client.room.state.lock().unwrap().links
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     check_latency(&client.room, 2).await;
     client.room.close().await;
     client.room.sink.stop();
-    drop(output);
-    assert!(browser.wait().unwrap().success());
-    stream.join().unwrap();
 }

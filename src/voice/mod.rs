@@ -6,6 +6,7 @@ mod devices;
 pub mod effects;
 mod levels;
 mod mix;
+mod muted;
 pub use mix::Playback;
 mod replay;
 pub use levels::Level;
@@ -72,6 +73,7 @@ pub struct Devices {
     /// to an earlier version cannot silently enable the microphone.
     #[serde(rename = "listen_only", alias = "join_muted")]
     pub join_muted: bool,
+    pub warn_muted: bool,
     #[cfg(test)]
     #[serde(skip)]
     pub test_tone: bool,
@@ -111,6 +113,7 @@ pub struct Voice {
 impl Drop for Voice {
     fn drop(&mut self) {
         self.audio.enable_clips(false);
+        self.screen.unwatch();
         self.screen.stop();
         if !self.audio.stop.swap(true, Relaxed) {
             self.audio.recovery.wake();
@@ -146,12 +149,14 @@ impl Voice {
             code: code.clone(),
             tx,
         };
+        let audio = Arc::new(Controls::default());
         let (screen, video) = screen::Screens::new(
             wire.clone(),
             channel["streams_enabled"] != 0 && channel["streams_enabled"] != false,
+            audio.clone(),
         );
-        let audio = Arc::new(Controls::default());
         audio.configure(devices.playback);
+        audio.configure_reminder(devices.warn_muted && !devices.input.push);
         let levels = levels::Levels::load(&host, local_id);
         audio.mixer.lock().unwrap().levels = levels;
         audio.volume.store(volume.min(200), Relaxed);
@@ -237,6 +242,8 @@ impl Voice {
         self.attenuation.update(&self.audio, devices);
         self.audio.volume.store(volume.min(200), Relaxed);
         self.audio.push_mode.store(devices.input.push, Relaxed);
+        self.audio
+            .configure_reminder(devices.warn_muted && !devices.input.push);
         *self.audio.input.lock().unwrap() = devices.input;
         if reopen {
             *self.audio.switch.lock().unwrap() = Some(devices.clone());
@@ -281,6 +288,7 @@ impl Voice {
         if !yes && !self.audio.can_unmute() {
             return;
         }
+        self.audio.dismiss_muted_speech();
         self.audio.mute.store(yes, Relaxed);
         if !yes && !self.audio.can_unmute() {
             self.audio.mute.store(true, Relaxed);
@@ -297,6 +305,7 @@ impl Voice {
             .send("voice-mute-state", json!({"muted":self.audio.silent()}));
     }
     pub fn deafen(&self, yes: bool) {
+        self.audio.dismiss_muted_speech();
         self.audio.deaf.store(yes, Relaxed);
         if yes {
             self.audio.hold(false);
@@ -441,6 +450,7 @@ impl Worker {
         let _ = encoder.set_inband_fec(true);
         let _ = encoder.set_packet_loss_perc(8);
         let mut joined = false;
+        let mut muted = self.audio.reminder.detector();
         let (capture, mut frames) = mpsc::channel::<Block>(5);
         let mut processor = process::Processor::default();
         let mut was_silent = self.audio.silent();
@@ -512,6 +522,7 @@ impl Worker {
                         while frames.try_recv().is_ok(){}
                         processor=process::Processor::default();
                     }
+                    muted.tick(&self.audio);
                     let silent=self.audio.silent();
                     if silent!=was_silent{
                         self.wire.send("voice-mute-state",json!({"muted":silent}));
@@ -526,6 +537,14 @@ impl Worker {
                             frame = blocks.pop_front().unwrap_or([0.; FRAME]);
                         } else {
                             for (i,x) in frame.iter_mut().enumerate(){*x=0.15*(std::f32::consts::TAU*500.*i as f32/RATE as f32).sin()}
+                        }
+                        // The simulated mic bypasses the physical callback.
+                        // Route muted input into the same private queue.
+                        if self.audio.checking_mute() {
+                            if let Some(tx) = self.audio.reminder.sender() {
+                                let _ = tx.try_send(frame);
+                            }
+                            frame.fill(0.);
                         }
                     }
                     processor.render(&mut frame,&self.audio,false);

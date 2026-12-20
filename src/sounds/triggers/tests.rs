@@ -244,6 +244,16 @@ fn only_the_owners_mic_plays_the_clip_on_the_wire() {
     run(&mut owner, &mut peer, 2200);
     assert!(peer.call.as_ref().unwrap().snapshot().audible > 0);
     let path = owner.board.list.first().unwrap().path.clone();
+    // A headless test never paints a visible row. Request the clip
+    // explicitly, just like selecting it in the library would.
+    owner.board.select(0);
+    let start = Instant::now();
+    while owner.board.audio(0).is_none() && start.elapsed() < Duration::from_secs(3) {
+        run(&mut owner, &mut peer, 30);
+        if let Some(Sample::Failed(error)) = owner.board.sample(0) {
+            panic!("Could not load the fixture sound: {error:?}");
+        }
+    }
     assert!(owner.board.audio(0).is_some());
     // A known frequency distinguishes an actual clip from the spoken trigger.
     let samples = (0..RATE * 2)

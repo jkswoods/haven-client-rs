@@ -27,7 +27,10 @@ pub(super) fn list(
     for (index, row) in rows.iter().enumerate() {
         let center = at(index);
         let active = row.status == Status::Talking;
-        let ink = if active {
+        let warning = row.status == Status::SpeakingMuted;
+        let ink = if warning {
+            C::WHITE
+        } else if active {
             mint
         } else {
             C::from_rgb(245, 247, 255)
@@ -37,7 +40,13 @@ pub(super) fn list(
             eg::vec2(if prefs.names { WIDTH - 5. } else { 34. }, 34.) * unit,
         );
         let radius = (17. * unit).round() as u8;
-        let chip = if active { lit } else { base };
+        let chip = if warning {
+            C::from_rgb(143, 41, 50)
+        } else if active {
+            lit
+        } else {
+            base
+        };
         painter.rect_filled(rect, radius, chip);
         if active && prefs.names {
             painter.rect_stroke(
@@ -97,6 +106,7 @@ pub(super) fn list(
         match row.status {
             Status::Deaf => mark(i::HEADPHONE_OFF, p.danger),
             Status::Muted => mark(i::MIC_OFF, p.danger),
+            Status::SpeakingMuted => mark(i::MIC_OFF, C::WHITE),
             Status::LocalMute => mark(i::VOLUME_X, p.secondary),
             Status::Talking => mark(i::AUDIO_LINES, mint),
             Status::Quiet => {}

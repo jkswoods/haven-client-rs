@@ -261,7 +261,13 @@ impl App {
         };
         r.clicked() || open
     }
-    fn room_voice(&self, ui: &mut eg::Ui, p: Palette, ch: &Value) -> Option<(i64, eg::Rect)> {
+    fn room_voice(
+        &self,
+        ui: &mut eg::Ui,
+        p: Palette,
+        ch: &Value,
+        watch: &mut Option<i64>,
+    ) -> Option<(i64, eg::Rect)> {
         let list = ch["voiceUsers"].as_array().filter(|a| !a.is_empty())?;
         let call = self.call.as_ref().filter(|v| ch["code"] == v.code);
         let mut chosen = None;
@@ -299,6 +305,52 @@ impl App {
             let mut area = rect;
             area.min.x = center.x + 17.;
             area.max.x -= 24.;
+            if let Some(uid) = id.filter(|uid| {
+                !self.prefs.streamer
+                    && self.identity["id"] != *uid
+                    && match call {
+                        Some(c) => c.screen.remote.contains_key(uid),
+                        None => {
+                            ch["code"] == self.active["code"]
+                                && self.nav.live_in_channel.contains(uid)
+                        }
+                    }
+            }) {
+                let badge = eg::Rect::from_center_size(
+                    area.right_center() - eg::vec2(18., 0.),
+                    eg::vec2(36., 18.),
+                );
+                area.max.x -= 42.;
+                let live = ui.interact(badge.expand(2.), r.id.with("live"), eg::Sense::click());
+                let selected = call.is_some_and(|c| c.screen.watching() == Some(uid));
+                let color = if selected { p.accent } else { p.danger };
+                ui.painter().rect_filled(
+                    badge,
+                    5.,
+                    color.gamma_multiply(if live.hovered() { 0.27 } else { 0.14 }),
+                );
+                ui.painter().text(
+                    badge.center(),
+                    eg::Align2::CENTER_CENTER,
+                    "LIVE",
+                    eg::FontId::proportional(11.),
+                    color,
+                );
+                if call.is_some() {
+                    if w::hand(live)
+                        .on_hover_text(if selected {
+                            "Stop watching"
+                        } else {
+                            "Watch screen and join the viewer list"
+                        })
+                        .clicked()
+                    {
+                        *watch = Some(uid);
+                    }
+                } else {
+                    live.on_hover_text("Join voice to watch this screen");
+                }
+            }
             room_label(
                 ui,
                 area,
@@ -415,6 +467,7 @@ impl App {
         });
         let mut pick = None;
         let mut profile = None;
+        let mut watch = None;
         let query = self.search.trim().to_lowercase();
         let width = ui.available_width();
         eg::ScrollArea::vertical()
@@ -503,7 +556,7 @@ impl App {
                         if self.room_button(ui, p, ch, layout == Layout::Compact) {
                             pick = Some(ch.clone())
                         }
-                        if let Some(id) = self.room_voice(ui, p, ch) {
+                        if let Some(id) = self.room_voice(ui, p, ch, &mut watch) {
                             profile = Some(id)
                         }
                     }
@@ -513,7 +566,14 @@ impl App {
                 }
             });
         self.nav.reveal_room = false;
-        if let Some(c) = pick {
+        if let (Some(id), Some(c)) = (watch, &mut self.call) {
+            if c.screen.watching() == Some(id) {
+                c.screen.unwatch();
+            } else {
+                c.screen.watch(id, ui.ctx());
+            }
+            self.nav.narrow = false;
+        } else if let Some(c) = pick {
             self.select(c)
         }
         if let Some((id, rect)) = profile {

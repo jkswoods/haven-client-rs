@@ -85,6 +85,7 @@ struct Packet {
 
 struct Listener<'a> {
     id: i64,
+    screen: Option<String>,
     audio: &'a Controls,
     state: &'a Status,
     decoder: opus::Decoder,
@@ -98,6 +99,7 @@ impl<'a> Listener<'a> {
     fn new(id: i64, audio: &'a Controls, state: &'a Status) -> opus::Result<Self> {
         Ok(Self {
             id,
+            screen: None,
             audio,
             state,
             decoder: opus::Decoder::new(RATE, opus::Channels::Mono)?,
@@ -110,6 +112,15 @@ impl<'a> Listener<'a> {
     }
 
     fn accept(&mut self, packet: Packet) {
+        if let Some(stream) = &self.screen {
+            if !self.audio.screen_audio(self.id, stream, &[]) {
+                self.pending = None;
+                if self.last.take().is_some() {
+                    let _ = self.decoder.reset_state();
+                }
+                return;
+            }
+        }
         if self.audio.stop.load(Relaxed)
             || packet.body.is_empty()
             || self.decoder.get_nb_samples(&packet.body).is_err()
@@ -148,6 +159,7 @@ impl<'a> Listener<'a> {
                 return;
             }
             if gap == 2
+                && self.screen.is_none()
                 && self
                     .audio
                     .mixer
@@ -187,7 +199,11 @@ impl<'a> Listener<'a> {
                 self.decoder.decode_float(&[], buf, false)
             };
             if let Ok(n) = result {
-                self.audio.enqueue(self.id, &buf[..n]);
+                if let Some(stream) = &self.screen {
+                    self.audio.screen_audio(self.id, stream, &buf[..n]);
+                } else {
+                    self.audio.enqueue(self.id, &buf[..n]);
+                }
             }
         }
     }
@@ -210,9 +226,14 @@ impl<'a> Listener<'a> {
         if n == 0 {
             return;
         }
-        let quality = self.stats.record(h, self.last, missing, early);
+        let previous = self.last;
         self.last = Some(h);
         self.length = n;
+        if let Some(stream) = &self.screen {
+            self.audio.screen_audio(self.id, stream, &self.pcm[..n]);
+            return;
+        }
+        let quality = self.stats.record(h, previous, missing, early);
         let level = super::mix::rms(&self.pcm[..n]);
         self.audio.receive(self.id, &self.pcm[..n], level);
         let audible = level >= 0.01;
@@ -236,6 +257,12 @@ pub(super) async fn read(
     let Ok(mut listener) = Listener::new(id, &audio, &state) else {
         return;
     };
+    // Latch the track type even if the roster arrives late, or some
+    // remaining packets arrive after Stop.
+    let stream = remote.stream_id().await;
+    if audio.mixer.lock().unwrap().shared.separate(id, &stream) {
+        listener.screen = Some(stream);
+    }
     while !audio.stop.load(Relaxed) {
         let next = remote.poll();
         tokio::pin!(next);
@@ -407,6 +434,36 @@ mod tests {
         }
         assert_eq!(samples(&audio).len(), 5 * FRAME / 2);
         assert_eq!(state.lock().unwrap().quality[&1].missing, 2);
+    }
+
+    #[test]
+    fn shared_game_and_repaired_game_packets_are_never_reported_as_speech() {
+        let tones = tones(FRAME, 8);
+        let audio = Controls::default();
+        let state = Status::default();
+        let mut rx = Listener::new(1, &audio, &state).unwrap();
+        rx.screen = Some("display".into());
+        let now = Instant::now();
+        {
+            let mut mixer = audio.mixer.lock().unwrap();
+            mixer.shared.roster([(1, "display".into())].into());
+            mixer.watch_audio(1, "display");
+        }
+        for i in [0, 1, 3, 4] {
+            rx.accept(packet(&tones, now, i, i as u64 * 20));
+        }
+        assert_eq!(
+            audio.mixer.lock().unwrap().shared.buffered().len(),
+            FRAME * 5
+        );
+        assert!(samples(&audio).is_empty());
+        audio.mixer.lock().unwrap().shared.stop();
+        rx.accept(packet(&tones, now, 5, 100));
+        assert!(
+            samples(&audio).is_empty() && audio.mixer.lock().unwrap().shared.buffered().is_empty()
+        );
+        let state = state.lock().unwrap();
+        assert!(state.last_sound.is_empty() && state.quality.is_empty() && state.audible == 0);
     }
 
     #[test]

@@ -6,7 +6,6 @@ use crate::{
     theme::{bold, Palette},
     widgets as w, App, R,
 };
-use std::time::Duration;
 
 #[cfg(target_os = "windows")]
 pub(crate) fn parent(frame: &eframe::Frame) -> isize {
@@ -155,6 +154,7 @@ impl Screens {
                     .show_ui(ui, |ui| {
                         for (id, stream) in &self.remote {
                             if w::hand(ui.selectable_label(current == Some(*id), &stream.name))
+                                .on_hover_text("Watching adds you to the viewer list")
                                 .clicked()
                             {
                                 choose = Some(*id);
@@ -172,7 +172,9 @@ impl Screens {
                     };
                     expand = w::tool(ui, p, icon, label, false).clicked();
                 } else if self.remote.len() == 1
-                    && w::labeled(ui, p, i::EYE, "Watch", false, 90., 30.).clicked()
+                    && w::labeled(ui, p, i::EYE, "Watch", false, 90., 30.)
+                        .on_hover_text("Watching adds you to the viewer list")
+                        .clicked()
                 {
                     choose = Some(first);
                 }
@@ -197,7 +199,13 @@ impl Screens {
         );
         ui.painter().rect_filled(rect, 8, p.rail);
         let error = self.video_error();
-        if let Some((index, image)) = self.latest() {
+        let latest = self.latest();
+        let has_image = latest.is_some();
+        let offer_retry = self
+            .recovery
+            .as_ref()
+            .is_some_and(|r| r.step > 0 && (!has_image || r.step > 1 || error.is_some()));
+        if let Some((index, image)) = latest {
             if self.view.frame != index {
                 if let Some(texture) = self.view.texture.as_mut() {
                     texture.set(image, eg::TextureOptions::LINEAR);
@@ -221,29 +229,23 @@ impl Screens {
             }
         } else {
             ui.painter().text(
-                rect.center(),
+                rect.center() - eg::vec2(0., if offer_retry { 16. } else { 0. }),
                 eg::Align2::CENTER_CENTER,
                 error.unwrap_or("Connecting to the shared screen…"),
                 eg::FontId::proportional(14.),
                 p.secondary,
             );
-            if self
-                .recovery
-                .is_some_and(|(t, n)| n > 0 || t.elapsed() > Duration::from_secs(3))
-            {
-                let button = eg::Rect::from_center_size(
-                    rect.center() + eg::vec2(0., 31.),
-                    eg::vec2(95., 27.),
-                );
-                if w::hand(ui.put(button, eg::Button::new("Retry"))).clicked() {
-                    if let Some(author) = self.watching() {
-                        let full = self.view.fullscreen;
-                        self.watch(author, ui.ctx());
-                        self.view.fullscreen = full;
-                    }
-                }
+        }
+        if offer_retry {
+            let center = if has_image {
+                rect.center_bottom() - eg::vec2(0., 22.)
+            } else {
+                rect.center() + eg::vec2(0., 14.)
+            };
+            let button = eg::Rect::from_center_size(center, eg::vec2(118., 27.));
+            if w::hand(ui.put(button, eg::Button::new("Retry video"))).clicked() {
+                self.reconnect(true);
             }
-            ui.ctx().request_repaint_after(Duration::from_millis(150));
         }
     }
 }

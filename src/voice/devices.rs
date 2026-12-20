@@ -235,7 +235,8 @@ impl<S> Endpoint<S> {
     fn step<B: Backend<Stream = S>>(&mut self, ctrl: &Controls, backend: &mut B, now: Instant) {
         let mic = self.side == Side::Mic;
         let fault = ctrl.fault(self.side);
-        if self.stream.is_some() && (fault.load(Acquire) || mic && ctrl.silent()) {
+        let closed = mic && ctrl.silent() && !ctrl.checking_mute();
+        if self.stream.is_some() && (fault.load(Acquire) || closed) {
             self.retire();
             if mic {
                 ctrl.recovery.reset.store(true, Release);
@@ -273,7 +274,7 @@ impl<S> Endpoint<S> {
         if failed && (now < self.check || self.require_retry) {
             return;
         }
-        if mic && !failed && ctrl.silent() {
+        if !failed && closed {
             // Track the route without opening a microphone. When someone
             // joins muted, unplugging their headset must not silently select
             // the laptop microphone the next time they press Unmute.
@@ -465,6 +466,31 @@ mod tests {
         assert_eq!(b.opens, 2);
         old.fail(&c, Side::Mic);
         assert!(!c.silent());
+    }
+
+    #[test]
+    fn optional_monitor_only_opens_the_approved_mic_until_deafen_or_loss() {
+        let (c, mut b, mut mic, now) = setup(Side::Mic);
+        c.mute.store(true, Release);
+        mic.step(&c, &mut b, now);
+        assert!(mic.stream.is_none());
+        c.configure_reminder(true);
+        mic.step(&c, &mut b, now + CHECK);
+        assert!(mic.stream.is_some() && c.silent());
+        c.deaf.store(true, Release);
+        mic.step(&c, &mut b, now + CHECK);
+        assert!(mic.stream.is_none());
+        c.deaf.store(false, Release);
+        mic.step(&c, &mut b, now + CHECK * 2);
+        assert!(mic.stream.is_some() && c.silent());
+        b.route = Some("Laptop");
+        mic.step(&c, &mut b, now + CHECK * 3);
+        assert!(c.unavailable() && mic.stream.is_none());
+        b.route = Some("Headset");
+        mic.step(&c, &mut b, now + CHECK * 4);
+        mic.step(&c, &mut b, now + CHECK * 5);
+        assert!(mic.stream.is_none() && c.silent() && !c.checking_mute());
+        assert_eq!(b.opens, 3);
     }
 
     #[test]

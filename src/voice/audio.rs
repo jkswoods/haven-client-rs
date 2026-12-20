@@ -1,5 +1,6 @@
 //! Physical devices run at their native rate. Network audio is 48 kHz mono.
 //! The callbacks never wait on the network. Overflow drops old playback data.
+mod shared;
 use super::{
     devices::{Pulse, Recovery, Side},
     levels::{Level, Levels},
@@ -28,6 +29,7 @@ pub struct Controls {
     pub(crate) simulated_mic: Mutex<Option<VecDeque<Block>>>,
     pub(super) words: super::words::Tap,
     pub(super) recovery: Recovery,
+    pub(super) reminder: super::muted::Reminder,
     pub(super) speech: Speech,
     pub(super) attenuation: super::attenuation::Signal,
     pub attenuation_unavailable: AtomicBool,
@@ -179,6 +181,9 @@ impl LocalFile {
 #[derive(Default)]
 pub struct Mixer {
     auto_balance: bool,
+    // A browser can send a second Opus track for a shared game. Keep the
+    // selection over a device restart, never the buffered sound.
+    pub(super) shared: shared::Streams,
     pub(super) board: Option<Sound>,
     pub(super) history: Option<super::replay::History>,
     pub local: Option<LocalFile>,
@@ -194,6 +199,7 @@ impl Mixer {
     pub fn clear(&mut self) {
         // Only queued audio is discarded. Personal levels survive deafen.
         self.peers.clear();
+        self.shared.flush();
         self.history = None;
         self.board = None;
         self.local = None;
@@ -211,6 +217,7 @@ impl Mixer {
     pub(super) fn set_level(&mut self, id: i64, mut level: Level) {
         level.volume = level.volume.min(200);
         self.levels.set(id, level);
+        self.shared.set_level(id, level);
         if let Some(peer) = self.peers.get_mut(&id) {
             // Never play old buffered speech on unmute.
             if peer.level.silent() != level.silent() {
@@ -223,6 +230,7 @@ impl Mixer {
     }
     pub fn remove(&mut self, id: i64) {
         self.peers.remove(&id);
+        self.shared.remove(id);
     }
     pub(super) fn can_wait(&self, id: i64) -> bool {
         // Keep 4 ms of callback margin above the 12 ms reorder window.
@@ -261,6 +269,12 @@ impl Mixer {
             .values()
             .flat_map(|p| p.buf.iter().copied())
             .collect()
+    }
+    #[cfg(test)]
+    pub(crate) fn drain_loopback(&mut self, out: &mut Vec<f32>) {
+        for peer in self.peers.values_mut() {
+            out.extend(peer.buf.drain(..));
+        }
     }
     /// Mix contiguous spans so the speaker callback only visits the peer
     /// map once per block. Handles a wrapped VecDeque without making a copy.
@@ -312,6 +326,7 @@ impl Mixer {
         if let Some(buffer) = &mut self.history {
             buffer.push(pcm, audible);
         }
+        self.shared.mix(pcm);
         Sound::mix(&mut self.board, pcm);
         let count = self.preview.len().min(pcm.len());
         for (dest, sample) in pcm.iter_mut().zip(self.preview.drain(..count)) {
@@ -392,6 +407,15 @@ impl Capture {
             tx,
         }
     }
+    fn reset(&mut self) {
+        if self.pos != 0 || self.last != 0. || self.phase != 0. {
+            self.buf.fill(0.);
+            self.pos = 0;
+            self.phase = 0.;
+            self.last = 0.;
+        }
+    }
+
     fn sample(&mut self, x: f32, rate: u32) {
         let interval = rate as f64 / RATE as f64;
         while self.phase < 1. {
@@ -407,6 +431,39 @@ impl Capture {
         self.last = x;
     }
 }
+// Decide once per callback. A partial frame must never cross a mute,
+// device-test or PTT boundary. In particular the local detector never
+// writes to the queue consumed by Opus, even during a rapid unmute.
+fn capture_route<'a>(
+    controls: &Controls,
+    input: &'a mut Capture,
+    local: Option<&'a mut Capture>,
+) -> Option<&'a mut Capture> {
+    if controls.silent() {
+        input.reset();
+        if controls.checking_mute() {
+            return local;
+        }
+        if let Some(check) = local {
+            check.reset();
+        }
+        return None;
+    }
+    if let Some(check) = local {
+        check.reset();
+    }
+    if controls.push_mode.load(Relaxed)
+        && !controls
+            .push_at
+            .try_lock()
+            .is_ok_and(|time| time.is_some_and(|t| t.elapsed().as_millis() < 280))
+    {
+        input.reset();
+        return None;
+    }
+    Some(input)
+}
+
 fn listen<T>(
     dev: &Device,
     cfg: &StreamConfig,
@@ -423,25 +480,19 @@ where
     let errors = controls.clone();
     let watch = pulse.clone();
     let mut input = Capture::new(tx);
+    let mut local = controls.reminder.sender().map(Capture::new);
     dev.build_input_stream(
         cfg,
         move |data: &[T], _| {
             if pulse.as_ref().is_some_and(|p| !p.beat()) {
                 return;
             }
-            let muted = controls.silent()
-                || (controls.push_mode.load(Relaxed)
-                    && !controls
-                        .push_at
-                        .try_lock()
-                        .is_ok_and(|time| time.is_some_and(|t| t.elapsed().as_millis() < 280)));
+            let Some(route) = capture_route(&controls, &mut input, local.as_mut()) else {
+                return;
+            };
             for frame in data.chunks_exact(n) {
-                let mono = if muted {
-                    0.
-                } else {
-                    frame.iter().map(|x| f32::from_sample(*x)).sum::<f32>() / n as f32
-                };
-                input.sample(mono.clamp(-1., 1.), rate);
+                let mono = frame.iter().map(|x| f32::from_sample(*x)).sum::<f32>() / n as f32;
+                route.sample(mono.clamp(-1., 1.), rate);
             }
         },
         move |_| match &watch {
@@ -610,6 +661,39 @@ mod tests {
         assert!(cut[..FRAME * 3].iter().all(|x| (*x - 0.2).abs() < 0.001));
         assert!(cut[FRAME * 3..].iter().all(|x| *x == 0.));
     }
+    #[test]
+    fn muted_samples_and_partial_frames_cannot_reach_the_call() {
+        let c = Controls::default();
+        let (call, mut sent) = tokio::sync::mpsc::channel(3);
+        let (probe, mut observed) = tokio::sync::mpsc::channel(3);
+        let mut input = Capture::new(call);
+        let mut local = Capture::new(probe);
+        c.configure_reminder(true);
+        let mut feed = |x, n| {
+            let Some(capture) = capture_route(&c, &mut input, Some(&mut local)) else {
+                return;
+            };
+            for _ in 0..n {
+                capture.sample(x, RATE);
+            }
+        };
+        feed(0.5, FRAME - 1);
+        c.mute.store(true, Relaxed);
+        feed(0.94, FRAME + 7);
+        assert!(observed.try_recv().unwrap()[1] > 0.9);
+        assert!(sent.try_recv().is_err());
+        c.mute.store(false, Relaxed);
+        feed(0., FRAME);
+        assert_eq!(sent.try_recv().unwrap(), [0.; FRAME]);
+        c.mute.store(true, Relaxed);
+        c.deaf.store(true, Relaxed);
+        feed(0.8, FRAME);
+        c.deaf.store(false, Relaxed);
+        c.configure_reminder(false);
+        feed(0.8, FRAME);
+        assert!(observed.try_recv().is_err() && sent.try_recv().is_err());
+    }
+
     #[test]
     fn resamples_and_mixes() {
         for rate in [16_000, 44_100, 48_000, 96_000] {

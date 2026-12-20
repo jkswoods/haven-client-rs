@@ -15,11 +15,36 @@ enum Page {
     Updates,
     Server(Section),
 }
+fn mute_search(query: &str) -> bool {
+    matches!(
+        query,
+        "mute"
+            | "muted"
+            | "talking while muted"
+            | "speaking while muted"
+            | "mute warning"
+            | "speech reminder"
+            | "speak while muted"
+            | "input mode"
+    )
+}
 fn effect_search(query: &str) -> bool {
     !query.is_empty()
         && (matches!(
             query,
-            "voice changer" | "pitch" | "effect" | "effects" | "8bit" | "8 bit"
+            "voice changer"
+                | "pitch"
+                | "effect"
+                | "effects"
+                | "neural"
+                | "neural voices"
+                | "neural voice"
+                | "scouser neural"
+                | "scouse"
+                | "pronunciation"
+                | "change pronunciation"
+                | "8bit"
+                | "8 bit"
         ) || crate::voice::effects::Preset::ALL[1..]
             .iter()
             .any(|preset| preset.label().to_ascii_lowercase().contains(query)))
@@ -98,7 +123,7 @@ impl Page {
         }
         let (label, _, hint) = self.info();
         match self{
-            Self::Voice if effect_search(query) => true,
+            Self::Voice if effect_search(query) || mute_search(query) => true,
             Self::Server(section)=>section.matches(query,&app.access_rights)||app.nav.server.to_lowercase().contains(query),
             _=>[label,hint,match self{
                 Self::Account=>"add server sign out profile status account appearance themes extensions privacy plugins security encryption keys passwords",
@@ -551,10 +576,15 @@ impl Desktop {
             }
             self.options.menu = false;
             if page == self.options.page && self.options.live {
-                if page == Page::Voice && effect_search(&self.options.search.trim().to_lowercase())
-                {
-                    self.active.open_voice_effects();
-                    self.options.reset_scroll = true;
+                if page == Page::Voice {
+                    let query = self.options.search.trim().to_lowercase();
+                    if effect_search(&query) {
+                        self.active.open_voice_effects();
+                        self.options.reset_scroll = true;
+                    } else if mute_search(&query) {
+                        self.active.open_input_mode();
+                        self.options.reset_scroll = true;
+                    }
                 }
                 return;
             }
@@ -585,6 +615,8 @@ impl Desktop {
                     )
                 {
                     self.active.open_call_health();
+                } else if mute_search(&query) {
+                    self.active.open_input_mode();
                 } else if effect_search(&query) {
                     self.active.open_voice_effects();
                 } else if !self.active.devices.open {

@@ -1,6 +1,8 @@
 //! Optional smoke test for a disposable, pre-seeded local Haven instance.
 //! Requires a test account that can post, edit and delete its own messages.
 use super::protocol::*;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod browser;
 use serde_json::{json, Value};
 use std::{
     sync::mpsc::{self, Receiver},
@@ -172,6 +174,78 @@ impl Endpoint {
         );
     }
 }
+#[test]
+#[ignore = "requires two disposable accounts and a loopback-only Haven voice server"]
+fn native_neural_call_and_muted_reminder() {
+    use crate::voice::{
+        audio::FRAME,
+        effects::Preset,
+        process::Suppression,
+        words::{tests::reference_sentence, Model, Sensitivity},
+    };
+    reserve_sockets(2);
+    let mut a = Endpoint::join("HAVEN_TEST_LOGIN");
+    let mut b = Endpoint::join("HAVEN_TEST_SECOND");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while b.voice.snapshot().audible < 10 {
+        a.pump_for(&mut b, 50, false);
+        assert!(Instant::now() < deadline);
+    }
+    let mut settings = Devices {
+        test_tone: true,
+        warn_muted: true,
+        ..Default::default()
+    };
+    settings.input.effect.preset = Preset::NeuralScouser;
+    settings.input.suppression = Suppression::Off;
+    a.voice.apply(&settings, 100, false);
+    a.voice.mute(true);
+    let input = a.voice.audio.clone();
+    let output = b.voice.audio.clone();
+    let phrase = || {
+        *input.simulated_mic.lock().unwrap() = Some(
+            reference_sentence()
+                .as_chunks::<FRAME>()
+                .0
+                .iter()
+                .copied()
+                .collect(),
+        );
+    };
+    let quiet = a.pump_for(&mut b, 400, false);
+    phrase();
+    let start = Instant::now();
+    while !input.muted_speech() {
+        assert_eq!(a.pump_for(&mut b, 50, false), quiet);
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "missed local reminder"
+        );
+    }
+    assert!(input.silent());
+    println!(
+        "Local reminder at {} ms, no audible packets received",
+        start.elapsed().as_millis()
+    );
+    input.dismiss_muted_speech();
+    assert_eq!(a.pump_for(&mut b, 400, false), quiet);
+    assert!(!input.muted_speech() && input.silent());
+    output.mixer.lock().unwrap().drain_loopback(&mut Vec::new());
+    phrase();
+    a.voice.mute(false);
+    let mut received = Vec::new();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(8) {
+        a.pump_for(&mut b, 25, false);
+        output.mixer.lock().unwrap().drain_loopback(&mut received);
+    }
+    assert!(b.voice.snapshot().audible > quiet + 60);
+    assert!(Model::default()
+        .test("Light up", Sensitivity::More, &received)
+        .unwrap());
+    println!("Recognised the phrase after Neural Scouser, Opus and WebRTC");
+}
+
 #[test]
 #[ignore = "requires two disposable accounts and a loopback-only Haven voice server"]
 fn native_voice_round_trip() {

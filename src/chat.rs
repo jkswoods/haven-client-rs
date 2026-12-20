@@ -57,6 +57,7 @@ pub struct State {
     pub max_poll_options: usize,
     pub signout: bool,
     pub other_voice: bool,
+    pub live_in_channel: std::collections::BTreeSet<i64>,
     pub reveal_room: bool,
     pub find: bool,
     pub focus_find: bool,
@@ -177,6 +178,7 @@ impl App {
         self.complete = Default::default();
         self.nav.mentions.clear();
         self.media.close_viewers();
+        self.nav.live_in_channel.clear();
         self.active = c;
         self.nav.selected = u8::from(flag(&self.active, "is_dm"));
         self.nav.narrow = false;
@@ -272,6 +274,14 @@ impl App {
 
     fn joined(&mut self, data: &Value, restored: bool) {
         self.channels = data.as_array().cloned().unwrap_or_default();
+        if restored
+            || !self
+                .channels
+                .iter()
+                .any(|c| c["code"] == self.active["code"] && voice_available(c))
+        {
+            self.nav.live_in_channel.clear();
+        }
         // A fresh list replaces the sidebar, including on reconnect and after role changes.
         // Haven sends one voice-count-update with names per occupied, visible room.
         if self.channels.iter().any(voice_available) {
@@ -363,6 +373,9 @@ impl App {
         };
         if data["count"] == 0 {
             ch["voiceUsers"] = json!([]);
+            if self.active["code"] == code {
+                self.nav.live_in_channel.clear();
+            }
         } else if let Some(users) = data["users"]
             .as_array()
             .filter(|list| !list.is_empty() || data["count"].as_u64().is_none())
@@ -405,6 +418,21 @@ impl App {
             || event == "channels-list"
         {
             self.media.shared_media_changed();
+        }
+        if here && voice_available(&self.active) {
+            if let Some(screens) = crate::voice::screen::stream_list(event, data) {
+                self.nav.live_in_channel = screens
+                    .into_keys()
+                    .filter(|id| self.identity["id"] != *id)
+                    .collect();
+            } else if matches!(event, "voice-user-left" | "screen-share-stopped") {
+                if let Some(id) = data["userId"]
+                    .as_i64()
+                    .or_else(|| data["user"]["id"].as_i64())
+                {
+                    self.nav.live_in_channel.remove(&id);
+                }
+            }
         }
         self.audio_changes(event, data);
         self.check_delivery(event, data);
@@ -811,6 +839,40 @@ mod tests {
         assert!(app.channels[0]["voiceUsers"].is_null());
         assert!(rx.try_iter().any(|(event, _)| event == "get-voice-counts"));
     }
+    #[test]
+    fn live_badges_follow_only_the_current_room_and_never_join_a_call() {
+        let mut app = App {
+            identity: json!({"id":1}),
+            ..App::default()
+        };
+        app.packet("channels-list", &json!([room(1), room(2)]));
+        let mut data = json!({"channelCode":"00000002","streams":[
+            {"userId":1,"type":"screen"},
+            {"userId":7,"type":"screen"},
+            {"userId":8,"type":"webcam"}
+        ]});
+        app.packet("stream-info", &data);
+        assert!(app.nav.live_in_channel.is_empty());
+        data["channelCode"] = json!("00000001");
+        app.packet("stream-info", &data);
+        assert_eq!(app.nav.live_in_channel, [7].into());
+        app.packet(
+            "voice-user-left",
+            &json!({"channelCode":"00000001","user":{"id":7}}),
+        );
+        assert!(app.nav.live_in_channel.is_empty());
+        app.packet(
+            "stream-viewers-update",
+            &json!({"channelCode":"00000001","streams":[{"sharerId":8}]}),
+        );
+        assert_eq!(app.nav.live_in_channel, [8].into());
+        app.packet("voice-count-update", &json!({"code":"00000001","count":0}));
+        assert!(app.nav.live_in_channel.is_empty());
+        app.packet("stream-info", &data);
+        app.select(room(2));
+        assert!(app.nav.live_in_channel.is_empty() && app.call.is_none());
+    }
+
     #[test]
     fn drafts_follow_their_channel() {
         let mut app = App::default();

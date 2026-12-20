@@ -16,3 +16,16 @@ The quantized English [sherpa-onnx keyword model](https://github.com/k2-fsa/sher
 - `speech/` contains the original three INT8 ONNX files with shorter names, the vocabulary and a table of unigram log scores extracted from `bpe.model` in token ID order.
 - `tests/sound/light-up.wav` is the unmodified `test_wavs/0.wav` from that archive. It is used only in tests.
 - [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4) runs the model locally. The release workflow verifies each platform's native archive before linking it.
+
+## Local voice synthesis and pronunciation
+
+The neural presets use the bundled [Opus](https://opus-codec.org/) LPCNet feature analyser and [FARGAN](https://jmvalin.ca/papers/valin_fargan.pdf) synthesiser. Copyright and redistribution terms are in [the desktop notices](../THIRD-PARTY-NOTICES.txt).
+
+Haven Native’s `speech/english-phones.bin` contains normalisation values, acoustic averages and classifier weights trained from the following sources. The training process resampled speech, computed 10 ms feature frames, grouped labels, estimated British alignments and varied the training features. No recordings from these collections ship with this classifier.
+
+- [LibriSpeech ASR corpus](https://www.openslr.org/12/), Vassil Panayotov, Guoguo Chen, Daniel Povey and Sanjeev Khudanpur, 2015. The clean development set is under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- [LibriSpeech Alignments](https://doi.org/10.5281/zenodo.2619474), Loren Lugosch, 2019, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Training uses the phone boundaries from Montreal Forced Aligner.
+- [ARU speech corpus (University of Liverpool)](https://datacat.liverpool.ac.uk/681/), Carl Hopkins, Simone Graetzer and Gary Seiffert, 2019, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). A subset provides British English speech. The dataset does not label Liverpool accents.
+- [CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict), Carnegie Mellon University, used to derive training pronunciations. See the [dictionary terms](../THIRD-PARTY-NOTICES.txt).
+
+See [training and evaluation](../tools/pronunciation/README.md) for the source archives, preparation scripts and limitations.
