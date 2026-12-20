@@ -1,0 +1,29 @@
+name: Dependency checks
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: OSV-Scanner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify scanner and check the complete Cargo lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          scanner="$RUNNER_TEMP/osv-scanner"
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 --proto '=https' \
+            https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_linux_amd64 \
+            -o "$scanner"
+          echo "8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494  $scanner" | sha256sum --check
+          chmod +x "$scanner"
+          "$scanner" --version
+          python3 -B -m unittest discover -s tests -p 'test_osv_gate.py'
+          python3 -B packaging/osv_gate.py "$scanner"

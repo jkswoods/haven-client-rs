@@ -12,7 +12,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  osv:
+    uses: ./.github/workflows/osv.yml
   package:
+    needs: osv
     strategy:
       fail-fast: false
       matrix:
@@ -95,7 +98,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   release:
-    needs: package
+    needs: [osv, package]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15

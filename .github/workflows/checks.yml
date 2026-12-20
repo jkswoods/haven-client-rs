@@ -9,7 +9,10 @@ permissions:
   contents: read
 
 jobs:
+  osv:
+    uses: ./.github/workflows/osv.yml
   test:
+    needs: osv
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
