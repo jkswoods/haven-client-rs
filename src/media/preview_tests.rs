@@ -618,3 +618,51 @@ fn closing_a_card_suspends_lookups_and_the_button_restores_the_same_view() {
     assert_eq!(restored.y, expanded);
     restored.at("1:28");
 }
+
+#[test]
+fn throttled_previews_wait_for_haven_without_blocking_images_or_offscreen_retries() {
+    let (tx, jobs) = mpsc::sync_channel(8);
+    let (results, rx) = mpsc::sync_channel(8);
+    let mut media = Media {
+        queued: Some(tx),
+        rx: Some(rx),
+        ..Default::default()
+    };
+    let ctx = eg::Context::default();
+    for n in 0..=4 {
+        assert!(matches!(media.preview(STEAM, true), Load::Waiting));
+        let job = jobs.try_recv().unwrap();
+        assert!(matches!(&job.key, Key::Preview(url) if url == STEAM));
+        let before = Instant::now();
+        results
+            .send((job.key, Ok(Outcome::PreviewLimited(Duration::from_secs(3)))))
+            .unwrap();
+        media.poll(&ctx);
+        assert!(media.preview_after.unwrap() >= before + Duration::from_secs(3_u64.max(1 << n)));
+        assert!(matches!(media.preview(GITHUB, true), Load::Waiting));
+        let status = media.preview(STEAM, true);
+        if n < 4 {
+            assert!(matches!(status, Load::Waiting));
+        } else {
+            assert!(matches!(status, Load::Failed(_)));
+        }
+        assert!(jobs.try_recv().is_err());
+        if n == 0 {
+            let _ = media.image(&ctx, "https://example.org/icon.png", None, 96, true);
+            assert!(matches!(jobs.try_recv().unwrap().key, Key::Image(..)));
+        }
+        media.preview_after = Some(Instant::now());
+        media.poll(&ctx);
+        let _ = media.preview(STEAM, false);
+        assert!(jobs.try_recv().is_err());
+    }
+    assert!(matches!(media.preview(STEAM, true), Load::Failed(_)));
+    media.retry(STEAM);
+    assert!(matches!(media.preview(STEAM, true), Load::Waiting));
+    for url in [GITHUB, REDDIT, X_POST] {
+        let _ = media.preview(url, true);
+    }
+    assert_eq!(jobs.try_iter().count(), 2);
+    media.suspend();
+    assert!(media.preview_after.is_none());
+}

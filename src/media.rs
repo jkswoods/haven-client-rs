@@ -271,6 +271,7 @@ struct Job {
 enum Outcome {
     Image(Frames),
     Preview(Card),
+    PreviewLimited(Duration),
     Lookup(Arc<Data>),
     Custom(Vec<(String, String)>),
 }
@@ -348,11 +349,37 @@ impl Provider {
                 if external(url).is_none() {
                     return Err("Invalid URL.".into());
                 }
-                let v = protocol::get_json(
-                    &self.host,
-                    &format!("/api/link-preview?url={}", param(url)),
-                    Some(&self.token),
-                )?;
+                let path = format!("{}/api/link-preview?url={}", self.host, param(url));
+                let mut response = protocol::http()
+                    .get(path)
+                    .header("Authorization", format!("Bearer {}", self.token))
+                    .call()
+                    .map_err(|_| "Haven did not respond.")?;
+                match response.status().as_u16() {
+                    200 => {}
+                    429 => {
+                        // Haven specifies Retry-After in seconds. Do not hold a worker
+                        // or attempt to contact a provider without Haven's permission.
+                        let delay = match response.headers().get("Retry-After") {
+                            None => 1,
+                            Some(h) => h
+                                .to_str()
+                                .ok()
+                                .and_then(|s| s.trim().parse::<u64>().ok())
+                                .filter(|n| *n <= 120)
+                                .ok_or("Too many link previews. Try again later.")?,
+                        };
+                        return Ok(Outcome::PreviewLimited(Duration::from_secs(delay.max(1))));
+                    }
+                    403 => return Err("This preview isn’t allowed by the server.".into()),
+                    _ => return Err("Haven couldn’t load this preview.".into()),
+                }
+                let v: Value = response
+                    .body_mut()
+                    .with_config()
+                    .limit(2 * MIB as u64)
+                    .read_json()
+                    .map_err(|_| "Invalid link preview.")?;
                 Card::parse(url, &v)
                     .map(Outcome::Preview)
                     .ok_or_else(|| "No preview available.".to_string())
@@ -406,7 +433,8 @@ impl Movie {
     }
 }
 enum Cached {
-    Pending,
+    Pending(u8),
+    RetryPreview(u8),
     Error(String),
     Movie(Movie),
     Info(Arc<Card>),
@@ -432,7 +460,7 @@ fn trim(store: &mut HashMap<Key, Entry>, budget: usize, keep: Option<&Key>) {
     }
     let mut candidates = store
         .iter()
-        .filter(|(k, v)| Some(*k) != keep && !matches!(v.value, Cached::Pending))
+        .filter(|(k, v)| Some(*k) != keep && !matches!(v.value, Cached::Pending(_)))
         .map(|(k, v)| (v.used, k, v.pixels()))
         .collect::<Vec<_>>();
     candidates.sort_unstable_by_key(|(used, ..)| *used);
@@ -465,6 +493,7 @@ pub struct Media {
     residency: Residency,
     wake: crate::connection::Wake,
     store: RefCell<HashMap<Key, Entry>>,
+    preview_after: Option<Instant>,
     queued: Option<SyncSender<Job>>,
     rx: Option<Receiver<(Key, Result<Outcome>)>>,
     pub emojis: Vec<(String, String)>,
@@ -495,6 +524,7 @@ impl Media {
     pub fn suspend(&mut self) {
         self.queued = None;
         self.rx = None;
+        self.preview_after = None;
         self.store
             .get_mut()
             .retain(|_, entry| matches!(entry.value, Cached::Movie(_) | Cached::Info(_)));
@@ -541,6 +571,7 @@ impl Media {
     fn queue(&self, key: &Key, cipher: Option<&Cipher>) {
         let mut store = self.store.borrow_mut();
         let now = Instant::now();
+        let mut attempts = 0;
         if let Some(item) = store.get_mut(key) {
             item.used = now;
             let expired = match &item.value {
@@ -548,26 +579,41 @@ impl Media {
                     item.created.elapsed() > Duration::from_secs(600)
                 }
                 Cached::Error(_) => item.created.elapsed() > Duration::from_secs(120),
-                Cached::Pending => item.created.elapsed() > Duration::from_secs(90),
+                Cached::Pending(_) => item.created.elapsed() > Duration::from_secs(90),
+                Cached::RetryPreview(n) => {
+                    attempts = *n;
+                    true
+                }
                 _ => false,
             };
             if !expired {
                 return;
             }
         }
-        // Leave room for ordinary chat assets when users scroll quickly
-        // past multiple store pages or drag a map.
-        if matches!(key, Key::Lookup(_) | Key::Tile(_)) {
-            let limit = 2;
-            if store
+        // Only the current viewport can resubmit a deferred preview. A server
+        // cooldown never holds up ordinary images, uploaded files or emoji.
+        let preview = matches!(key, Key::Preview(_));
+        if preview && self.preview_after.is_some_and(|at| now < at) {
+            return;
+        }
+        // Bound Haven and direct provider work separately to avoid queueing a
+        // whole conversation of previews when scrolling or panning a map.
+        if preview || matches!(key, Key::Lookup(_) | Key::Tile(_)) {
+            let active = store
                 .iter()
                 .filter(|(k, v)| {
-                    matches!(k, Key::Lookup(_) | Key::Tile(_)) && matches!(v.value, Cached::Pending)
+                    let same_kind = if preview {
+                        matches!(k, Key::Preview(_))
+                    } else {
+                        matches!(k, Key::Lookup(_) | Key::Tile(_))
+                    };
+                    same_kind
+                        && matches!(v.value, Cached::Pending(_))
+                        && v.created.elapsed() <= Duration::from_secs(90)
                 })
-                .take(limit)
-                .count()
-                == limit
-            {
+                .take(2)
+                .count();
+            if active == 2 {
                 return;
             }
         }
@@ -581,7 +627,7 @@ impl Media {
             store.insert(
                 key.clone(),
                 Entry {
-                    value: Cached::Pending,
+                    value: Cached::Pending(attempts),
                     used: now,
                     created: now,
                 },
@@ -623,6 +669,20 @@ impl Media {
                     })
                 }
                 Ok(Outcome::Preview(v)) => Cached::Info(Arc::new(v)),
+                Ok(Outcome::PreviewLimited(delay)) => {
+                    let attempts = match entry.value {
+                        Cached::Pending(n) => n,
+                        _ => continue,
+                    };
+                    let backoff = Duration::from_secs(1 << attempts.min(4));
+                    let until = entry.created + delay.max(backoff);
+                    self.preview_after = Some(self.preview_after.map_or(until, |at| at.max(until)));
+                    if attempts < 4 {
+                        Cached::RetryPreview(attempts + 1)
+                    } else {
+                        Cached::Error("Too many link previews. Try again later.".into())
+                    }
+                }
                 Ok(Outcome::Lookup(v)) => Cached::Lookup(v),
                 Ok(Outcome::Custom(list)) => {
                     self.emojis = list;
@@ -634,6 +694,13 @@ impl Media {
             };
             trim(store, budget, (budget == ACTIVE_PIXELS).then_some(&key));
             ctx.request_repaint();
+        }
+        if let Some(at) = self.preview_after {
+            if let Some(wait) = at.checked_duration_since(Instant::now()) {
+                ctx.request_repaint_after(wait);
+            } else {
+                self.preview_after = None;
+            }
         }
     }
     pub fn image(
@@ -774,7 +841,7 @@ mod tests {
         media.store.get_mut().insert(
             Key::Custom,
             Entry {
-                value: Cached::Pending,
+                value: Cached::Pending(0),
                 used: now,
                 created: now,
             },
@@ -858,6 +925,18 @@ fn preview_and_authenticated_images() {
             (
                 format!("/api/link-preview?url={}", param(LINK)),
                 true,
+                "429 Too Many Requests\r\nRetry-After: 7",
+                br#"{"error":"Please wait"}"# as &[u8],
+            ),
+            (
+                format!("/api/link-preview?url={}", param(LINK)),
+                true,
+                "403 Forbidden",
+                br#"{"title":"Denied"}"#,
+            ),
+            (
+                format!("/api/link-preview?url={}", param(LINK)),
+                true,
                 "200 OK",
                 preview.as_bytes(),
             ),
@@ -926,6 +1005,10 @@ fn preview_and_authenticated_images() {
         }
     });
     let get = |key| provider.run(&Job { key, cipher: None });
+    assert!(
+        matches!(get(Key::Preview(LINK.into())), Ok(Outcome::PreviewLimited(delay)) if delay == Duration::from_secs(7))
+    );
+    assert!(get(Key::Preview(LINK.into())).is_err());
     let Outcome::Preview(card) = get(Key::Preview(LINK.into())).unwrap() else {
         panic!()
     };
