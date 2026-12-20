@@ -159,7 +159,7 @@ fn show(
                     out.state.set_undoer(history);
                     out.state.clone().store(ui.ctx(), field.id);
                 }
-                ui.close_menu();
+                ui.close();
                 action.apply(field);
             }
         };
@@ -178,7 +178,7 @@ fn show(
             ));
             if super::hand(ui.add(eg::Button::new("Paste image").shortcut_text(keys))).clicked() {
                 *paste = true;
-                ui.close_menu();
+                ui.close();
                 field.request_focus();
             }
         }
@@ -211,8 +211,8 @@ mod tests {
                 ..Default::default()
             };
             input(&self.ctx, &mut raw);
-            self.ctx.run(raw, |ctx| {
-                eg::CentralPanel::default().show(ctx, |ui| {
+            self.ctx.run_ui(raw, |root| {
+                eg::CentralPanel::default().show_inside(root, |ui| {
                     let edit = TextEdit::singleline(&mut self.value)
                         .id(Id::new("field"))
                         .password(self.secret)

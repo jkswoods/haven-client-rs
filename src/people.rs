@@ -682,11 +682,11 @@ impl App {
                     r.context_menu(|ui| {
                         if w::hand(ui.button("View profile")).clicked() {
                             chosen = u["id"].as_i64().map(|id| (id, rect));
-                            ui.close_menu();
+                            ui.close();
                         }
                         if w::hand(ui.button("Copy name")).clicked() {
                             ui.ctx().copy_text(name.to_owned());
-                            ui.close_menu();
+                            ui.close();
                         }
                     });
                 }
@@ -741,7 +741,7 @@ impl App {
         let mut close = false;
         let mut message = false;
         let mut zoom = None;
-        let screen = ctx.screen_rect().shrink(10.);
+        let screen = ctx.content_rect().shrink(10.);
         let frame = w::panel(p)
             .inner_margin(14)
             .corner_radius(14)
@@ -1053,7 +1053,7 @@ impl App {
         let modal = eg::Modal::new("new-dm".into())
             .frame(w::panel(p))
             .show(ctx, |ui| {
-                ui.set_width((ctx.screen_rect().width() - 75.).clamp(280., 368.));
+                ui.set_width((ctx.content_rect().width() - 75.).clamp(280., 368.));
                 ui.horizontal(|ui| {
                     ui.label(bold("New message", 19.));
                     ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
@@ -1107,7 +1107,7 @@ impl App {
                 }
                 let enter = ui.input(|k| k.key_pressed(eg::Key::Enter));
                 eg::ScrollArea::vertical()
-                    .max_height((ctx.screen_rect().height() - 220.).clamp(120., 330.))
+                    .max_height((ctx.content_rect().height() - 220.).clamp(120., 330.))
                     .show(ui, |ui| {
                         for (index, (id, u)) in users.into_iter().enumerate() {
                             let (rect, r) = ui.allocate_exact_size(

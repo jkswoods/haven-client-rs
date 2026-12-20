@@ -139,18 +139,61 @@ pub fn forget(host: &str) -> Result<(), &'static str> {
     Ok(())
 }
 #[cfg(not(test))]
-mod vault {
+use device_vault as vault;
+#[cfg(any(not(test), target_os = "linux"))]
+mod device_vault {
+    #[cfg(target_os = "linux")]
+    use keyring_core as keyring;
+
     const SERVICE: &str = "org.havenclient.HavenNative.session";
+
+    #[cfg(target_os = "linux")]
+    fn entry(key: &str) -> keyring::Result<keyring::Entry> {
+        use std::{collections::HashMap, sync::Arc};
+        // Keep the same attributes and encrypted Secret Service transport as
+        // the old keyring v3 backend. Never fall back to a plaintext file.
+        let store: Arc<keyring::CredentialStore> =
+            dbus_secret_service_keyring_store::Store::new_with_configuration(&HashMap::from([(
+                "connect-timeout",
+                "5",
+            )]))?;
+        keyring::Entry::new_in_store_with_modifiers(
+            &store,
+            SERVICE,
+            key,
+            &HashMap::from([("target", "default")]),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    fn entry(key: &str) -> keyring::Result<keyring::Entry> {
+        keyring::Entry::new(SERVICE, key)
+    }
     pub fn put(key: &str, data: &[u8]) -> keyring::Result<()> {
-        keyring::Entry::new(SERVICE, key)?.set_secret(data)
+        entry(key)?.set_secret(data)
     }
     pub fn get(key: &str) -> keyring::Result<Vec<u8>> {
-        keyring::Entry::new(SERVICE, key)?.get_secret()
+        entry(key)?.get_secret()
     }
     pub fn delete(key: &str) {
-        if let Ok(e) = keyring::Entry::new(SERVICE, key) {
+        if let Ok(e) = entry(key) {
             let _ = e.delete_credential();
         }
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    #[ignore = "runs in a disposable D-Bus session"]
+    fn linux_credential_round_trip() {
+        let key = std::env::var("HAVEN_TEST_VAULT_KEY").unwrap();
+        assert!(key.starts_with("fixture-"));
+        assert_eq!(get(&key).unwrap(), b"old session");
+        put(&key, b"updated session\0\xff").unwrap();
+        assert_eq!(get(&key).unwrap(), b"updated session\0\xff");
+        delete(&key);
+        assert!(matches!(get(&key), Err(keyring::Error::NoEntry)));
+        put(&key, b"new session").unwrap();
+        assert_eq!(get(&key).unwrap(), b"new session");
+        delete(&key);
     }
 }
 

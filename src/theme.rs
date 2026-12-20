@@ -224,7 +224,7 @@ impl Palette {
         Ok(p)
     }
     pub fn apply(self, ctx: &eg::Context) {
-        ctx.style_mut(|style| {
+        ctx.global_style_mut(|style| {
             let mut v = if light(self.bg) {
                 eg::Visuals::light()
             } else {

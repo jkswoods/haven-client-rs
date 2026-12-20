@@ -8,7 +8,7 @@ use std::{
 
 fn render(app: &mut App, ctx: &eg::Context, events: Vec<eg::Event>) -> eg::FullOutput {
     let p = Palette::default();
-    ctx.run(
+    ctx.run_ui(
         eg::RawInput {
             screen_rect: Some(eg::Rect::from_min_size(
                 eg::Pos2::ZERO,
@@ -17,9 +17,10 @@ fn render(app: &mut App, ctx: &eg::Context, events: Vec<eg::Event>) -> eg::FullO
             events,
             ..Default::default()
         },
-        |ctx| {
+        |root| {
+            let ctx = &root.ctx().clone();
             app.poll_audio(ctx);
-            eg::TopBottomPanel::bottom("input").show(ctx, |ui| {
+            eg::Panel::bottom("input").show_inside(root, |ui| {
                 app.attachment_bar(ui, p);
                 app.input_bar(ui, p);
             });
@@ -134,8 +135,8 @@ fn attachment_never_fetches_on_render_and_doesnt_change_height_when_ready() {
     let file = files::parse("[file:Voice note.wav](/uploads/sample.wav|12 KB)").unwrap();
     let draw = |app: &App| {
         let mut height = 0.;
-        let _ = ctx.run(Default::default(), |ctx| {
-            eg::CentralPanel::default().show(ctx, |ui| {
+        let _ = ctx.run_ui(Default::default(), |root| {
+            eg::CentralPanel::default().show_inside(root, |ui| {
                 height = ui
                     .scope(|ui| {
                         assert!(app

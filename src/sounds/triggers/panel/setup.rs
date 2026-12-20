@@ -173,7 +173,7 @@ fn picker(ui: &mut eg::Ui, p: Palette, draft: &mut Draft, clips: &[Clip]) -> boo
                     draft.path.clone_from(&clip.path);
                     draft.filter.clear();
                     changed = true;
-                    ui.memory_mut(|m| m.close_popup());
+                    eg::Popup::close_all(ui.ctx());
                 }
             });
     });

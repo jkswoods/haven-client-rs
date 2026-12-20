@@ -51,7 +51,7 @@ fn bench_feed() {
                 });
             }
             let start = Instant::now();
-            let output = ctx.run(input, |ctx| app.message_area(ctx, p, Layout::Standard));
+            let output = ctx.run_ui(input, |root| app.message_area(root, p, Layout::Standard));
             let _shapes =
                 std::hint::black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
             let ms = start.elapsed().as_secs_f64() * 1000.;
@@ -100,9 +100,10 @@ fn bench_room() {
                 ..Default::default()
             };
             let start = Instant::now();
-            let out = ctx.run(input, |ctx| {
+            let out = ctx.run_ui(input, |root| {
+                let ctx = &root.ctx().clone();
                 app.pump(ctx);
-                app.chat(ctx);
+                app.chat(root);
             });
             let _ = std::hint::black_box(ctx.tessellate(out.shapes, out.pixels_per_point));
             if f >= 6 {

@@ -309,7 +309,7 @@ impl Desktop {
             self.join = Default::default();
             self.forget = None;
             self.options.private();
-            ctx.memory_mut(|m| m.close_popup());
+            eg::Popup::close_all(ctx);
         }
         self.active.set_preferences(self.prefs);
         for app in self.parked.values_mut() {
@@ -384,15 +384,15 @@ impl Desktop {
             Err(e) => self.join.error = e,
         }
     }
-    fn rail(&mut self, ctx: &eg::Context, p: Palette) {
+    fn rail(&mut self, root: &mut eg::Ui, p: Palette) {
         let mut pick = None;
         let mut forget = None;
-        eg::SidePanel::left("servers")
-            .exact_width(68.)
+        eg::Panel::left("servers")
+            .exact_size(68.)
             .resizable(false)
             .show_separator_line(false)
             .frame(eg::Frame::new().fill(p.rail))
-            .show(ctx, |ui| {
+            .show_inside(root, |ui| {
                 ui.spacing_mut().item_spacing.y = 3.;
                 let (rect, r) = ui.allocate_exact_size(eg::vec2(68., 55.), eg::Sense::click());
                 let home = eg::Rect::from_center_size(rect.center(), eg::Vec2::splat(43.));
@@ -507,14 +507,14 @@ impl Desktop {
                                 ui.separator();
                                 if ui.button("Copy address").clicked() {
                                     ui.ctx().copy_text(server.origin.clone());
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 if ui
                                     .button(R::new("Remove server…").color(p.danger))
                                     .clicked()
                                 {
                                     forget = Some(server.origin.clone());
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                             });
                         }
@@ -550,7 +550,8 @@ impl Desktop {
         }
     }
 
-    fn bar(&mut self, ctx: &eg::Context, p: Palette) {
+    fn bar(&mut self, root: &mut eg::Ui, p: Palette) {
+        let ctx = &root.ctx().clone();
         use eg::ViewportCommand as V;
         let maximized = ctx.input(|s| s.viewport().maximized.unwrap_or(false));
         let mut delta = 0;
@@ -597,11 +598,11 @@ impl Desktop {
         if hot && ctx.input_mut(|s| s.consume_key(eg::Modifiers::ALT, eg::Key::ArrowRight)) {
             delta = 1;
         }
-        eg::TopBottomPanel::top("title")
-            .exact_height(39.)
+        eg::Panel::top("title")
+            .exact_size(39.)
             .show_separator_line(false)
             .frame(eg::Frame::new().fill(p.rail))
-            .show(ctx, |ui| {
+            .show_inside(root, |ui| {
                 let rect = ui.max_rect();
                 let drag = ui.interact(rect, ui.id().with("drag"), eg::Sense::click_and_drag());
                 if drag.drag_started_by(eg::PointerButton::Primary) {
@@ -791,13 +792,13 @@ impl Desktop {
             .map(|(host, _)| host.clone());
         if let Some(host) = other {
             let mut jump = false;
-            eg::TopBottomPanel::top("other-voice")
+            eg::Panel::top("other-voice")
                 .frame(
                     eg::Frame::new()
                         .fill(p.active)
                         .inner_margin(eg::Margin::symmetric(12, 3)),
                 )
-                .show(ctx, |ui| {
+                .show_inside(root, |ui| {
                     ui.horizontal(|ui| {
                         let app = self.parked.get_mut(&host).unwrap();
                         let call = app.call.as_ref().unwrap();
@@ -851,7 +852,7 @@ impl Desktop {
         let mut submit = false;
         let mut close = false;
         let modal=eg::Modal::new("new-server".into()).frame(w::panel(p)).show(ctx,|ui|{
-            let width=(ctx.screen_rect().width()-68.).min(392.);
+            let width=(ctx.content_rect().width()-68.).min(392.);
             ui.set_width(width);
             ui.horizontal(|ui|{
                 ui.label(bold("Add a server",21.));
@@ -883,7 +884,7 @@ impl Desktop {
         let modal = eg::Modal::new("quick-switch".into())
             .frame(w::panel(p))
             .show(ctx, |ui| {
-                let w = (ctx.screen_rect().width() - 65.).min(500.);
+                let w = (ctx.content_rect().width() - 65.).min(500.);
                 ui.set_width(w);
                 let r = ui.edit(
                     eg::TextEdit::singleline(&mut self.jump.query)
@@ -947,7 +948,7 @@ impl Desktop {
                 }
                 let enter = ui.input(|s| s.key_pressed(eg::Key::Enter));
                 eg::ScrollArea::vertical()
-                    .max_height((ctx.screen_rect().height() - 236.).clamp(134., 346.))
+                    .max_height((ctx.content_rect().height() - 236.).clamp(134., 346.))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.;
                         for (index, (_, label, detail, place)) in items.iter().take(n).enumerate() {
@@ -1002,7 +1003,7 @@ impl Desktop {
         }
     }
 
-    fn reminder_notice(&mut self, ctx: &eg::Context, p: Palette) {
+    fn reminder_notice(&mut self, root: &mut eg::Ui, p: Palette) {
         if self.prefs.streamer || self.active.inbox.open() {
             return;
         }
@@ -1015,13 +1016,13 @@ impl Desktop {
             return;
         };
         let mut view = false;
-        eg::TopBottomPanel::top("reminder-due")
+        eg::Panel::top("reminder-due")
             .frame(
                 eg::Frame::new()
                     .fill(p.active)
                     .inner_margin(eg::Margin::symmetric(10, 4)),
             )
-            .show(ctx, |ui| {
+            .show_inside(root, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(w::glyph(i::BELL, 17., p.accent));
                     ui.label(bold("Message reminder", 13.).color(p.text));
@@ -1042,7 +1043,7 @@ impl Desktop {
             self.active.open_inbox(true);
         }
     }
-    fn audio_notice(&mut self, ctx: &eg::Context, p: Palette) {
+    fn audio_notice(&mut self, root: &mut eg::Ui, p: Palette) {
         let Some((app, audio, reason)) = std::iter::once(&self.active)
             .chain(self.parked.values())
             .find_map(|app| {
@@ -1056,13 +1057,13 @@ impl Desktop {
         let tint = if fault { p.danger } else { p.success };
         let deaf = audio.deaf.load(std::sync::atomic::Ordering::Relaxed);
         let mut open = false;
-        eg::TopBottomPanel::top("audio-notice")
+        eg::Panel::top("audio-notice")
             .frame(
                 eg::Frame::new()
                     .fill(p.active)
                     .inner_margin(eg::Margin::symmetric(10, 4)),
             )
-            .show(ctx, |ui| {
+            .show_inside(root, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(w::glyph(i::MIC_OFF, 17., tint));
                     ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
@@ -1091,7 +1092,7 @@ impl Desktop {
             self.active.open_audio_devices();
         }
     }
-    fn incoming_call(&mut self, ctx: &eg::Context, p: Palette) {
+    fn incoming_call(&mut self, root: &mut eg::Ui, p: Palette) {
         let mut apps = std::iter::once(&self.active).chain(self.parked.values());
         let Some((app, ring)) = apps.find_map(|a| a.feedback.incoming().map(|r| (a, r))) else {
             return;
@@ -1112,13 +1113,13 @@ impl Desktop {
         let mut answer = false;
         let mut decline = false;
         let mut dismiss = false;
-        eg::TopBottomPanel::top("incoming-dm-call")
+        eg::Panel::top("incoming-dm-call")
             .frame(
                 eg::Frame::new()
                     .fill(p.active)
                     .inner_margin(eg::Margin::symmetric(12, 7)),
             )
-            .show(ctx, |ui| {
+            .show_inside(root, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(w::glyph(i::PHONE_INCOMING, 19., p.success));
                     let label = if crate::flag(channel, "is_group") {
@@ -1246,7 +1247,7 @@ fn resize(ctx: &eg::Context) {
     let Some(pointer) = ctx.pointer_hover_pos() else {
         return;
     };
-    let rect = ctx.screen_rect();
+    let rect = ctx.content_rect();
     let (left, right, top, bottom) = (
         pointer.x < rect.left() + 5.,
         pointer.x > rect.right() - 5.,
@@ -1279,7 +1280,8 @@ impl eframe::App for Desktop {
     fn clear_color(&self, _: &eg::Visuals) -> [f32; 4] {
         [0.; 4]
     }
-    fn update(&mut self, ctx: &eg::Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut eg::Ui, frame: &mut eframe::Frame) {
+        let ctx = &root.ctx().clone();
         self.poll(ctx);
         let call_owner = if self.active.call.is_some() {
             &mut self.active
@@ -1299,12 +1301,12 @@ impl eframe::App for Desktop {
             p.apply(ctx);
             self.active.applied = Some(p);
         }
-        self.bar(ctx, p);
-        self.audio_notice(ctx, p);
-        self.reminder_notice(ctx, p);
+        self.bar(root, p);
+        self.audio_notice(root, p);
+        self.reminder_notice(root, p);
         if !self.prefs.streamer {
-            self.incoming_call(ctx, p);
-            self.rail(ctx, p);
+            self.incoming_call(root, p);
+            self.rail(root, p);
         }
         self.active.nav.other_voice = self.parked.values().any(|app| app.call.is_some());
         self.active.window_handle = crate::voice::screen::ui::parent(frame);
@@ -1323,7 +1325,7 @@ impl eframe::App for Desktop {
         {
             self.active.begin_screenshot(ctx);
         }
-        self.active.render(ctx);
+        self.active.render(root);
         if !self.prefs.streamer {
             self.quick_switch(ctx, p);
             self.server_dialog(ctx, p);

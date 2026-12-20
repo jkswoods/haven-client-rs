@@ -4,6 +4,7 @@
 use super::frame::{self, Frame, Result, FPS};
 use crate::eg;
 use ring::rand::{SecureRandom, SystemRandom};
+use rtc::media::Sample;
 use scrcap::{CaptureConfig, CaptureDescriptor, Target, VideoConfig, VideoFrame};
 use std::{
     sync::{
@@ -16,7 +17,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
-use webrtc::media::Sample;
 
 const WAIT: Duration = Duration::from_millis(60);
 const PERIOD: Duration = Duration::from_millis(1000 / FPS as u64);
@@ -226,7 +226,7 @@ impl Pump {
                 permit.send(Sample {
                     data: output.data.into(),
                     duration: elapsed.min(Duration::from_secs(1)),
-                    ..Default::default()
+                    ..Sample::new(now)
                 });
                 self.last = Some(now);
             }

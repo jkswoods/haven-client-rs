@@ -118,7 +118,7 @@ impl App {
         let mut accept = false;
         let mut cancel = false;
         let modal=eg::Modal::new("call-clips".into()).frame(w::panel(p)).show(ctx,|ui|{
-            ui.set_width((ctx.screen_rect().width()-80.).clamp(286.,408.));
+            ui.set_width((ctx.content_rect().width()-80.).clamp(286.,408.));
             ui.horizontal(|ui|{
                 ui.label(w::glyph(i::SCISSORS,21.,p.accent));
                 ui.label(bold(if enable{"Enable call clips?"}else{"Replace the current edit?"},19.));

@@ -84,7 +84,7 @@ fn room_label(ui: &eg::Ui, rect: eg::Rect, text: &str, size: f32, fg: C, strong:
     };
     let mut job = eg::text::LayoutJob::simple_singleline(text.to_string(), font, fg);
     job.wrap = eg::text::TextWrapping::truncate_at_width(rect.width().max(1.));
-    let label = ui.fonts(|f| f.layout_job(job));
+    let label = ui.fonts_mut(|f| f.layout_job(job));
     let at = rect.left_center() - eg::vec2(0., label.size().y * 0.5);
     ui.painter_at(rect).galley(at, label, fg);
 }
@@ -244,12 +244,12 @@ impl App {
                 .clicked()
                 {
                     open = true;
-                    ui.close_menu();
+                    ui.close();
                 }
                 if w::hand(ui.button(if dm { "Copy name" } else { "Copy channel name" })).clicked()
                 {
                     ui.ctx().copy_text(room_name(ch).to_owned());
-                    ui.close_menu();
+                    ui.close();
                 }
             });
         }
@@ -329,11 +329,11 @@ impl App {
                         && w::hand(ui.button("View profile")).clicked()
                     {
                         chosen = id.map(|uid| (uid, rect));
-                        ui.close_menu();
+                        ui.close();
                     }
                     if w::hand(ui.button("Copy name")).clicked() {
                         ui.ctx().copy_text(display(user).to_owned());
-                        ui.close_menu();
+                        ui.close();
                     }
                     let Some((call, id)) = peer else { return };
                     ui.separator();
@@ -386,14 +386,15 @@ impl App {
             let r = w::tool(ui, p, i::PLUS, "Join or create a channel", false);
             let popup = r.id.with("channel-menu");
             if r.clicked() {
-                ui.memory_mut(|m| m.toggle_popup(popup))
+                eg::Popup::toggle_id(ui.ctx(), popup)
             }
-            eg::popup::popup_below_widget(
-                ui,
-                popup,
-                &r,
-                eg::PopupCloseBehavior::CloseOnClick,
-                |ui| {
+            eg::Popup::from_response(&r)
+                .id(popup)
+                .open_memory(None)
+                .align(eg::RectAlign::BOTTOM_START)
+                .layout(eg::Layout::top_down_justified(eg::Align::Min))
+                .close_behavior(eg::PopupCloseBehavior::CloseOnClick)
+                .show(|ui| {
                     ui.set_min_width(165.);
                     if ui.button("Join by code").clicked() {
                         self.nav.add = Some(false);
@@ -410,8 +411,7 @@ impl App {
                     if ui.button("Refresh channels").clicked() {
                         self.emit("get-channels", json!({}));
                     }
-                },
-            );
+                });
         });
         let mut pick = None;
         let mut profile = None;
@@ -845,38 +845,44 @@ impl App {
         let popup = ui.id().with("server-actions");
         let r = w::hand(r);
         if r.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(popup))
+            eg::Popup::toggle_id(ui.ctx(), popup)
         }
-        eg::popup::popup_below_widget(ui, popup, &r, eg::PopupCloseBehavior::CloseOnClick, |ui| {
-            ui.set_min_width(180.);
-            ui.label(bold(preview(server, 30), 14.));
-            ui.separator();
-            if ui.button("Themes and plugins").clicked() {
-                self.addons.open = true;
-                self.nav.narrow = false;
-            }
-            if self.can_admin() && w::hand(ui.button("Server settings")).clicked() {
-                self.nav.manage = true;
-                ui.close_menu();
-            }
-            if ui.button("Voice settings").clicked() {
-                self.open_voice();
-                self.nav.narrow = false;
-            }
-            if ui.button("Settings").clicked() {
-                self.nav.settings = true;
-                self.nav.narrow = false;
-            }
-            if ui.button("Copy server address").clicked() {
-                ui.ctx().copy_text(self.host.clone())
-            }
-            ui.separator();
-            if ui.button(R::new("Sign out…").color(p.danger)).clicked() {
-                self.nav.signout = true;
-                self.nav.narrow = false;
-            }
-        });
-        eg::TopBottomPanel::bottom("my-account")
+        eg::Popup::from_response(&r)
+            .id(popup)
+            .open_memory(None)
+            .align(eg::RectAlign::BOTTOM_START)
+            .layout(eg::Layout::top_down_justified(eg::Align::Min))
+            .close_behavior(eg::PopupCloseBehavior::CloseOnClick)
+            .show(|ui| {
+                ui.set_min_width(180.);
+                ui.label(bold(preview(server, 30), 14.));
+                ui.separator();
+                if ui.button("Themes and plugins").clicked() {
+                    self.addons.open = true;
+                    self.nav.narrow = false;
+                }
+                if self.can_admin() && w::hand(ui.button("Server settings")).clicked() {
+                    self.nav.manage = true;
+                    ui.close();
+                }
+                if ui.button("Voice settings").clicked() {
+                    self.open_voice();
+                    self.nav.narrow = false;
+                }
+                if ui.button("Settings").clicked() {
+                    self.nav.settings = true;
+                    self.nav.narrow = false;
+                }
+                if ui.button("Copy server address").clicked() {
+                    ui.ctx().copy_text(self.host.clone())
+                }
+                ui.separator();
+                if ui.button(R::new("Sign out…").color(p.danger)).clicked() {
+                    self.nav.signout = true;
+                    self.nav.narrow = false;
+                }
+            });
+        eg::Panel::bottom("my-account")
             .frame(
                 eg::Frame::new()
                     .fill(p.nav)
@@ -1220,10 +1226,11 @@ impl App {
             self.emit("search-messages",json!({"query":format!("{} in:#{}",self.filter,s(&self.active,"code")),"token":self.nav.lookup_token}));
         }
     }
-    pub fn chat(&mut self, ctx: &eg::Context) {
+    pub fn chat(&mut self, root: &mut eg::Ui) {
+        let ctx = &root.ctx().clone();
         let p = self.addons.palette;
         let layout = self.addons.layout;
-        let available = ctx.available_rect().width();
+        let available = root.available_width();
         let narrow = available < 722.;
         if !narrow {
             self.nav.narrow = false;
@@ -1237,17 +1244,17 @@ impl App {
             241.
         };
         if !narrow && !self.nav.folded {
-            eg::SidePanel::left("channels")
-                .exact_width(side)
+            eg::Panel::left("channels")
+                .exact_size(side)
                 .resizable(false)
                 .frame(
                     eg::Frame::new()
                         .fill(p.nav)
                         .inner_margin(eg::Margin::symmetric(10, 6)),
                 )
-                .show(ctx, |ui| self.sidebar(ui, p, layout));
+                .show_inside(root, |ui| self.sidebar(ui, p, layout));
         }
-        let width = ctx.available_rect().width();
+        let width = root.available_width();
         let room = width > 716.;
         // A desktop sidebar preference must not turn into a blocking modal
         // when the window is resized. Only a click opens the small drawer.
@@ -1259,28 +1266,28 @@ impl App {
         } else {
             self.nav.member_drawer
         };
-        eg::TopBottomPanel::top("channel")
+        eg::Panel::top("channel")
             .frame(
                 eg::Frame::new()
                     .fill(p.bg)
                     .inner_margin(eg::Margin::symmetric(12, 9)),
             )
-            .show(ctx, |ui| {
+            .show_inside(root, |ui| {
                 self.header(ui, p, narrow, members, room);
             });
         if (members || self.nav.pins.is_some()) && room {
-            eg::SidePanel::right("context")
-                .exact_width(223.)
+            eg::Panel::right("context")
+                .exact_size(223.)
                 .resizable(false)
                 .frame(
                     eg::Frame::new()
                         .fill(p.nav)
                         .inner_margin(eg::Margin::symmetric(10, 12)),
                 )
-                .show(ctx, |ui| self.right_panel(ui, p));
+                .show_inside(root, |ui| self.right_panel(ui, p));
         }
-        self.screen_panel(ctx, p);
-        self.message_area(ctx, p, layout);
+        self.screen_panel(root, p);
+        self.message_area(root, p, layout);
         if narrow && self.nav.narrow {
             let r = eg::Modal::new("rooms-drawer".into())
                 .frame(
@@ -1291,7 +1298,7 @@ impl App {
                 )
                 .show(ctx, |ui| {
                     ui.set_width(275.);
-                    ui.set_height(ctx.screen_rect().height() - 74.);
+                    ui.set_height(ctx.content_rect().height() - 74.);
                     self.sidebar(ui, p, layout);
                 });
             if r.should_close() {
@@ -1308,7 +1315,7 @@ impl App {
                 )
                 .show(ctx, |ui| {
                     ui.set_width(280.);
-                    ui.set_height(ctx.screen_rect().height() - 92.);
+                    ui.set_height(ctx.content_rect().height() - 92.);
                     ui.horizontal(|ui| {
                         ui.label(bold(
                             if self.nav.pins.is_some() {

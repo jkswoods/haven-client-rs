@@ -125,7 +125,7 @@ impl CallSettings {
     ) -> bool {
         let mut more = false;
         mic.context_menu(|ui| {
-            ui.set_width((ui.ctx().screen_rect().width() - 32.).clamp(200., 376.));
+            ui.set_width((ui.ctx().content_rect().width() - 32.).clamp(200., 376.));
             ui.horizontal(|ui| {
                 ui.label(w::glyph(i::WAND_SPARKLES, 16., p.accent));
                 ui.label(bold("Voice changer", 14.));
@@ -141,12 +141,12 @@ impl CallSettings {
                 if let Some(call) = call {
                     call.apply(&self.devices, self.volume, false);
                 }
-                ui.close_menu();
+                ui.close();
             }
             ui.separator();
             if w::hand(ui.button("Adjust and test…")).clicked() {
                 more = true;
-                ui.close_menu();
+                ui.close();
             }
         });
         more

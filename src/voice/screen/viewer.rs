@@ -3,6 +3,7 @@
 use super::frame;
 use crate::eg;
 use bytes::Bytes;
+use rtc::rtp::Packet;
 use std::{
     collections::HashMap,
     sync::{
@@ -15,7 +16,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use webrtc::rtp::packet::Packet;
 
 #[derive(Clone, Default)]
 pub(in crate::voice) struct Sink(Arc<Mutex<Option<Watch>>>);

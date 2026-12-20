@@ -303,7 +303,7 @@ impl Picker {
         let modal = eg::Modal::new(eg::Id::new("emoji-picker"))
             .frame(w::panel(p))
             .show(ctx, |ui| {
-                let width = (ctx.screen_rect().width() - 62.).clamp(306., 420.);
+                let width = (ctx.content_rect().width() - 62.).clamp(306., 420.);
                 ui.set_width(width);
                 ui.horizontal(|ui| {
                     ui.heading(bold(title, 19.));
@@ -359,7 +359,7 @@ impl Picker {
                 });
                 let all = self.results(media);
                 let cols = (width / 42.).floor() as usize;
-                let height = (ctx.screen_rect().height() - 280.).clamp(112., 276.);
+                let height = (ctx.content_rect().height() - 280.).clamp(112., 276.);
                 let mut caption = if self.search.is_empty() {
                     CATEGORIES[self.category].0.to_string()
                 } else {

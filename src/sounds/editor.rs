@@ -959,7 +959,7 @@ mod tests {
         cut.adjust(Handle::End, 120, 30_000);
         cut.level = 44;
         let mut frame = |events| {
-            ctx.run(
+            ctx.run_ui(
                 eg::RawInput {
                     screen_rect: Some(eg::Rect::from_min_size(
                         eg::Pos2::ZERO,
@@ -968,7 +968,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ctx| app.show_board(ctx, p),
+                |root| app.show_board(root.ctx(), p),
             )
         };
         for _ in 0..6 {

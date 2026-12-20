@@ -69,7 +69,7 @@ impl App {
         let response = eg::Modal::new("voice-note".into())
             .frame(w::panel(p))
             .show(ctx, |ui| {
-                let width = (ctx.screen_rect().width() - 86.).clamp(335., 504.);
+                let width = (ctx.content_rect().width() - 86.).clamp(335., 504.);
                 ui.set_width(width);
                 ui.horizontal(|ui| {
                     ui.label(w::glyph(i::MIC, 21., p.accent));

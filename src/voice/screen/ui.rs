@@ -45,7 +45,7 @@ impl Screens {
         let waiting = self.requesting();
         let ready = self.preview();
         let modal=eg::Modal::new("screen-consent".into()).frame(w::panel(p)).show(ctx,|ui|{
-            let width=(ctx.screen_rect().width()-84.).clamp(320.,618.);
+            let width=(ctx.content_rect().width()-84.).clamp(320.,618.);
             ui.set_width(width);
             ui.horizontal(|ui|{
                 ui.label(w::glyph(i::MONITOR,21.,p.accent));
@@ -67,7 +67,7 @@ impl Screens {
                 if w::hand(ui.button("Cancel")).clicked(){cancel=true;}
                 return;
             };
-            let height=(ctx.screen_rect().height()-250.).clamp(120.,width*9./16.);
+            let height=(ctx.content_rect().height()-250.).clamp(120.,width*9./16.);
             let rect=ui.allocate_exact_size(eg::vec2(width,height),eg::Sense::hover()).0;
             ui.painter().rect_filled(rect,9,p.rail);
             let texture=self.preview_texture.get_or_insert_with(||ctx.load_texture("sharing-preview",preview,eg::TextureOptions::LINEAR));
@@ -249,18 +249,18 @@ impl Screens {
 }
 
 impl App {
-    pub(crate) fn screen_panel(&mut self, ctx: &eg::Context, p: Palette) {
+    pub(crate) fn screen_panel(&mut self, root: &mut eg::Ui, p: Palette) {
         let Some(call) = &mut self.call else { return };
         let state = &mut call.screen;
         if state.live() || state.message.is_some() || !state.remote.is_empty() {
-            let limit = (ctx.available_rect().height() * 0.42).clamp(105., 465.);
-            eg::TopBottomPanel::top("video-strip")
+            let limit = (root.available_height() * 0.42).clamp(105., 465.);
+            eg::Panel::top("video-strip")
                 .frame(
                     eg::Frame::new()
                         .fill(p.nav)
                         .inner_margin(eg::Margin::symmetric(12, 5)),
                 )
-                .show(ctx, |ui| {
+                .show_inside(root, |ui| {
                     if state.live() {
                         state.on_air(ui, p, &call.name);
                     }
@@ -291,7 +291,7 @@ impl App {
             let modal = eg::Modal::new("remote-screen".into())
                 .frame(eg::Frame::new().fill(p.rail).inner_margin(12))
                 .show(ctx, |ui| {
-                    let size = ctx.screen_rect().size();
+                    let size = ctx.content_rect().size();
                     ui.set_width((size.x - 28.).max(240.));
                     if state.live() {
                         state.on_air(ui, p, &call.name);

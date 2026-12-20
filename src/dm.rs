@@ -13,7 +13,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
-use p256::{ecdh::diffie_hellman, elliptic_curve::sec1::ToEncodedPoint, PublicKey, SecretKey};
+use p256::{ecdh::diffie_hellman, elliptic_curve::sec1::ToSec1Point, PublicKey, SecretKey};
 use ring::{
     aead, hkdf, pbkdf2,
     rand::{SecureRandom, SystemRandom},
@@ -127,7 +127,7 @@ fn public(jwk: &Value) -> Result<PublicKey> {
     PublicKey::from_sec1_bytes(&bytes).map_err(|_| INVALID)
 }
 fn jwk(key: &PublicKey) -> Value {
-    let p = key.to_encoded_point(false);
+    let p = key.to_sec1_point(false);
     json!({"kty":"EC","crv":"P-256","x":URL_SAFE_NO_PAD.encode(p.x().unwrap()),"y":URL_SAFE_NO_PAD.encode(p.y().unwrap())})
 }
 pub fn digest(input: &[u8]) -> String {
@@ -137,7 +137,7 @@ pub fn digest(input: &[u8]) -> String {
         .collect()
 }
 fn fingerprint(pk: &PublicKey) -> String {
-    digest(pk.to_encoded_point(false).as_bytes())
+    digest(pk.to_sec1_point(false).as_bytes())
 }
 fn safety(a: &PublicKey, b: &PublicKey) -> String {
     let mut values = [jwk(a), jwk(b)];
@@ -730,7 +730,7 @@ impl App {
         let group = flag(&self.active, "is_group");
         let me = &mut self.dm;
         let modal=eg::Modal::new("keys".into()).frame(widgets::panel(p)).show(ctx,|ui|{
-            ui.set_width(404f32.min(ctx.screen_rect().width()-78.));
+            ui.set_width(404f32.min(ctx.content_rect().width()-78.));
             ui.label(bold("Encrypted messages",22.));
             ui.add_space(6.);
             if let Some(local)=me.local.as_ref(){

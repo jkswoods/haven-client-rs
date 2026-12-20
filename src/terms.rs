@@ -86,10 +86,10 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         let window = eg::Modal::new("terms".into()).show(ctx, |ui| {
-            ui.set_width((ctx.screen_rect().width() - 100.).min(650.));
+            ui.set_width((ctx.content_rect().width() - 100.).min(650.));
             ui.label(bold("Terms of service", 22.));
             eg::ScrollArea::vertical()
-                .max_height(ctx.screen_rect().height() - 175.)
+                .max_height(ctx.content_rect().height() - 175.)
                 .show(ui, |ui| {
                     ui.add(eg::Label::new(&self.agreement.text).wrap().selectable(true));
                 });

@@ -679,7 +679,7 @@ impl Desktop {
         }
         let mut to = None;
         let mut confirmed = false;
-        let size = (ctx.screen_rect().size() - eg::vec2(40., 40.))
+        let size = (ctx.content_rect().size() - eg::vec2(40., 40.))
             .min(eg::vec2(904., 674.))
             .max(eg::vec2(310., 244.));
         let compact = size.x < 746.;

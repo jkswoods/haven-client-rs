@@ -153,32 +153,31 @@ impl CallMenu {
     ) -> Option<CallAction> {
         let id = button.id.with(("call-actions", self.start));
         if button.clicked() || button.secondary_clicked() {
-            ui.memory_mut(|m| m.toggle_popup(id));
+            eg::Popup::toggle_id(ui.ctx(), id);
         }
         if self.buffering {
             ui.painter()
                 .circle_filled(button.rect.right_top() + eg::vec2(-7., 7.), 3., p.accent);
         }
         let side = if above {
-            eg::AboveOrBelow::Above
+            eg::RectAlign::TOP_START
         } else {
-            eg::AboveOrBelow::Below
+            eg::RectAlign::BOTTOM_START
         };
         let mut anchor = button.clone();
         // Align the menu with its trigger in either the header or sidebar.
-        anchor.rect.min.x = (button.rect.right() - 224.).max(ui.ctx().screen_rect().left() + 8.);
-        eg::popup_above_or_below_widget(
-            ui,
-            id,
-            &anchor,
-            side,
-            eg::PopupCloseBehavior::CloseOnClick,
-            |ui| {
+        anchor.rect.min.x = (button.rect.right() - 224.).max(ui.ctx().content_rect().left() + 8.);
+        eg::Popup::from_response(&anchor)
+            .id(id)
+            .open_memory(None)
+            .align(side)
+            .layout(eg::Layout::top_down_justified(eg::Align::Min))
+            .close_behavior(eg::PopupCloseBehavior::CloseOnClick)
+            .show(|ui| {
                 ui.set_width(210.);
                 self.entries(ui, p, false)
-            },
-        )
-        .flatten()
+            })
+            .and_then(|r| r.inner)
     }
 }
 

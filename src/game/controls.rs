@@ -157,7 +157,8 @@ impl Panel {
         ctx.show_viewport_immediate(
             eg::ViewportId::from_hash_of("haven-call-controls"),
             builder,
-            |ctx, class| {
+            |root, class| {
+                let ctx = &root.ctx().clone();
                 if class != eg::ViewportClass::Immediate {
                     return;
                 }
@@ -173,249 +174,258 @@ impl Panel {
                     .corner_radius(16)
                     .stroke(w::stroke(p))
                     .inner_margin(eg::Margin::symmetric(11, 8));
-                eg::CentralPanel::default().frame(frame).show(ctx, |ui| {
-                    if self.more && menu.available() {
-                        let size = ui.available_size();
-                        ui.allocate_ui_with_layout(
-                            size,
-                            eg::Layout::left_to_right(eg::Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 6.;
-                                if w::tool(ui, p, i::ARROW_LEFT, "Back to call controls", false)
-                                    .clicked()
-                                    || ui.input_mut(|i| {
-                                        i.consume_key(eg::Modifiers::NONE, eg::Key::Escape)
-                                    })
-                                {
-                                    self.more = false;
-                                }
-                                ui.allocate_ui_with_layout(
-                                    eg::vec2(ui.available_width(), size.y),
-                                    eg::Layout::top_down(eg::Align::Min),
-                                    |ui| {
-                                        if let Some(op) = menu.entries(ui, p, true) {
-                                            self.more = false;
-                                            match op {
-                                                CallAction::Share => reply = Some(Return::Share),
-                                                CallAction::Clip => reply = Some(Return::Clip),
-                                                CallAction::StopShare => call.screen.stop(),
-                                                CallAction::StopClips => {
-                                                    call.audio.enable_clips(false)
+                eg::CentralPanel::default()
+                    .frame(frame)
+                    .show_inside(root, |ui| {
+                        if self.more && menu.available() {
+                            let size = ui.available_size();
+                            ui.allocate_ui_with_layout(
+                                size,
+                                eg::Layout::left_to_right(eg::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.;
+                                    if w::tool(ui, p, i::ARROW_LEFT, "Back to call controls", false)
+                                        .clicked()
+                                        || ui.input_mut(|i| {
+                                            i.consume_key(eg::Modifiers::NONE, eg::Key::Escape)
+                                        })
+                                    {
+                                        self.more = false;
+                                    }
+                                    ui.allocate_ui_with_layout(
+                                        eg::vec2(ui.available_width(), size.y),
+                                        eg::Layout::top_down(eg::Align::Min),
+                                        |ui| {
+                                            if let Some(op) = menu.entries(ui, p, true) {
+                                                self.more = false;
+                                                match op {
+                                                    CallAction::Share => {
+                                                        reply = Some(Return::Share)
+                                                    }
+                                                    CallAction::Clip => reply = Some(Return::Clip),
+                                                    CallAction::StopShare => call.screen.stop(),
+                                                    CallAction::StopClips => {
+                                                        call.audio.enable_clips(false)
+                                                    }
+                                                    CallAction::PauseTriggers(pause) => {
+                                                        app.board.pause_triggers(pause, Some(call))
+                                                    }
+                                                    CallAction::StopSound => {
+                                                        app.board.stop(Some(call))
+                                                    }
                                                 }
-                                                CallAction::PauseTriggers(pause) => {
-                                                    app.board.pause_triggers(pause, Some(call))
-                                                }
-                                                CallAction::StopSound => app.board.stop(Some(call)),
                                             }
-                                        }
-                                    },
-                                );
-                            },
-                        );
-                        return;
-                    }
-                    self.more = false;
-                    let deaf = call.audio.deaf.load(Relaxed);
-                    let muted = call.audio.mute.load(Relaxed);
-                    let private = call.audio.private();
-                    let talking = call.audio.speaking.load(Relaxed) && !call.audio.silent();
-                    let sharing = call.screen.live() || call.screen.requesting();
-                    ui.spacing_mut().item_spacing = eg::vec2(4., 8.);
-                    ui.horizontal(|ui| {
-                        let (rect, drag) = ui.allocate_exact_size(
-                            eg::vec2(ui.available_width() - 96., 30.),
-                            eg::Sense::click_and_drag(),
-                        );
-                        let drag = drag
-                            .on_hover_and_drag_cursor(eg::CursorIcon::Grab)
-                            .on_hover_text("Drag to move · Double-click to return to Haven");
-                        if drag.drag_started_by(eg::PointerButton::Primary) {
-                            ctx.send_viewport_cmd(eg::ViewportCommand::StartDrag);
+                                        },
+                                    );
+                                },
+                            );
+                            return;
                         }
-                        if drag.double_clicked() {
-                            reply = Some(Return::Main);
-                        }
-                        let at = rect.left_center();
-                        w::icon(
-                            ui.painter(),
-                            at + eg::vec2(6., 0.),
-                            i::GRIP_VERTICAL,
-                            15.,
-                            p.muted,
-                        );
-                        let (title, tint) = if call.audio.unavailable() {
-                            ("Audio issue", p.danger)
-                        } else if sharing {
-                            ("Sharing", p.danger)
-                        } else if private {
-                            ("Private", p.danger)
-                        } else if deaf {
-                            ("Deafened", p.danger)
-                        } else if call.audio.silent() {
-                            ("Muted", p.danger)
-                        } else if talking {
-                            ("Speaking", p.accent)
-                        } else {
-                            ("In call", p.success)
-                        };
-                        ui.painter().circle_filled(at + eg::vec2(23., 0.), 4., tint);
-                        let elapsed = call.start.elapsed().as_secs();
-                        let text = format!("{}:{:02}", elapsed / 60, elapsed % 60);
-                        let details =
-                            eg::Rect::from_min_max(rect.min + eg::vec2(34., 0.), rect.max);
-                        let mut info = ui.new_child(
-                            eg::UiBuilder::new()
-                                .max_rect(details)
-                                .layout(eg::Layout::left_to_right(eg::Align::Center)),
-                        );
-                        info.set_clip_rect(details);
-                        info.spacing_mut().item_spacing.x = 9.;
-                        info.add(eg::Label::new(bold(title, 13.).color(tint)).selectable(false));
-                        info.add(
-                            eg::Label::new(R::new(text).size(12.).color(p.secondary))
-                                .selectable(false),
-                        );
-                        ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.;
-                            if w::tool_at(
-                                ui,
-                                p,
-                                i::X,
-                                "Hide controls for this call",
-                                false,
-                                29.,
-                                16.,
-                                p.muted,
-                            )
-                            .clicked()
-                            {
-                                call.panel = Pin::Hidden;
+                        self.more = false;
+                        let deaf = call.audio.deaf.load(Relaxed);
+                        let muted = call.audio.mute.load(Relaxed);
+                        let private = call.audio.private();
+                        let talking = call.audio.speaking.load(Relaxed) && !call.audio.silent();
+                        let sharing = call.screen.live() || call.screen.requesting();
+                        ui.spacing_mut().item_spacing = eg::vec2(4., 8.);
+                        ui.horizontal(|ui| {
+                            let (rect, drag) = ui.allocate_exact_size(
+                                eg::vec2(ui.available_width() - 96., 30.),
+                                eg::Sense::click_and_drag(),
+                            );
+                            let drag = drag
+                                .on_hover_and_drag_cursor(eg::CursorIcon::Grab)
+                                .on_hover_text("Drag to move · Double-click to return to Haven");
+                            if drag.drag_started_by(eg::PointerButton::Primary) {
+                                ctx.send_viewport_cmd(eg::ViewportCommand::StartDrag);
                             }
-                            if w::tool_at(
-                                ui,
-                                p,
-                                i::MAXIMIZE_2,
-                                "Return to Haven",
-                                false,
-                                29.,
-                                16.,
-                                p.secondary,
-                            )
-                            .clicked()
-                            {
+                            if drag.double_clicked() {
                                 reply = Some(Return::Main);
                             }
-                            let pinned = call.panel.pinned();
-                            if w::tool_at(
-                                ui,
-                                p,
-                                if pinned { i::PIN_OFF } else { i::PIN },
-                                if pinned {
-                                    "Unpin controls"
-                                } else {
-                                    "Keep controls visible"
-                                },
-                                pinned,
-                                29.,
+                            let at = rect.left_center();
+                            w::icon(
+                                ui.painter(),
+                                at + eg::vec2(6., 0.),
+                                i::GRIP_VERTICAL,
                                 15.,
-                                p.secondary,
-                            )
-                            .clicked()
-                            {
-                                call.panel = if pinned { Pin::Automatic } else { Pin::Pinned };
-                            }
-                        });
-                    });
-                    ui.horizontal(|ui| {
-                        let more = !streamer && menu.available();
-                        let stop = streamer && sharing;
-                        let n = 3. + f32::from(sounds) + f32::from(more || stop);
-                        let gap = 7.;
-                        ui.spacing_mut().item_spacing.x = gap;
-                        let width = (ui.available_width() - (n - 1.) * gap) / n;
-                        let fault = call.audio.unavailable();
-                        let mic_tip = if fault {
-                            "Check audio devices"
-                        } else if private {
-                            "Finish the private recording first"
-                        } else if deaf {
-                            "Undeafen to use your mic"
-                        } else if muted {
-                            "Unmute microphone"
-                        } else {
-                            "Mute microphone"
-                        };
-                        if ui
-                            .add_enabled_ui(fault || !private && !deaf, |ui| {
-                                button(
+                                p.muted,
+                            );
+                            let (title, tint) = if call.audio.unavailable() {
+                                ("Audio issue", p.danger)
+                            } else if sharing {
+                                ("Sharing", p.danger)
+                            } else if private {
+                                ("Private", p.danger)
+                            } else if deaf {
+                                ("Deafened", p.danger)
+                            } else if call.audio.silent() {
+                                ("Muted", p.danger)
+                            } else if talking {
+                                ("Speaking", p.accent)
+                            } else {
+                                ("In call", p.success)
+                            };
+                            ui.painter().circle_filled(at + eg::vec2(23., 0.), 4., tint);
+                            let elapsed = call.start.elapsed().as_secs();
+                            let text = format!("{}:{:02}", elapsed / 60, elapsed % 60);
+                            let details =
+                                eg::Rect::from_min_max(rect.min + eg::vec2(34., 0.), rect.max);
+                            let mut info = ui.new_child(
+                                eg::UiBuilder::new()
+                                    .max_rect(details)
+                                    .layout(eg::Layout::left_to_right(eg::Align::Center)),
+                            );
+                            info.set_clip_rect(details);
+                            info.spacing_mut().item_spacing.x = 9.;
+                            info.add(
+                                eg::Label::new(bold(title, 13.).color(tint)).selectable(false),
+                            );
+                            info.add(
+                                eg::Label::new(R::new(text).size(12.).color(p.secondary))
+                                    .selectable(false),
+                            );
+                            ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.;
+                                if w::tool_at(
                                     ui,
                                     p,
-                                    if muted || deaf || private {
-                                        i::MIC_OFF
-                                    } else {
-                                        i::MIC
-                                    },
-                                    mic_tip,
-                                    muted,
+                                    i::X,
+                                    "Hide controls for this call",
                                     false,
-                                    width,
+                                    29.,
+                                    16.,
+                                    p.muted,
                                 )
-                            })
-                            .inner
-                        {
-                            if fault {
-                                reply = Some(Return::Devices);
+                                .clicked()
+                                {
+                                    call.panel = Pin::Hidden;
+                                }
+                                if w::tool_at(
+                                    ui,
+                                    p,
+                                    i::MAXIMIZE_2,
+                                    "Return to Haven",
+                                    false,
+                                    29.,
+                                    16.,
+                                    p.secondary,
+                                )
+                                .clicked()
+                                {
+                                    reply = Some(Return::Main);
+                                }
+                                let pinned = call.panel.pinned();
+                                if w::tool_at(
+                                    ui,
+                                    p,
+                                    if pinned { i::PIN_OFF } else { i::PIN },
+                                    if pinned {
+                                        "Unpin controls"
+                                    } else {
+                                        "Keep controls visible"
+                                    },
+                                    pinned,
+                                    29.,
+                                    15.,
+                                    p.secondary,
+                                )
+                                .clicked()
+                                {
+                                    call.panel = if pinned { Pin::Automatic } else { Pin::Pinned };
+                                }
+                            });
+                        });
+                        ui.horizontal(|ui| {
+                            let more = !streamer && menu.available();
+                            let stop = streamer && sharing;
+                            let n = 3. + f32::from(sounds) + f32::from(more || stop);
+                            let gap = 7.;
+                            ui.spacing_mut().item_spacing.x = gap;
+                            let width = (ui.available_width() - (n - 1.) * gap) / n;
+                            let fault = call.audio.unavailable();
+                            let mic_tip = if fault {
+                                "Check audio devices"
+                            } else if private {
+                                "Finish the private recording first"
+                            } else if deaf {
+                                "Undeafen to use your mic"
+                            } else if muted {
+                                "Unmute microphone"
                             } else {
-                                call.mute(!muted);
+                                "Mute microphone"
+                            };
+                            if ui
+                                .add_enabled_ui(fault || !private && !deaf, |ui| {
+                                    button(
+                                        ui,
+                                        p,
+                                        if muted || deaf || private {
+                                            i::MIC_OFF
+                                        } else {
+                                            i::MIC
+                                        },
+                                        mic_tip,
+                                        muted,
+                                        false,
+                                        width,
+                                    )
+                                })
+                                .inner
+                            {
+                                if fault {
+                                    reply = Some(Return::Devices);
+                                } else {
+                                    call.mute(!muted);
+                                }
                             }
-                        }
-                        if button(
-                            ui,
-                            p,
-                            if deaf {
-                                i::HEADPHONE_OFF
-                            } else {
-                                i::HEADPHONES
-                            },
-                            if deaf { "Undeafen" } else { "Deafen" },
-                            deaf,
-                            false,
-                            width,
-                        ) {
-                            call.deafen(!deaf);
-                        }
-                        if sounds
-                            && button(ui, p, i::AUDIO_LINES, "Soundboard", false, false, width)
-                        {
-                            reply = Some(Return::Sounds);
-                        }
-                        if stop && button(ui, p, i::SQUARE_STOP, "Stop sharing", true, true, width)
-                        {
-                            call.screen.stop();
-                        }
-                        if more {
                             if button(
                                 ui,
                                 p,
-                                i::ELLIPSIS,
-                                "More call actions",
-                                sharing,
+                                if deaf {
+                                    i::HEADPHONE_OFF
+                                } else {
+                                    i::HEADPHONES
+                                },
+                                if deaf { "Undeafen" } else { "Deafen" },
+                                deaf,
                                 false,
                                 width,
                             ) {
-                                self.more = true;
+                                call.deafen(!deaf);
                             }
-                            if menu.buffering {
-                                ui.painter().circle_filled(
-                                    ui.min_rect().right_top() + eg::vec2(-8., 8.),
-                                    3.,
-                                    p.accent,
-                                );
+                            if sounds
+                                && button(ui, p, i::AUDIO_LINES, "Soundboard", false, false, width)
+                            {
+                                reply = Some(Return::Sounds);
                             }
-                        }
-                        leave = button(ui, p, i::PHONE_OFF, "Leave call", false, true, width);
+                            if stop
+                                && button(ui, p, i::SQUARE_STOP, "Stop sharing", true, true, width)
+                            {
+                                call.screen.stop();
+                            }
+                            if more {
+                                if button(
+                                    ui,
+                                    p,
+                                    i::ELLIPSIS,
+                                    "More call actions",
+                                    sharing,
+                                    false,
+                                    width,
+                                ) {
+                                    self.more = true;
+                                }
+                                if menu.buffering {
+                                    ui.painter().circle_filled(
+                                        ui.min_rect().right_top() + eg::vec2(-8., 8.),
+                                        3.,
+                                        p.accent,
+                                    );
+                                }
+                            }
+                            leave = button(ui, p, i::PHONE_OFF, "Leave call", false, true, width);
+                        });
                     });
-                });
             },
         );
         if leave {

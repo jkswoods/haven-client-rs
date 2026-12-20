@@ -31,7 +31,6 @@ jobs:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
-      LIBOPUS_NO_PKG: '1'
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
     defaults:
       run:

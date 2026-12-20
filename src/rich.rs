@@ -186,7 +186,7 @@ fn add_emoji(ui: &eg::Ui, job: &mut LayoutJob, decor: &mut Decor, code: &str, si
     // in the layout keeps cursor offsets and pasted text in sync with egui.
     let ch = code.chars().next().unwrap();
     let n = ch.len_utf8();
-    let width = ui.fonts(|f| f.glyph_width(&eg::FontId::proportional(24.), ch));
+    let width = ui.fonts_mut(|f| f.glyph_width(&eg::FontId::proportional(24.), ch));
     let font_size = (24. * (size + 2.) / width.max(5.)).clamp(2., 84.);
     let fmt = |font_size| TextFormat {
         font_id: eg::FontId::proportional(font_size),
@@ -307,7 +307,7 @@ pub fn layout(
     if job.sections.is_empty() {
         job.append("", 0., normal);
     }
-    (ui.fonts(|f| f.layout_job(job)), decor)
+    (ui.fonts_mut(|f| f.layout_job(job)), decor)
 }
 impl Decor {
     pub fn paint(
@@ -379,11 +379,11 @@ impl Decor {
                                 r.context_menu(|ui| {
                                     if w::hand(ui.button("Open link")).clicked() {
                                         ui.ctx().open_url(eg::OpenUrl::new_tab(url));
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                     if w::hand(ui.button("Copy link address")).clicked() {
                                         ui.ctx().copy_text(url.to_string());
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                 });
                             }
@@ -430,8 +430,8 @@ mod tests {
     fn editor_offsets_and_coloured_emoji_wrap() {
         let ctx = eg::Context::default();
         crate::theme::fonts(&ctx);
-        let _ = ctx.run(Default::default(), |ctx| {
-            eg::CentralPanel::default().show(ctx, |ui| {
+        let _ = ctx.run_ui(Default::default(), |root| {
+            eg::CentralPanel::default().show_inside(root, |ui| {
                 let text = "**Bold** 😊 🎉 :wave: 👋🏽 a\nnext";
                 let (galley, d) = layout(
                     ui,

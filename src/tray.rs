@@ -5,6 +5,12 @@ use std::{
     sync::{atomic::Ordering::Relaxed, mpsc, Arc},
     time::Instant,
 };
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::TrayIcon;
+
+#[cfg(not(target_os = "linux"))]
 use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -68,19 +74,12 @@ struct State {
     installing: bool,
 }
 impl State {
-    fn menu(self, generation: u64) -> tray_icon::menu::Result<Menu> {
-        let menu = Menu::new();
-        let item = |id: &str, name: &str, enabled: bool| {
-            menu.append(&MenuItem::with_id(
-                format!("{generation}/{id}"),
-                name,
-                enabled,
-                None,
-            ))
-        };
-        item("open", "Show Haven Native", true)?;
+    fn rows(self) -> Vec<(&'static str, &'static str, bool)> {
+        let mut rows = Vec::with_capacity(8);
+        let mut item = |id, name, enabled| rows.push((id, name, enabled));
+        item("open", "Show Haven Native", true);
         if let Some(c) = self.call {
-            menu.append(&PredefinedMenuItem::separator())?;
+            item("", "", false);
             item(
                 "mute",
                 if c.private {
@@ -91,15 +90,46 @@ impl State {
                     "Mute microphone"
                 },
                 c.action("mute").is_some(),
-            )?;
-            item("deaf", if c.deaf { "Undeafen" } else { "Deafen" }, true)?;
+            );
+            item("deaf", if c.deaf { "Undeafen" } else { "Deafen" }, true);
             if c.sharing {
-                item("stop", "Stop sharing", true)?;
+                item("stop", "Stop sharing", true);
             }
-            item("leave", "Leave call", true)?;
+            item("leave", "Leave call", true);
         }
-        menu.append(&PredefinedMenuItem::separator())?;
-        item("quit", "Quit Haven Native", !self.installing)?;
+        item("", "", false);
+        item("quit", "Quit Haven Native", !self.installing);
+        rows
+    }
+
+    fn label(self) -> String {
+        self.call.map_or_else(
+            || "Haven Native".into(),
+            |c| {
+                format!(
+                    "Haven Native · {}{}",
+                    c.status(),
+                    if c.sharing { " · Sharing screen" } else { "" }
+                )
+            },
+        )
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn menu(self, generation: u64) -> tray_icon::menu::Result<Menu> {
+        let menu = Menu::new();
+        for (id, name, enabled) in self.rows() {
+            if id.is_empty() {
+                menu.append(&PredefinedMenuItem::separator())?;
+            } else {
+                menu.append(&MenuItem::with_id(
+                    format!("{generation}/{id}"),
+                    name,
+                    enabled,
+                    None,
+                ))?;
+            }
+        }
         Ok(menu)
     }
 
@@ -118,7 +148,7 @@ impl State {
     }
 }
 
-fn artwork() -> Option<Icon> {
+fn artwork() -> Option<image::RgbaImage> {
     let mut rgba = image::load_from_memory(include_bytes!("../assets/icon.png"))
         .ok()?
         .into_rgba8();
@@ -131,8 +161,12 @@ fn artwork() -> Option<Icon> {
         }
     }
     let size = if cfg!(target_os = "macos") { 44 } else { 32 };
-    let pixels = image::imageops::resize(&rgba, size, size, image::imageops::FilterType::Lanczos3);
-    Icon::from_rgba(pixels.into_raw(), size, size).ok()
+    Some(image::imageops::resize(
+        &rgba,
+        size,
+        size,
+        image::imageops::FilterType::Lanczos3,
+    ))
 }
 
 #[derive(Default)]
@@ -146,14 +180,26 @@ pub struct Tray {
 impl Tray {
     /// Create once, on the running event loop. Neither the update check nor
     /// QuickJS worker processes reach this code.
+    #[cfg(target_os = "linux")]
+    fn create(&mut self, ctx: &eg::Context) -> Option<TrayIcon> {
+        self.attempted = true;
+        let (tx, rx) = mpsc::channel();
+        let icon = TrayIcon::new(ctx.clone(), tx, artwork()?)?;
+        self.events = Some(rx);
+        Some(icon)
+    }
+    #[cfg(not(target_os = "linux"))]
     fn create(&mut self, ctx: &eg::Context) -> Option<TrayIcon> {
         self.attempted = true;
         let menu = State::default().menu(0).ok()?;
+        let pixels = artwork()?;
+        let (w, h) = pixels.dimensions();
+        let art = Icon::from_rgba(pixels.into_raw(), w, h).ok()?;
         let builder = TrayIconBuilder::new().with_id("org.HavenClient.Haven-Native");
         #[cfg(target_os = "macos")]
-        let builder = builder.with_icon_templated(artwork()?);
+        let builder = builder.with_icon_templated(art);
         #[cfg(not(target_os = "macos"))]
-        let builder = builder.with_icon(artwork()?);
+        let builder = builder.with_icon(art);
         let icon = builder
             .with_tooltip("Haven Native")
             .with_menu_on_left_click(cfg!(target_os = "macos"))
@@ -188,7 +234,14 @@ impl Tray {
     }
 
     pub fn available(&self) -> bool {
-        self.icon.is_some()
+        #[cfg(target_os = "linux")]
+        {
+            self.icon.as_ref().is_some_and(TrayIcon::available)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.icon.is_some()
+        }
     }
 
     pub fn update(&mut self, ctx: &eg::Context, app: &mut App, installing: bool) {
@@ -204,19 +257,15 @@ impl Tray {
         };
         if current != self.state {
             self.generation += 1;
+            #[cfg(target_os = "linux")]
+            {
+                icon.update(current, self.generation);
+                self.state = current;
+            }
+            #[cfg(not(target_os = "linux"))]
             if let Ok(menu) = current.menu(self.generation) {
                 icon.set_menu(Some(Box::new(menu)));
-                let label = current.call.map_or_else(
-                    || "Haven Native".into(),
-                    |c| {
-                        format!(
-                            "Haven Native · {}{}",
-                            c.status(),
-                            if c.sharing { " · Sharing screen" } else { "" }
-                        )
-                    },
-                );
-                let _ = icon.set_tooltip(Some(label));
+                let _ = icon.set_tooltip(Some(current.label()));
                 self.state = current;
             }
         }

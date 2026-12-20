@@ -824,7 +824,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            ctx.run(input, |ctx| app.show_board(ctx, p))
+            ctx.run_ui(input, |root| app.show_board(root.ctx(), p))
         };
         for _ in 0..7 {
             frame(vec![]);

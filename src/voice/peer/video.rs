@@ -1,28 +1,22 @@
-//! The same encoded video is packetised once for all current participants.
-//! RTP transmission and incoming video decode never block the Opus mixer.
-use super::{fail, Room};
+//! Share the encoded VP8 frames, independently of the Opus mixer.
+use super::{Peer, Room, Samples, Transmission};
 use crate::voice::{
     audio::Controls,
     screen::{Sink, Source},
 };
+use rtc::{
+    peer_connection::configuration::media_engine::MIME_TYPE_VP8,
+    rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication,
+    rtp_transceiver::rtp_sender::{RTCPFeedback, RTCRtpCodec},
+};
 use std::{
     collections::HashMap,
-    sync::{atomic::Ordering::Relaxed, Arc, Weak},
+    sync::{atomic::Ordering::Relaxed, Arc},
 };
-use webrtc::{
-    api::media_engine::MIME_TYPE_VP8,
-    peer_connection::RTCPeerConnection,
-    rtcp::payload_feedbacks::{
-        full_intra_request::FullIntraRequest, picture_loss_indication::PictureLossIndication,
-    },
-    rtp_transceiver::{rtp_codec::RTCRtpCodecCapability, rtp_sender::RTCRtpSender, RTCPFeedback},
-    track::{
-        track_local::track_local_static_sample::TrackLocalStaticSample, track_remote::TrackRemote,
-    },
-};
+use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
 
-pub(super) fn codec() -> RTCRtpCodecCapability {
-    RTCRtpCodecCapability {
+pub(super) fn codec() -> RTCRtpCodec {
+    RTCRtpCodec {
         mime_type: MIME_TYPE_VP8.into(),
         clock_rate: 90_000,
         // register_default_interceptors adds NACK and PLI.
@@ -34,34 +28,30 @@ pub(super) fn codec() -> RTCRtpCodecCapability {
     }
 }
 
-pub(super) fn read(
-    pc: Weak<RTCPeerConnection>,
-    remote: Arc<TrackRemote>,
-    author: i64,
-    sink: Sink,
-    controls: Arc<Controls>,
-) {
+pub(super) fn read(remote: Arc<dyn TrackRemote>, author: i64, sink: Sink, controls: Arc<Controls>) {
     tokio::spawn(async move {
-        let stream = remote.stream_id();
-        while let Ok((packet, _)) = remote.read_rtp().await {
-            if controls.stop.load(Relaxed) {
-                break;
-            }
+        let stream = remote.stream_id().await;
+        while !controls.stop.load(Relaxed) {
+            let packet = match remote.poll().await {
+                Some(TrackRemoteEvent::OnRtpPacket(packet)) => packet,
+                None | Some(TrackRemoteEvent::OnEnded) => break,
+                _ => continue,
+            };
+            let media_ssrc = packet.header.ssrc;
             if sink.receive(author, &stream, packet) {
-                let Some(peer) = pc.upgrade() else { break };
                 let pli = PictureLossIndication {
                     sender_ssrc: 0,
-                    media_ssrc: remote.ssrc(),
+                    media_ssrc,
                 };
-                let _ = peer.write_rtcp(&[Box::new(pli)]).await;
+                let _ = remote.write_rtcp(vec![Box::new(pli)]).await;
             }
         }
     });
 }
 pub(super) struct Outgoing {
     source: Arc<Source>,
-    track: Arc<TrackLocalStaticSample>,
-    senders: HashMap<i64, Arc<RTCRtpSender>>,
+    track: Samples,
+    senders: HashMap<i64, Transmission>,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Outgoing {
@@ -73,11 +63,7 @@ impl Drop for Outgoing {
 impl Outgoing {
     fn new(source: Arc<Source>, audio: Arc<Controls>) -> Option<Self> {
         let mut rx = source.subscribe()?;
-        let track = Arc::new(TrackLocalStaticSample::new(
-            codec(),
-            format!("video-{}", source.id),
-            source.id.clone(),
-        ));
+        let track: Samples = tokio::sync::broadcast::channel(2).0;
         let owner = source.clone();
         let output = track.clone();
         let task = tokio::spawn(async move {
@@ -85,9 +71,7 @@ impl Outgoing {
                 if !owner.live() || audio.stop.load(Relaxed) {
                     break;
                 }
-                if output.write_sample(&sample).await.is_err() {
-                    owner.keyframe();
-                }
+                let _ = output.send(Arc::new(sample));
             }
         });
         Some(Self {
@@ -98,30 +82,20 @@ impl Outgoing {
         })
     }
 
-    async fn attach(&mut self, id: i64, pc: &Arc<RTCPeerConnection>) -> Result<(), String> {
+    async fn attach(&mut self, id: i64, pc: &Peer) -> Result<(), String> {
         if self.senders.contains_key(&id) || !self.source.live() {
             return Ok(());
         }
-        let sender = pc.add_track(self.track.clone()).await.map_err(fail)?;
-        self.senders.insert(id, sender.clone());
+        let sender =
+            Transmission::attach(pc, self.track.subscribe(), Some(self.source.clone())).await?;
+        self.senders.insert(id, sender);
         self.source.peers(self.senders.len());
-        let source = Arc::downgrade(&self.source);
-        tokio::spawn(async move {
-            while let Ok((feedback, _)) = sender.read_rtcp().await {
-                let Some(source) = source.upgrade() else {
-                    break;
-                };
-                if !source.live() {
-                    break;
-                }
-                if feedback.iter().any(|item| {
-                    item.as_any().is::<PictureLossIndication>()
-                        || item.as_any().is::<FullIntraRequest>()
-                }) {
-                    source.keyframe();
-                }
-            }
-        });
+        Ok(())
+    }
+    pub(super) async fn negotiated(&self, id: i64) -> Result<(), String> {
+        if let Some(stream) = self.senders.get(&id) {
+            stream.negotiated().await?;
+        }
         Ok(())
     }
     pub(super) fn remove(&mut self, id: i64) {
@@ -143,13 +117,20 @@ impl Room {
             prior.source.close();
             for (id, old) in prior.senders.drain() {
                 if let Some(pc) = self.peers.get(&id) {
-                    let _ = pc.remove_track(&old).await;
+                    let _ = pc.remove_track(&old.sender).await;
                 }
             }
         }
         self.sharing = source
             .filter(|s| s.live())
             .and_then(|s| Outgoing::new(s, self.audio.clone()));
+        if let Ok(mut target) = self.feedback.lock() {
+            *target = self
+                .sharing
+                .as_ref()
+                .map(|out| Arc::downgrade(&out.source))
+                .unwrap_or_default();
+        }
         let mut result = Ok(());
         for id in self.peers.keys().copied().collect::<Vec<_>>() {
             if let Err(e) = self.renegotiate(id).await {

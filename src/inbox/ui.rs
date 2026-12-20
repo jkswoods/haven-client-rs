@@ -652,13 +652,13 @@ impl App {
         let modal = eg::Modal::new(eg::Id::new(("inbox", self.session_id, editing)))
             .frame(w::panel(p))
             .show(ctx, |ui| {
-                let width = (ctx.screen_rect().width() - 76.)
+                let width = (ctx.content_rect().width() - 76.)
                     .clamp(260., if editing { 390. } else { 530. });
-                let height = (ctx.screen_rect().height() - 208.).clamp(100., 440.);
+                let height = (ctx.content_rect().height() - 208.).clamp(100., 440.);
                 ui.set_width(width);
                 // The previous modal's measured size can be smaller than this
                 // editor. Give the scroll area the actual viewport budget.
-                ui.set_max_height((ctx.screen_rect().height() - 86.).max(170.));
+                ui.set_max_height((ctx.content_rect().height() - 86.).max(170.));
                 ui.spacing_mut().scroll = eg::style::ScrollStyle::thin();
                 ui.horizontal(|ui| {
                     if editing && d.back {

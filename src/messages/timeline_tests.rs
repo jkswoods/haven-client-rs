@@ -65,8 +65,8 @@ impl Screen {
                 modifiers: eg::Modifiers::NONE,
             });
         }
-        let output = self.ctx.run(input, |ctx| {
-            self.app.message_area(ctx, Palette::default(), self.layout)
+        let output = self.ctx.run_ui(input, |root| {
+            self.app.message_area(root, Palette::default(), self.layout)
         });
         output
             .shapes

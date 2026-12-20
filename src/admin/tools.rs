@@ -788,23 +788,23 @@ fn member_row(
             p,
             i::ELLIPSIS,
             "Member actions",
-            ui.memory(|m| m.is_popup_open(menu)),
+            eg::Popup::is_id_open(ui.ctx(), menu),
         );
         if more.clicked() {
-            ui.memory_mut(|m| m.toggle_popup(menu));
+            eg::Popup::toggle_id(ui.ctx(), menu);
         }
-        let side = if more.rect.bottom() + 104. > ui.ctx().screen_rect().bottom() {
-            eg::AboveOrBelow::Above
+        let side = if more.rect.bottom() + 104. > ui.ctx().content_rect().bottom() {
+            eg::RectAlign::TOP_START
         } else {
-            eg::AboveOrBelow::Below
+            eg::RectAlign::BOTTOM_START
         };
-        eg::popup_above_or_below_widget(
-            ui,
-            menu,
-            &more,
-            side,
-            eg::PopupCloseBehavior::CloseOnClick,
-            |ui| {
+        eg::Popup::from_response(&more)
+            .id(menu)
+            .open_memory(None)
+            .align(side)
+            .layout(eg::Layout::top_down_justified(eg::Align::Min))
+            .close_behavior(eg::PopupCloseBehavior::CloseOnClick)
+            .show(|ui| {
                 ui.set_width(202.);
                 if kick
                     && w::hand(ui.button(format!("Remove from {}", crate::title(&app.active))))
@@ -829,8 +829,7 @@ fn member_row(
                         );
                     }
                 }
-            },
-        );
+            });
     });
     action
 }

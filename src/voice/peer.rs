@@ -1,30 +1,36 @@
+mod feedback;
+mod output;
 mod video;
 use super::{
     audio::{Controls, RATE},
     screen, Status, Wire,
 };
 use crate::s;
+use output::Transmission;
+use rtc::{
+    interceptor::Slot,
+    media::Sample,
+    peer_connection::configuration::media_engine::{MIME_TYPE_OPUS, MIME_TYPE_VP8},
+    rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodecParameters, RtpCodecKind},
+};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     sync::{atomic::Ordering::Relaxed, Arc},
 };
+use tokio::sync::broadcast;
 use webrtc::{
-    api::{
-        interceptor_registry::register_default_interceptors,
-        media_engine::{MediaEngine, MIME_TYPE_OPUS},
-        setting_engine::SettingEngine,
-        APIBuilder, API,
-    },
-    ice_transport::{ice_candidate::RTCIceCandidateInit, ice_server::RTCIceServer},
-    interceptor::registry::Registry,
+    media_stream::track_remote::TrackRemote,
     peer_connection::{
-        configuration::RTCConfiguration, policy::ice_transport_policy::RTCIceTransportPolicy,
-        sdp::session_description::RTCSessionDescription, RTCPeerConnection,
+        register_default_interceptors, MediaEngine, PeerConnection, PeerConnectionBuilder,
+        PeerConnectionEventHandler, RTCConfiguration, RTCConfigurationBuilder, RTCIceCandidateInit,
+        RTCIceServer, RTCIceTransportPolicy, RTCPeerConnectionIceEvent, RTCPeerConnectionState,
+        RTCSessionDescription, Registry, SettingEngineBuilder,
     },
-    rtp_transceiver::rtp_codec::{RTCRtpCodecCapability, RTCRtpCodecParameters, RTPCodecType},
-    track::track_local::track_local_static_sample::TrackLocalStaticSample,
 };
+
+type Peer = Arc<dyn PeerConnection>;
+type Samples = broadcast::Sender<Arc<Sample>>;
 
 pub fn config(data: &Value) -> Result<RTCConfiguration, String> {
     let relay = data["iceTransportPolicy"] == "relay";
@@ -70,18 +76,17 @@ pub fn config(data: &Value) -> Result<RTCConfiguration, String> {
     if relay && ice_servers.is_empty() {
         return Err("This channel requires a TURN relay. No usable relay was provided.".into());
     }
-    Ok(RTCConfiguration {
-        ice_servers,
-        ice_transport_policy: if relay {
+    Ok(RTCConfigurationBuilder::new()
+        .with_ice_servers(ice_servers)
+        .with_ice_transport_policy(if relay {
             RTCIceTransportPolicy::Relay
         } else {
             RTCIceTransportPolicy::All
-        },
-        ..Default::default()
-    })
+        })
+        .build())
 }
-fn opus_codec() -> RTCRtpCodecCapability {
-    RTCRtpCodecCapability {
+fn opus_codec() -> RTCRtpCodec {
+    RTCRtpCodec {
         mime_type: MIME_TYPE_OPUS.into(),
         clock_rate: RATE,
         channels: 2,
@@ -89,13 +94,58 @@ fn opus_codec() -> RTCRtpCodecCapability {
         ..Default::default()
     }
 }
-pub fn track() -> Arc<TrackLocalStaticSample> {
-    Arc::new(TrackLocalStaticSample::new(
-        opus_codec(),
-        "microphone".into(),
-        "haven".into(),
-    ))
+pub fn track() -> Samples {
+    broadcast::channel(3).0
 }
+
+struct Events {
+    id: i64,
+    wire: Wire,
+    state: Status,
+    audio: Arc<Controls>,
+    sink: screen::Sink,
+}
+#[async_trait::async_trait]
+impl PeerConnectionEventHandler for Events {
+    async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
+        if !self.audio.stop.load(Relaxed) {
+            if let Ok(candidate) = event.candidate.to_json() {
+                self.wire.send(
+                    "voice-ice-candidate",
+                    json!({"targetUserId":self.id,"candidate":candidate}),
+                );
+            }
+        }
+    }
+    async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        if let Ok(mut status) = self.state.lock() {
+            if state == RTCPeerConnectionState::Closed {
+                status.links.remove(&self.id);
+            } else {
+                status.links.insert(self.id, state.to_string());
+            }
+        }
+    }
+    async fn on_track(&self, remote: Arc<dyn TrackRemote>) {
+        let Some(&ssrc) = remote.ssrcs().await.first() else {
+            return;
+        };
+        let Some(codec) = remote.codec(ssrc).await else {
+            return;
+        };
+        if codec.mime_type.eq_ignore_ascii_case(MIME_TYPE_VP8) {
+            video::read(remote, self.id, self.sink.clone(), self.audio.clone());
+        } else if codec.mime_type.eq_ignore_ascii_case(MIME_TYPE_OPUS) {
+            tokio::spawn(super::reception::read(
+                remote,
+                self.id,
+                self.audio.clone(),
+                self.state.clone(),
+            ));
+        }
+    }
+}
+
 // Only commit a new media layout once the far side accepts it. An established
 // peer stays stable during crossed screen-share offers, without SDP rollback.
 struct Proposal {
@@ -104,21 +154,23 @@ struct Proposal {
 }
 
 pub struct Room {
-    api: API,
+    loopback: bool,
+    microphones: HashMap<i64, Transmission>,
+    feedback: feedback::Target,
     cfg: RTCConfiguration,
-    peers: HashMap<i64, Arc<RTCPeerConnection>>,
+    peers: HashMap<i64, Peer>,
     queued: HashMap<i64, Vec<RTCIceCandidateInit>>,
     wire: Wire,
     state: Status,
     audio: Arc<Controls>,
-    local: Arc<TrackLocalStaticSample>,
+    local: Samples,
     offers: HashMap<i64, Proposal>,
     sequence: u64,
     retry: HashSet<i64>,
     sink: screen::Sink,
     sharing: Option<video::Outgoing>,
 }
-fn fail(_: webrtc::Error) -> String {
+fn fail(_: webrtc::error::Error) -> String {
     "Voice negotiation failed. Try reconnecting to the channel.".into()
 }
 impl Room {
@@ -127,44 +179,14 @@ impl Room {
         wire: Wire,
         state: Status,
         audio: Arc<Controls>,
-        local: Arc<TrackLocalStaticSample>,
+        local: Samples,
         loopback: bool,
         sink: screen::Sink,
-    ) -> Result<Self, String> {
-        let mut engine = MediaEngine::default();
-        engine
-            .register_codec(
-                RTCRtpCodecParameters {
-                    capability: opus_codec(),
-                    payload_type: 111,
-                    ..Default::default()
-                },
-                RTPCodecType::Audio,
-            )
-            .map_err(fail)?;
-        engine
-            .register_codec(
-                RTCRtpCodecParameters {
-                    capability: video::codec(),
-                    payload_type: 96,
-                    ..Default::default()
-                },
-                RTPCodecType::Video,
-            )
-            .map_err(fail)?;
-        let registry = register_default_interceptors(Registry::new(), &mut engine).map_err(fail)?;
-        let mut settings = SettingEngine::default();
-        if loopback {
-            settings.set_include_loopback_candidate(true);
-            settings.set_ip_filter(Box::new(|ip| ip.is_loopback()));
-        }
-        let api = APIBuilder::new()
-            .with_media_engine(engine)
-            .with_setting_engine(settings)
-            .with_interceptor_registry(registry)
-            .build();
-        Ok(Self {
-            api,
+    ) -> Self {
+        Self {
+            loopback,
+            microphones: HashMap::new(),
+            feedback: Default::default(),
             cfg,
             peers: HashMap::new(),
             queued: HashMap::new(),
@@ -177,73 +199,75 @@ impl Room {
             retry: HashSet::new(),
             sink,
             sharing: None,
-        })
+        }
     }
-    async fn connection(&mut self, id: i64) -> Result<Arc<RTCPeerConnection>, String> {
+    async fn connection(&mut self, id: i64) -> Result<Peer, String> {
         if let Some(pc) = self.peers.get(&id) {
             return Ok(pc.clone());
         }
         if self.peers.len() >= 48 {
             return Err("The direct voice room is full.".into());
         }
-        let pc = Arc::new(
-            self.api
-                .new_peer_connection(self.cfg.clone())
+        let mut engine = MediaEngine::default();
+        for (rtp_codec, payload_type, kind) in [
+            (opus_codec(), 111, RtpCodecKind::Audio),
+            (video::codec(), 96, RtpCodecKind::Video),
+        ] {
+            engine
+                .register_codec(
+                    RTCRtpCodecParameters {
+                        rtp_codec,
+                        payload_type,
+                        ..Default::default()
+                    },
+                    kind,
+                )
+                .map_err(fail)?;
+        }
+        let registry = register_default_interceptors(Registry::new(), &mut engine)
+            .map_err(fail)?
+            .with(
+                Slot::from(14_000),
+                feedback::Refresh::new(self.feedback.clone()),
+            );
+        let settings = SettingEngineBuilder::new()
+            .with_include_loopback_candidate(self.loopback)
+            .build();
+        let handler = Events {
+            id,
+            wire: self.wire.clone(),
+            audio: self.audio.clone(),
+            state: self.state.clone(),
+            sink: self.sink.clone(),
+        };
+        // Simulated calls must stay on loopback, even on a multi-homed machine.
+        let addrs = if self.loopback {
+            vec!["127.0.0.1:0"]
+        } else {
+            vec!["0.0.0.0:0", "[::]:0"]
+        };
+        let pc: Peer = Arc::new(
+            PeerConnectionBuilder::new()
+                .with_configuration(self.cfg.clone())
+                .with_media_engine(engine)
+                .with_interceptor_registry(registry)
+                .with_setting_engine(settings)
+                .with_handler(Arc::new(handler))
+                .with_runtime(Arc::new(webrtc::runtime::TokioRuntime))
+                .with_udp_addrs(addrs)
+                .build()
                 .await
                 .map_err(fail)?,
         );
-        let wire = self.wire.clone();
-        let audio = self.audio.clone();
-        pc.on_ice_candidate(Box::new(move |candidate| {
-            if !audio.stop.load(Relaxed) {
-                if let Some(Ok(c)) = candidate.map(|c| c.to_json()) {
-                    wire.send(
-                        "voice-ice-candidate",
-                        json!({"targetUserId":id,"candidate":c}),
-                    );
-                }
+        match Transmission::attach(&pc, self.local.subscribe(), None).await {
+            Ok(mic) => {
+                self.microphones.insert(id, mic);
             }
-            Box::pin(async {})
-        }));
-        let status = self.state.clone();
-        pc.on_peer_connection_state_change(Box::new(move |state| {
-            if let Ok(mut x) = status.lock() {
-                x.links.insert(id, state.to_string());
+            Err(e) => {
+                let _ = pc.close().await;
+                return Err(e);
             }
-            Box::pin(async {})
-        }));
-        let audio = self.audio.clone();
-        let status = self.state.clone();
-        let screen = self.sink.clone();
-        let conn = Arc::downgrade(&pc);
-        pc.on_track(Box::new(move |remote, _, _| {
-            let audio = audio.clone();
-            let screen = screen.clone();
-            let conn = conn.clone();
-            let state = status.clone();
-            Box::pin(async move {
-                if remote
-                    .codec()
-                    .capability
-                    .mime_type
-                    .eq_ignore_ascii_case(webrtc::api::media_engine::MIME_TYPE_VP8)
-                {
-                    video::read(conn, remote, id, screen, audio);
-                    return;
-                }
-                if !remote
-                    .codec()
-                    .capability
-                    .mime_type
-                    .eq_ignore_ascii_case(MIME_TYPE_OPUS)
-                {
-                    return;
-                }
-                tokio::spawn(super::reception::read(remote, id, audio, state));
-            })
-        }));
-        let sender = pc.add_track(self.local.clone()).await.map_err(fail)?;
-        tokio::spawn(async move { while sender.read_rtcp().await.is_ok() {} });
+        }
         self.peers.insert(id, pc.clone());
         Ok(pc)
     }
@@ -254,7 +278,7 @@ impl Room {
         self.connection(id).await?;
         self.renegotiate(id).await
     }
-    async fn send_offer(&mut self, id: i64, pc: Arc<RTCPeerConnection>) -> Result<(), String> {
+    async fn send_offer(&mut self, id: i64, pc: Peer) -> Result<(), String> {
         let offer = pc.create_offer(None).await.map_err(fail)?;
         if offer.sdp.len() > 46_000 {
             return Err("Please rejoin voice to refresh the screen-sharing connection.".into());
@@ -357,6 +381,12 @@ impl Room {
                 json!({"targetUserId":id,"answer":answer,"offerId":data["offerId"]}),
             );
         }
+        if let Some(mic) = self.microphones.get(&id) {
+            mic.negotiated().await?;
+        }
+        if let Some(out) = &self.sharing {
+            out.negotiated(id).await?;
+        }
         // A new participant may have offered audio only. Answer their offer
         // first, then add the current share without replacing the audio peer.
         if self.retry.remove(&id) || self.sharing.as_ref().is_some_and(|o| !o.joined(id)) {
@@ -371,6 +401,7 @@ impl Room {
         if let Some(out) = &mut self.sharing {
             out.remove(id);
         }
+        self.microphones.remove(&id);
         self.retry.remove(&id);
         self.queued.remove(&id);
         self.offers.remove(&id);
@@ -387,6 +418,8 @@ impl Room {
         }
     }
     pub async fn close(&mut self) {
+        self.microphones.clear();
+        self.sharing = None;
         for (_, p) in self.peers.drain() {
             let _ = p.close().await;
         }
@@ -399,7 +432,7 @@ mod tests {
     fn must_respect_relay_policy() {
         assert!(config(&json!({"iceServers":[],"iceTransportPolicy":"relay"})).is_err());
         let cfg=config(&json!({"iceServers":[{"urls":"stun:example.invalid"},{"urls":["turn:example.invalid"],"username":"u","credential":"p"}],"iceTransportPolicy":"relay"})).unwrap();
-        assert_eq!(cfg.ice_transport_policy, RTCIceTransportPolicy::Relay);
-        assert_eq!(cfg.ice_servers.len(), 1);
+        assert_eq!(cfg.ice_transport_policy(), RTCIceTransportPolicy::Relay);
+        assert_eq!(cfg.ice_servers().len(), 1);
     }
 }

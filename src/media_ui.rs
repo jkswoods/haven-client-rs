@@ -585,7 +585,7 @@ impl App {
                     .fill(p.rail),
             )
             .show(ctx, |ui| {
-                let size = ctx.screen_rect().size() - eg::vec2(64., 116.);
+                let size = ctx.content_rect().size() - eg::vec2(64., 116.);
                 ui.set_width(size.x);
                 let mut prev = ctx.input(|s| s.key_pressed(eg::Key::ArrowLeft));
                 let mut next = ctx.input(|s| s.key_pressed(eg::Key::ArrowRight));

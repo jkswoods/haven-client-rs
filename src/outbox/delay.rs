@@ -366,7 +366,7 @@ mod tests {
         app.submit();
         app.draft = "Newer text".into();
         let frame = |app: &mut App, events| {
-            ctx.run(
+            ctx.run_ui(
                 eg::RawInput {
                     screen_rect: Some(eg::Rect::from_min_size(
                         eg::Pos2::ZERO,
@@ -375,7 +375,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ctx| app.render(ctx),
+                |root| app.render(root),
             )
         };
         let click = |app: &mut App, label: &str| {

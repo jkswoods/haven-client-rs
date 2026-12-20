@@ -195,21 +195,21 @@ impl App {
         clip: &eg::Response,
         id: eg::Id,
     ) -> Option<Tool> {
-        if !ui.memory(|m| m.is_popup_open(id)) {
+        if !eg::Popup::is_id_open(ui.ctx(), id) {
             return None;
         }
-        let available = clip.rect.top() - ui.ctx().screen_rect().top() - 50.;
+        let available = clip.rect.top() - ui.ctx().content_rect().top() - 50.;
         let compact = available < 420.;
         let items = self.menu_items();
         let row = (((available - 24.) / items.len().max(1) as f32).floor() - 1.).clamp(28., 32.);
         let mut picked = None;
-        eg::popup_above_or_below_widget(
-            ui,
-            id,
-            clip,
-            eg::AboveOrBelow::Above,
-            eg::PopupCloseBehavior::CloseOnClickOutside,
-            |ui| {
+        eg::Popup::from_response(clip)
+            .id(id)
+            .open_memory(None)
+            .align(eg::RectAlign::TOP_START)
+            .layout(eg::Layout::top_down_justified(eg::Align::Min))
+            .close_behavior(eg::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
                 ui.set_width(if compact { 242. } else { 254. });
                 // egui defaults a new Area to 400 points. Allow the full menu
                 // above the button on taller displays and scroll on short ones.
@@ -232,8 +232,7 @@ impl App {
                             }
                         }
                     });
-            },
-        );
+            });
         picked
     }
     pub(super) fn show_option(&mut self, tool: Tool, ctx: &eg::Context) {
@@ -350,9 +349,9 @@ impl App {
                 } else {
                     502.
                 };
-                ui.set_max_height((ctx.screen_rect().height() - 72.).clamp(205., 590.));
+                ui.set_max_height((ctx.content_rect().height() - 72.).clamp(205., 590.));
                 ui.spacing_mut().scroll = eg::style::ScrollStyle::thin();
-                ui.set_width((ctx.screen_rect().width() - 80.).clamp(260., cap));
+                ui.set_width((ctx.content_rect().width() - 80.).clamp(260., cap));
                 ui.horizontal(|ui| {
                     ui.label(w::glyph(icon, 21., p.accent));
                     ui.label(bold(label, 19.));
@@ -361,7 +360,7 @@ impl App {
                     });
                 });
                 ui.add_space(7.);
-                let height = (ctx.screen_rect().height() - 140.).clamp(138., 512.);
+                let height = (ctx.content_rect().height() - 140.).clamp(138., 512.);
                 let done = match &mut sheet {
                     Sheet::Gallery(g) => g.ui(ui, p, self, height),
                     Sheet::Command(filter) => self.command_list(ui, p, filter, height),

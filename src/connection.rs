@@ -172,16 +172,17 @@ impl App {
         true
     }
 
-    pub fn connection_bar(&mut self, ctx: &eg::Context, p: Palette) {
+    pub fn connection_bar(&mut self, root: &mut eg::Ui, p: Palette) {
+        let ctx = &root.ctx().clone();
         let Some(retry) = &mut self.retry else { return };
-        eg::TopBottomPanel::top("offline")
+        eg::Panel::top("offline")
             .show_separator_line(false)
             .frame(
                 eg::Frame::new()
                     .fill(p.nav)
                     .inner_margin(eg::Margin::symmetric(14, 6)),
             )
-            .show(ctx, |ui| {
+            .show_inside(root, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(p.secondary, "Offline · Drafts kept here");
                     if retry.waiting.is_some() {
@@ -318,7 +319,7 @@ mod tests {
         let mut app = active();
         let mut next = Duration::ZERO;
         for _ in 0..6 {
-            let frame = ctx.run(Default::default(), |ctx| app.pump(ctx));
+            let frame = ctx.run_ui(Default::default(), |root| app.pump(root.ctx()));
             next = frame.viewport_output[&eg::ViewportId::ROOT].repaint_delay;
         }
         assert!(next >= Duration::from_millis(9500), "{next:?}");

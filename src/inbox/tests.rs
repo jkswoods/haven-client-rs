@@ -181,7 +181,7 @@ fn temporary_unverified_and_private_content_cannot_enter_previews() {
     assert!(app.inbox.channel(&t, &app.channels).is_none());
 }
 fn frame(app: &mut App, ctx: &eg::Context, events: Vec<eg::Event>) -> eg::FullOutput {
-    ctx.run(
+    ctx.run_ui(
         eg::RawInput {
             screen_rect: Some(eg::Rect::from_min_size(
                 eg::Pos2::ZERO,
@@ -190,7 +190,7 @@ fn frame(app: &mut App, ctx: &eg::Context, events: Vec<eg::Event>) -> eg::FullOu
             events,
             ..Default::default()
         },
-        |ctx| app.inbox_dialog(ctx, Palette::default()),
+        |root| app.inbox_dialog(root.ctx(), Palette::default()),
     )
 }
 fn click(app: &mut App, ctx: &eg::Context, label: &str) {

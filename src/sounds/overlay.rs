@@ -190,7 +190,8 @@ impl Hud {
         ctx.show_viewport_immediate(
             eg::ViewportId::from_hash_of("haven-game-wheel"),
             builder,
-            |ctx, class| {
+            |root, class| {
+                let ctx = &root.ctx().clone();
                 if class != eg::ViewportClass::Immediate {
                     return;
                 }
@@ -207,7 +208,7 @@ impl Hud {
                 let p = Palette::default();
                 eg::CentralPanel::default()
                     .frame(eg::Frame::NONE)
-                    .show(ctx, |ui| {
+                    .show_inside(root, |ui| {
                         let rect = ui.max_rect();
                         let c = rect.center();
                         let unit = (rect.width() / 530.).min(rect.height() / 565.);

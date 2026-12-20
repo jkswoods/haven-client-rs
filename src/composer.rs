@@ -245,7 +245,8 @@ impl App {
         let id = self.composer_id();
         let focus = ui.memory(|m| m.has_focus(id));
         let popup = id.with("message-options");
-        let available = ui.memory(|m| m.top_modal_layer().is_none() && !m.is_popup_open(popup))
+        let available = ui.memory(|m| m.top_modal_layer().is_none())
+            && !eg::Popup::is_id_open(ui.ctx(), popup)
             && self.options.sheet.is_none()
             && !self.picker.visible()
             && self.note.is_none()
@@ -344,7 +345,7 @@ impl App {
                                     p,
                                     i::CIRCLE_PLUS,
                                     "More message options",
-                                    ui.memory(|m| m.is_popup_open(popup)),
+                                    eg::Popup::is_id_open(ui.ctx(), popup),
                                     33.,
                                     22.,
                                     p.secondary,
@@ -353,10 +354,10 @@ impl App {
                             .inner;
                         self.options.anchor = Some(clip.rect);
                         if clip.clicked() || clip.secondary_clicked() {
-                            ui.memory_mut(|m| m.toggle_popup(popup));
+                            eg::Popup::toggle_id(ui.ctx(), popup);
                         }
                         if let Some(action) = self.message_menu_popup(ui, p, &clip, popup) {
-                            ui.memory_mut(|m| m.close_popup());
+                            eg::Popup::close_all(ui.ctx());
                             match action {
                                 Tool::File => choose_file = true,
                                 Tool::Paste => paste = true,
@@ -590,7 +591,7 @@ fn narrow_composer_grows_for_wrapping_and_stops_before_the_feed_disappears() {
     let mut measure = |text: &str| {
         app.draft = text.into();
         let mut height = 0.;
-        let _ = ctx.run(
+        let _ = ctx.run_ui(
             eg::RawInput {
                 screen_rect: Some(eg::Rect::from_min_size(
                     eg::Pos2::ZERO,
@@ -598,8 +599,8 @@ fn narrow_composer_grows_for_wrapping_and_stops_before_the_feed_disappears() {
                 )),
                 ..Default::default()
             },
-            |ctx| {
-                eg::CentralPanel::default().show(ctx, |ui| {
+            |root| {
+                eg::CentralPanel::default().show_inside(root, |ui| {
                     height = ui
                         .scope(|ui| app.input_bar(ui, Palette::default()))
                         .response

@@ -344,7 +344,8 @@ impl Overlay {
         ctx.show_viewport_immediate(
             eg::ViewportId::from_hash_of("haven-call-overlay"),
             builder,
-            |ctx, class| {
+            |root, class| {
+                let ctx = &root.ctx().clone();
                 if class != eg::ViewportClass::Immediate {
                     return;
                 }
@@ -355,7 +356,7 @@ impl Overlay {
                 }
                 eg::CentralPanel::default()
                     .frame(eg::Frame::NONE)
-                    .show(ctx, |ui| {
+                    .show_inside(root, |ui| {
                         paint::list(ui, ui.max_rect(), app, prefs, &list, extra);
                     });
             },

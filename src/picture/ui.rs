@@ -167,7 +167,7 @@ impl Editor {
         let modal = eg::Modal::new("picture-editor".into())
             .frame(w::panel(p))
             .show(ctx, |ui| {
-                let screen = ctx.screen_rect().size();
+                let screen = ctx.content_rect().size();
                 ui.set_width((screen.x - 76.).clamp(384., 878.));
                 ui.horizontal(|ui| {
                     ui.label(bold(

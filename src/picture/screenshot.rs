@@ -91,7 +91,7 @@ impl App {
                 let modal = eg::Modal::new(eg::Id::new("screenshot-picker"))
                     .frame(w::panel(p))
                     .show(ctx, |ui| {
-                        ui.set_width((ctx.screen_rect().width() - 80.).clamp(260., 344.));
+                        ui.set_width((ctx.content_rect().width() - 80.).clamp(260., 344.));
                         ui.horizontal(|ui| {
                             ui.label(w::glyph(i::MONITOR, 21., p.accent));
                             ui.label(bold("Take screenshot", 17.));

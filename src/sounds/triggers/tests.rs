@@ -360,7 +360,7 @@ fn compact_soundboard_can_save_pause_resume_and_remove_without_manage_rights() {
     board.open_list();
     board.select(0);
     let frame = |app: &mut App, events| {
-        ctx.run(
+        ctx.run_ui(
             eg::RawInput {
                 screen_rect: Some(eg::Rect::from_min_size(
                     eg::Pos2::ZERO,
@@ -369,7 +369,7 @@ fn compact_soundboard_can_save_pause_resume_and_remove_without_manage_rights() {
                 events,
                 ..Default::default()
             },
-            |ctx| app.show_board(ctx, p),
+            |root| app.show_board(root.ctx(), p),
         )
     };
     let click = |app: &mut App, label: &str| {
@@ -421,7 +421,7 @@ fn compact_soundboard_can_save_pause_resume_and_remove_without_manage_rights() {
     click(&mut app, "Find a sound");
     frame(&mut app, vec![eg::Event::Text("119".into())]);
     click(&mut app, "Sound 119");
-    assert!(!ctx.memory(|m| m.any_popup_open()));
+    assert!(!eg::Popup::is_any_open(&ctx));
     let draft = app.board.triggers.draft.as_mut().unwrap();
     assert_eq!(draft.path, clip("clip-119").path);
     assert!(draft.filter.is_empty());

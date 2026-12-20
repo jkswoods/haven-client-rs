@@ -233,11 +233,11 @@ impl App {
         };
         self.refresh_saved();
     }
-    fn signin(&mut self, ctx: &eg::Context) {
+    fn signin(&mut self, root: &mut eg::Ui) {
         let p = theme::Palette::default();
         eg::CentralPanel::default()
             .frame(eg::Frame::new().fill(p.nav))
-            .show(ctx, |ui| {
+            .show_inside(root, |ui| {
                 let size = ui.available_size();
                 let art_width = if size.x > 720. { size.x - 458. } else { 0. };
                 let mut form = ui.max_rect();
@@ -478,14 +478,15 @@ impl App {
             self.poll_audio(ctx);
         }
     }
-    fn render(&mut self, ctx: &eg::Context) {
+    fn render(&mut self, root: &mut eg::Ui) {
+        let ctx = &root.ctx().clone();
         if self.prefs.streamer {
             let p = if self.connected {
                 self.addons.palette
             } else {
                 theme::Palette::default()
             };
-            self.streamer_chat(ctx, p);
+            self.streamer_chat(root, p);
             return;
         }
         if self.connected {
@@ -494,8 +495,8 @@ impl App {
                 p.apply(ctx);
                 self.applied = Some(p)
             }
-            self.connection_bar(ctx, p);
-            self.chat(ctx);
+            self.connection_bar(root, p);
+            self.chat(root);
             if !self.connected {
                 return;
             }
@@ -516,7 +517,7 @@ impl App {
                 theme::Palette::default().apply(ctx);
                 self.applied = Some(theme::Palette::default())
             }
-            self.signin(ctx);
+            self.signin(root);
             self.terms_dialog(ctx);
         }
     }
@@ -558,7 +559,7 @@ fn main() -> eframe::Result {
             theme::fonts(&cc.egui_ctx);
             emoji::preload(&cc.egui_ctx);
             theme::Palette::default().apply(&cc.egui_ctx);
-            cc.egui_ctx.style_mut(|style| {
+            cc.egui_ctx.global_style_mut(|style| {
                 style.spacing.item_spacing = eg::vec2(8., 7.);
                 style.spacing.button_padding = eg::vec2(9., 6.);
                 style.visuals.selection.bg_fill = C::from_rgb(32, 75, 78);

@@ -4,7 +4,7 @@ use std::{collections::HashMap, time::Instant};
 
 fn frame(app: &mut App, ctx: &eg::Context, events: Vec<eg::Event>) -> eg::FullOutput {
     let p = Palette::default();
-    ctx.run(
+    ctx.run_ui(
         eg::RawInput {
             screen_rect: Some(eg::Rect::from_min_size(
                 eg::Pos2::ZERO,
@@ -13,8 +13,9 @@ fn frame(app: &mut App, ctx: &eg::Context, events: Vec<eg::Event>) -> eg::FullOu
             events,
             ..Default::default()
         },
-        |ctx| {
-            eg::CentralPanel::default().show(ctx, |ui| {
+        |root| {
+            let ctx = &root.ctx().clone();
+            eg::CentralPanel::default().show_inside(root, |ui| {
                 app.attachment_bar(ui, p);
             });
             app.picture_dialog(ctx, p)

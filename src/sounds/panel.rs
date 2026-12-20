@@ -683,8 +683,8 @@ impl App {
             .backdrop_color(p.rail.linear_multiply(0.42))
             .frame(w::panel(p))
             .show(ctx, |ui| {
-                let width = (ctx.screen_rect().width() - 86.).clamp(330., 746.);
-                let height = (ctx.screen_rect().height() - 252.).clamp(214., 425.);
+                let width = (ctx.content_rect().width() - 86.).clamp(330., 746.);
+                let height = (ctx.content_rect().height() - 252.).clamp(214., 425.);
                 let compact = width < 668.;
                 let editing = b.editor.editing() && b.tab == Tab::Add;
                 ui.set_width(width);

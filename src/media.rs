@@ -867,8 +867,8 @@ mod stability {
             },
         );
         for restored in [false, true] {
-            let out = ctx.run(eg::RawInput::default(), |ctx| {
-                eg::CentralPanel::default().show(ctx, |ui| {
+            let out = ctx.run_ui(eg::RawInput::default(), |root| {
+                eg::CentralPanel::default().show_inside(root, |ui| {
                     let p = theme::Palette::default();
                     if restored {
                         app.input_bar(ui, p);
@@ -920,8 +920,8 @@ mod stability {
                 )),
                 ..Default::default()
             };
-            let _ = ctx.run(input, |ctx| {
-                eg::CentralPanel::default().show(ctx, |ui| {
+            let _ = ctx.run_ui(input, |root| {
+                eg::CentralPanel::default().show_inside(root, |ui| {
                     positions.clear();
                     for (idx, m) in messages.iter().enumerate() {
                         ui.push_id(idx, |ui| {

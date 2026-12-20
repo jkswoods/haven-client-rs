@@ -15,7 +15,7 @@ impl Manager {
                 for (key, name) in actions {
                     if ui.button(&name).clicked() {
                         self.scripts[&key].send(json!({"action":name}));
-                        ui.close_menu();
+                        ui.close();
                     }
                 }
             });
@@ -243,7 +243,7 @@ impl Manager {
         }
         let p = self.palette;
         let response=eg::Modal::new("appearance".into()).frame(eg::Frame::new().fill(p.bg).corner_radius(16).inner_margin(22).stroke(eg::Stroke::new(1.0f32,p.line))).show(ctx,|ui|{
-            ui.set_width((ctx.screen_rect().width()-100.).clamp(410.,660.));
+            ui.set_width((ctx.content_rect().width()-100.).clamp(410.,660.));
             if let Some(key)=self.ask.clone(){return self.approval(ui,key)}
             ui.horizontal(|ui|{
                 ui.label(bold("Customise Haven",23.));
@@ -271,7 +271,7 @@ impl Manager {
             let hint=if self.prefs.safe{"Safe mode is active. Turn it off to restore your choices."}else if self.plugins{"Native layouts adapt the sidebar and message spacing. Scripts run only after approval."}else{"Apply a server palette or import a local .theme.css file. Native widgets use Haven’s colour and size tokens."};
             ui.label(eg::RichText::new(hint).size(13.).color(p.muted));
             let query=self.search.to_lowercase();
-            eg::ScrollArea::vertical().max_height((ctx.screen_rect().height()-340.).clamp(145.,465.)).id_salt(self.plugins).auto_shrink([false,false]).show(ui,|ui|{
+            eg::ScrollArea::vertical().max_height((ctx.content_rect().height()-340.).clamp(145.,465.)).id_salt(self.plugins).auto_shrink([false,false]).show(ui,|ui|{
                 let mut rows=self.items.iter().enumerate().filter(|(_,i)|self.plugins!=(i.kind==Kind::Theme)&&format!("{} {} {}",i.name,i.author,i.detail).to_lowercase().contains(&query)).map(|(idx,it)|(idx,match it.origin{Origin::Local=>0,Origin::Server=>1,Origin::BuiltIn=>2})).collect::<Vec<_>>();
                 rows.sort_by_key(|(_,rank)|*rank);
                 if rows.is_empty(){ui.label("No matching files.");}

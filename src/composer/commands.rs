@@ -720,7 +720,7 @@ mod tests {
         };
         app.nav.composer_focus = true;
         let render = |app: &mut App, events: Vec<eg::Event>| {
-            let _ = ctx.run(
+            let _ = ctx.run_ui(
                 eg::RawInput {
                     screen_rect: Some(eg::Rect::from_min_size(
                         eg::Pos2::ZERO,
@@ -729,8 +729,8 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ctx| {
-                    eg::TopBottomPanel::bottom("draft").show(ctx, |ui| {
+                |root| {
+                    eg::Panel::bottom("draft").show_inside(root, |ui| {
                         app.input_bar(ui, Palette::default());
                     });
                 },

@@ -166,7 +166,7 @@ mod tests {
         for width in [258., 348., 376., 598.] {
             let mut active = Preset::Off;
             let frame = |active: &mut Preset, events| {
-                ctx.run(
+                ctx.run_ui(
                     eg::RawInput {
                         screen_rect: Some(eg::Rect::from_min_size(
                             eg::Pos2::ZERO,
@@ -175,10 +175,10 @@ mod tests {
                         events,
                         ..Default::default()
                     },
-                    |ctx| {
+                    |root| {
                         eg::CentralPanel::default()
                             .frame(eg::Frame::NONE)
-                            .show(ctx, |ui| {
+                            .show_inside(root, |ui| {
                                 picker(ui, p, active);
                                 assert!(ui.min_rect().width() <= width + 1.);
                             });
@@ -202,7 +202,7 @@ mod tests {
         settings.devices.join_muted = true;
         let rect = eg::Rect::from_min_size(eg::pos2(210., 435.), eg::vec2(28., 28.));
         let mut frame = |events| {
-            ctx.run(
+            ctx.run_ui(
                 eg::RawInput {
                     screen_rect: Some(eg::Rect::from_min_size(
                         eg::Pos2::ZERO,
@@ -211,8 +211,8 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ctx| {
-                    eg::CentralPanel::default().show(ctx, |ui| {
+                |root| {
+                    eg::CentralPanel::default().show_inside(root, |ui| {
                         let mic = ui.allocate_rect(rect, eg::Sense::click());
                         settings.effect_menu(&mic, p, None);
                     });

@@ -555,7 +555,7 @@ impl App {
         let created = s(m, "created_at");
         let mut time = None;
         let menu = ui.id().with("actions");
-        let menu_open = ui.memory(|m| m.is_popup_open(menu));
+        let menu_open = eg::Popup::is_id_open(ui.ctx(), menu);
         {
             let ui = &mut frame.content_ui;
             ui.set_width(ui.available_width());
@@ -777,41 +777,42 @@ impl App {
             let point = menu.with("context-position");
             if more.clicked() {
                 ui.data_mut(|d| d.remove::<eg::Pos2>(point));
-                ui.memory_mut(|m| m.toggle_popup(menu))
+                eg::Popup::toggle_id(ui.ctx(), menu)
             } else if !ui.ctx().is_context_menu_open()
                 && ui.rect_contains_pointer(r.rect)
                 && ui.input(|s| s.pointer.secondary_clicked())
             {
                 if let Some(pos) = ui.ctx().pointer_interact_pos() {
                     ui.data_mut(|d| d.insert_temp(point, pos));
-                    ui.memory_mut(|m| m.open_popup(menu));
+                    eg::Popup::open_id(ui.ctx(), menu);
                 }
             }
             let mut anchor = more;
-            if ui.memory(|m| m.is_popup_open(menu)) {
+            if eg::Popup::is_id_open(ui.ctx(), menu) {
                 if let Some(pos) = ui.data(|d| d.get_temp::<eg::Pos2>(point)) {
                     anchor.rect = eg::Rect::from_min_size(pos, eg::Vec2::ZERO);
                 }
             }
             let side = if anchor.rect.bottom() + 226. > ui.clip_rect().bottom() {
-                eg::AboveOrBelow::Above
+                eg::RectAlign::TOP_START
             } else {
-                eg::AboveOrBelow::Below
+                eg::RectAlign::BOTTOM_START
             };
-            if let Some(Some(a)) = eg::popup::popup_above_or_below_widget(
-                ui,
-                menu,
-                &anchor,
-                side,
-                eg::PopupCloseBehavior::CloseOnClick,
-                |ui| self.message_menu(ui, p, m, search),
-            ) {
+            if let Some(Some(a)) = eg::Popup::from_response(&anchor)
+                .id(menu)
+                .open_memory(None)
+                .align(side)
+                .layout(eg::Layout::top_down_justified(eg::Align::Min))
+                .close_behavior(eg::PopupCloseBehavior::CloseOnClick)
+                .show(|ui| self.message_menu(ui, p, m, search))
+                .map(|r| r.inner)
+            {
                 action = Some(a)
             }
         }
         (action, content_top - row_start)
     }
-    pub fn message_area(&mut self, ctx: &eg::Context, p: Palette, layout: Layout) {
+    pub fn message_area(&mut self, root: &mut eg::Ui, p: Palette, layout: Layout) {
         if self.nav.loading
             && self
                 .nav
@@ -821,16 +822,16 @@ impl App {
             self.nav.loading = false;
             self.status = "History request timed out. Refresh the channel to try again.".into();
         }
-        eg::TopBottomPanel::bottom("composer")
+        eg::Panel::bottom("composer")
             .frame(eg::Frame::new().fill(p.bg).inner_margin(15))
-            .show(ctx, |ui| self.compose(ui, p));
+            .show_inside(root, |ui| self.compose(ui, p));
         eg::CentralPanel::default()
             .frame(
                 eg::Frame::new()
                     .fill(p.bg)
                     .inner_margin(eg::Margin::symmetric(16, 12)),
             )
-            .show(ctx, |ui| self.thread(ui, p, layout));
+            .show_inside(root, |ui| self.thread(ui, p, layout));
     }
 
     fn thread(&mut self, ui: &mut eg::Ui, p: Palette, layout: Layout) {

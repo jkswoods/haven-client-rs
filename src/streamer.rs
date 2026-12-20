@@ -63,18 +63,19 @@ impl App {
                     && self.public_room(ch)
             })
     }
-    pub(crate) fn streamer_chat(&mut self, ctx: &eg::Context, p: Palette) {
+    pub(crate) fn streamer_chat(&mut self, root: &mut eg::Ui, p: Palette) {
+        let ctx = &root.ctx().clone();
         let visible = self.public_chat();
         let mut choose = None;
         let mut leave = false;
         if self.connected {
-            eg::TopBottomPanel::top("streamer-channels")
+            eg::Panel::top("streamer-channels")
                 .frame(
                     eg::Frame::new()
                         .fill(p.nav)
                         .inner_margin(eg::Margin::symmetric(12, 8)),
                 )
-                .show(ctx, |ui| {
+                .show_inside(root, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.;
                         let sharing = self
@@ -189,7 +190,7 @@ impl App {
             self.select(room);
         }
         if self.public_chat() {
-            self.message_area(ctx, p, self.addons.layout);
+            self.message_area(root, p, self.addons.layout);
             self.dialogs(ctx, p);
             self.lightbox(ctx, p);
             self.show_picker(ctx, p);
@@ -199,7 +200,7 @@ impl App {
         } else {
             eg::CentralPanel::default()
                 .frame(eg::Frame::new().fill(p.bg))
-                .show(ctx, |ui| {
+                .show_inside(root, |ui| {
                     ui.vertical_centered(|ui| {
                         ui.add_space((ui.available_height() * 0.35).max(8.));
                         ui.label(w::glyph(i::EYE_OFF, 36., p.accent));
@@ -244,12 +245,12 @@ mod tests {
         Palette::default().apply(&ctx);
         let mut text = String::new();
         for _ in 0..4 {
-            let output = ctx.run(
+            let output = ctx.run_ui(
                 eg::RawInput {
                     screen_rect: Some(eg::Rect::from_min_size(eg::Pos2::ZERO, size)),
                     ..Default::default()
                 },
-                |ctx| app.render(ctx),
+                |root| app.render(root),
             );
             for s in output.shapes {
                 collect(&mut text, &s.shape);

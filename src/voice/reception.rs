@@ -11,7 +11,7 @@ use std::{
     sync::{atomic::Ordering::Relaxed, Arc},
     time::{Duration, Instant},
 };
-use webrtc::track::track_remote::TrackRemote;
+use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
 
 const WAIT: Duration = Duration::from_millis(12);
 const WINDOW: usize = 250;
@@ -227,16 +227,19 @@ impl<'a> Listener<'a> {
     }
 }
 
-pub(super) async fn read(remote: Arc<TrackRemote>, id: i64, audio: Arc<Controls>, state: Status) {
+pub(super) async fn read(
+    remote: Arc<dyn TrackRemote>,
+    id: i64,
+    audio: Arc<Controls>,
+    state: Status,
+) {
     let Ok(mut listener) = Listener::new(id, &audio, &state) else {
         return;
     };
-    let mut buf = vec![0u8; 4096];
     while !audio.stop.load(Relaxed) {
-        let next = remote.read(&mut buf);
+        let next = remote.poll();
         tokio::pin!(next);
-        // TrackRemote::read is not cancellation safe. Resume the same read
-        // after the deadline, without discarding a packet or starting over.
+        // Keep polling the same event after a reorder deadline expires.
         let result = if let Some(pending) = &listener.pending {
             let deadline = (pending.header.at + WAIT).into();
             match tokio::time::timeout_at(deadline, &mut next).await {
@@ -249,7 +252,11 @@ pub(super) async fn read(remote: Arc<TrackRemote>, id: i64, audio: Arc<Controls>
         } else {
             next.await
         };
-        let Ok((packet, _)) = result else { break };
+        let packet = match result {
+            Some(TrackRemoteEvent::OnRtpPacket(packet)) => packet,
+            None | Some(TrackRemoteEvent::OnEnded) => break,
+            _ => continue,
+        };
         listener.accept(Packet {
             header: Header {
                 seq: packet.header.sequence_number,

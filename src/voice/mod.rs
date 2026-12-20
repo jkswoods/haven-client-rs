@@ -21,6 +21,7 @@ use crate::{
     s,
 };
 use audio::{Block, Controls, FRAME, RATE};
+use rtc::media::Sample;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -32,7 +33,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
-use webrtc::media::Sample;
 
 #[derive(Clone)]
 struct Wire {
@@ -411,10 +411,7 @@ struct Worker {
     video: screen::Media,
 }
 impl Worker {
-    async fn run(
-        mut self,
-        cfg: webrtc::peer_connection::configuration::RTCConfiguration,
-    ) -> Result<(), String> {
+    async fn run(mut self, cfg: webrtc::peer_connection::RTCConfiguration) -> Result<(), String> {
         let track = peer::track();
         let simulation = self.devices.simulated();
         let mut room = peer::Room::new(
@@ -425,7 +422,7 @@ impl Worker {
             track.clone(),
             simulation,
             self.video.sink,
-        )?;
+        );
         let mut encoder = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip)
             .map_err(|_| "Opus could not start.")?;
         let _ = encoder.set_inband_fec(true);
@@ -538,8 +535,8 @@ impl Worker {
                         self.wire.send("voice-speaking",json!({"speaking":now}));
                     }
                     let encoded=encoder.encode_vec_float(&frame,1500).map_err(|_|"Opus could not encode audio.")?;
-                    let sample=Sample{data:bytes::Bytes::from(encoded),duration:Duration::from_millis(20),..Default::default()};
-                    if !self.audio.stop.load(Relaxed){let _=track.write_sample(&sample).await;}
+                    let sample=Sample{data:bytes::Bytes::from(encoded),duration:Duration::from_millis(20),..Sample::new(Instant::now())};
+                    if !self.audio.stop.load(Relaxed){let _=track.send(Arc::new(sample));}
                 }
             }
         }
