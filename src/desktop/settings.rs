@@ -67,9 +67,9 @@ impl Page {
                 "Keyboard shortcuts for chat and calls",
             ),
             Self::Updates => (
-                "Updates",
+                "Startup & updates",
                 i::DOWNLOAD,
-                "Download and install Haven Native releases",
+                "Choose when Haven opens and manage updates on this device",
             ),
             Self::Server(s) => s.info(),
         }
@@ -102,7 +102,8 @@ impl Page {
             Self::Server(section)=>section.matches(query,&app.access_rights)||app.nav.server.to_lowercase().contains(query),
             _=>[label,hint,match self{
                 Self::Account=>"add server sign out profile status account appearance themes extensions privacy plugins security encryption keys passwords",
-                Self::Chat=>"privacy delay undo send message screenshot streamer mode collections reminders link preview cards steam youtube tiktok github maps dictionary",
+                Self::Chat=>"privacy delay undo send message screenshot streamer mode collections reminders link preview cards steam youtube tiktok github maps dictionary twitch spotify x twitter reddit workshop",
+                Self::Updates=>"start at login login items start up startup autostart sign in launch automatically boot download install releases",
                 Self::Voice=>"device krisp suppression voice changer filter volume gain mic test sound output balance soundboard ducking deafen headset disconnect",
                 Self::Notifications=>"sounds mute volume cue preview elevenlabs tts speech aloud",
                 Self::Game=>"games game overlay people highlight speaker mini panel transparency window tray",
@@ -141,6 +142,7 @@ pub(super) struct Dialog {
     menu: bool,
     leaving: Option<Destination>,
     reset_scroll: bool,
+    startup: super::startup::Startup,
 }
 fn region(ui: &mut eg::Ui, rect: eg::Rect, id: &str) -> eg::Ui {
     let mut child = ui.new_child(
@@ -571,6 +573,7 @@ impl Desktop {
             self.options.live = true;
             self.options.leaving = None;
             self.options.reset_scroll = true;
+            self.options.startup = Default::default();
             if page == Page::Voice {
                 if effect_search(&self.options.search.trim().to_lowercase()) {
                     self.active.open_voice_effects();
@@ -632,6 +635,9 @@ impl Desktop {
             Page::Game => self.game.settings(ui, p, &self.active),
             Page::Shortcuts => return shortcuts(ui, p, &self.active),
             Page::Updates => {
+                self.options.startup.page(ui, p);
+                ui.add_space(12.);
+                w::caption(ui, p, "Updates");
                 let work = busy(&self.active) || self.parked.values().any(busy);
                 self.updates.page(ui, p, work);
             }
@@ -824,6 +830,24 @@ impl Desktop {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn startup_is_a_local_setting_even_before_sign_in() {
+        let mut app = App::default();
+        assert!(Page::first(&app) == Page::Updates);
+        for (connected, streamer) in [(false, false), (true, false), (true, true), (false, true)] {
+            app.connected = connected;
+            app.prefs.streamer = streamer;
+            for search in [
+                "start at login",
+                "sign in",
+                "startup",
+                "autostart",
+                "updates",
+            ] {
+                assert!(Page::Updates.matches(&app, search));
+            }
+        }
+    }
     #[test]
     fn streaming_hides_account_and_server_pages_even_for_owners() {
         let mut app = App {

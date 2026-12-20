@@ -2,6 +2,7 @@
 //! extension processes and drafts. The OS credential store handles saved sign-ins.
 use crate::widgets::EditMenu as _;
 mod settings;
+mod startup;
 use crate::{
     chat::preview,
     configuration, eg, icons as i, protocol,

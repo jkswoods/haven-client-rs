@@ -30,6 +30,7 @@ RestartApplications=no
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts"; Flags: unchecked
+Name: "startatlogin"; Description: "Start Haven Native when I sign in"; GroupDescription: "Startup"; Flags: unchecked; Check: OfferStartup
 
 [Files]
 Source: "..\target\release\haven-native.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -40,5 +41,41 @@ Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{userprograms}\Haven Native"; Filename: "{app}\haven-native.exe"; WorkingDir: "{app}"
 Name: "{userdesktop}\Haven Native"; Filename: "{app}\haven-native.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Haven Native"; ValueData: """{app}\haven-native.exe"" --start-at-login"; Tasks: startatlogin; Flags: createvalueifdoesntexist; Check: OfferStartup
+
 [Run]
 Filename: "{app}\haven-native.exe"; Description: "Open Haven Native"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent
+
+[Code]
+const
+  LoginKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  LoginName = 'Haven Native';
+var
+  FreshInstall: Boolean;
+
+function InitializeSetup: Boolean;
+begin
+  { Cache this before the wizard creates any uninstall records. A previous
+    task selection must never restore an option turned off in the client. }
+  FreshInstall :=
+    not RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\HavenNative_is1') and
+    not RegValueExists(HKCU, LoginKey, LoginName);
+  Result := True;
+end;
+
+function OfferStartup: Boolean;
+begin
+  Result := FreshInstall;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Existing: String;
+begin
+  { The client can opt in after setup, or switch to a portable copy. }
+  if (CurUninstallStep = usUninstall) and
+     RegQueryStringValue(HKCU, LoginKey, LoginName, Existing) and
+     (CompareText(Existing, ExpandConstant('"{app}\haven-native.exe" --start-at-login')) = 0) then
+    RegDeleteValue(HKCU, LoginKey, LoginName);
+end;

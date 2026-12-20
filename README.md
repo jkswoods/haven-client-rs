@@ -36,11 +36,19 @@ Use **Ctrl** on Windows and Linux or **⌘** on macOS with **K** to jump, **F** 
 
 Open the gear beside your name or press **Ctrl+,** (**⌘+,** on macOS). Search by task, such as “noise”, “mouse” or “roles”. On a small window, use the menu at the top to change pages.
 
-- **This device** groups your account, themes and plugins, chat and privacy, voice, notifications, call overlays, shortcuts and updates.
+- **This device** groups your account, themes and plugins, chat and privacy, voice, notifications, call overlays, shortcuts, startup and updates.
 - The group named after your server follows your current permissions. Someone who can only invite people sees **Invite links**. Moderators and administrators may also see [members](docs/server-members.png), roles, media, AutoMod, integrations, audit logs and other server controls. Access and security, connectivity and server policies require the server’s administrator flag. Haven checks requests on the server.
 - Review pending settings before saving. If your permissions change, the client clears the affected controls and reloads your access. Keep the stock Haven admin interface available for tasks outside the native controls.
 
 The Haven icon in the system tray, or menu bar on macOS, restores a minimised window. In a call, its menu also offers mute, deafen, stop sharing and leave. Linux needs a desktop that displays StatusNotifier items.
+
+### Start at login
+
+In alpha.8, open **Settings → Startup & updates → Start at login** to open the normal Haven window when you sign in to your computer. The option is off by default. It applies to your computer account across all Haven servers, works before you connect and leaves **Keep me signed in** unchanged. Turn it off in the same place to remove the login item.
+
+- **Windows** also offers the option on a fresh installation. If Windows pauses startup, check **Settings → Apps → Startup**. Reinstalling respects your choice.
+- **macOS 13 or later** uses Apple’s Login Items. Move Haven Native.app to Applications first. If macOS asks for approval, use **Open Login Items** in Haven.
+- **Linux** uses your desktop’s XDG autostart folder. For a portable Windows or Linux build, keep it in a permanent folder. If you move it, enable the option from the new location to switch copies.
 
 ## In a call
 
@@ -295,7 +303,7 @@ Private conversations use local search over loaded messages. Public links and re
 
 ## Updating
 
-On alpha.2 or later, open **Updates** (under **Settings** from alpha.5 onwards), enable **Include pre-releases** and choose **Check for updates**. If automatic downloads are off, choose **Download update**. Automatic checks contact GitHub at startup and every six hours.
+Open **Settings → Startup & updates** in alpha.8, **Settings → Updates** in alpha.5 through alpha.7 or **Updates** in alpha.2 through alpha.4. Enable **Include pre-releases** and choose **Check for updates**. If automatic downloads are off, choose **Download update**. Automatic checks contact GitHub at startup and every six hours.
 
 For older versions, [download the build for your system](#choose-a-build) and install it manually once. If you already run an alpha.7 preview from GitHub Actions or a local build, download the release directly. The updater skips builds with the same version number.
 

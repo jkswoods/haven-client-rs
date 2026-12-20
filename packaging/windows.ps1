@@ -33,11 +33,20 @@ $uninstall = Join-Path $folder 'unins000.exe'
 foreach ($item in @($folder, $menu, $desktop)) {
     if (Test-Path $item) { throw "Unexpected existing installation at $item" }
 }
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$loginName = 'Haven Native'
+$loginCommand = '"' + $installed + '" --start-at-login'
+function Assert-LoginItem([string]$Expected) {
+    $actual = (Get-ItemProperty -LiteralPath $runKey -Name $loginName -ErrorAction SilentlyContinue).$loginName
+    if ([string]$actual -cne $Expected) { throw 'Unexpected start at login registration.' }
+}
+Assert-LoginItem ''
 $silent = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
 $expected = (Get-FileHash $portable).Hash
 foreach ($pass in @('Install','Reinstall')) {
     Write-Host "$pass and test Haven Native"
     Invoke-CheckedProcess $setup ($silent + '/TASKS=desktopicon')
+    Assert-LoginItem ''
     if ((Get-FileHash $installed).Hash -ne $expected) { throw 'Installed EXE differs from the portable build.' }
     if ((Get-FileHash (Join-Path $folder 'THIRD-PARTY-NOTICES.txt')).Hash -ne (Get-FileHash (Join-Path $root 'THIRD-PARTY-NOTICES.txt')).Hash) {
         throw 'Missing third-party notices.'
@@ -53,4 +62,31 @@ Invoke-CheckedProcess $uninstall $silent
 foreach ($item in @($installed, $menu, $desktop)) {
     if (Test-Path $item) { throw "Uninstall left $item behind" }
 }
+Assert-LoginItem ''
 Write-Host 'Installation, shortcuts, second install, executable checks and uninstall passed.'
+
+# In the disposable VM, exercise an explicit opt-in and later in-app opt-out.
+Invoke-CheckedProcess $setup ($silent + '/TASKS=startatlogin')
+Assert-LoginItem $loginCommand
+Invoke-CheckedProcess $setup $silent
+Assert-LoginItem $loginCommand
+Remove-ItemProperty -LiteralPath $runKey -Name $loginName
+Invoke-CheckedProcess $setup $silent
+Assert-LoginItem ''
+Set-ItemProperty -LiteralPath $runKey -Name $loginName -Value $loginCommand
+Invoke-CheckedProcess $uninstall $silent
+Assert-LoginItem ''
+
+# Uninstalling the installed copy must not remove a portable copy's entry.
+$otherCommand = '"' + $portable + '" --start-at-login'
+Set-ItemProperty -LiteralPath $runKey -Name $loginName -Value $otherCommand
+try {
+    Invoke-CheckedProcess $setup ($silent + '/TASKS=startatlogin')
+    Assert-LoginItem $otherCommand
+    Invoke-CheckedProcess $uninstall $silent
+    Assert-LoginItem $otherCommand
+} finally {
+    Assert-LoginItem $otherCommand
+    Remove-ItemProperty -LiteralPath $runKey -Name $loginName
+}
+Write-Host 'Start at login defaults, opt-in, upgrade, opt-out, uninstall and portable copy checks passed.'

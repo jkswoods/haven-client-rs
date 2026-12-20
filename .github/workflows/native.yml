@@ -99,6 +99,11 @@ jobs:
         run: |
           cargo test --locked --release
           cargo build --locked --release
+      - name: Test macOS login items in a disposable app
+        if: runner.os == 'macOS'
+        env:
+          HAVEN_CI_ENVIRONMENT: ${{ runner.environment }}
+        run: bash tests/macos-login.sh
       - name: Bundle macOS
         if: runner.os == 'macOS'
         run: |

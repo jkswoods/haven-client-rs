@@ -24,7 +24,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev clang libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake pulseaudio pulseaudio-utils dbus-daemon gnome-keyring libsecret-tools
+          sudo apt-get install -y libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev clang libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake pulseaudio pulseaudio-utils dbus-daemon gnome-keyring libsecret-tools desktop-file-utils libglib2.0-bin
           rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
           rustup default stable
       - name: Verify offline speech libraries
@@ -55,6 +55,8 @@ jobs:
           echo "f52db132a8d81af3466e6de9fc527e9fdeeeea54cb4bcdd71bc843782f8d1fdc  $fixture/e2e.js" | sha256sum --check
           echo "498738d1501e6db3e8531ac03501775576f374f8c7b9ddd1684a324f47446c84  $fixture/e2e-group.js" | sha256sum --check
           HAVEN_E2E_JS="$fixture/e2e.js" cargo test --locked webcrypto_interop -- --ignored
+      - name: Validate the Linux login item with a temporary executable
+        run: dbus-run-session -- cargo test --locked desktop_entry_launches_only_the_expected_local_program -- --ignored
       - name: Check the tray menu on a private session bus
         run: dbus-run-session -- cargo test --locked linux_tray_round_trip -- --ignored
       - name: Upgrade saved sign-in in an isolated Secret Service
