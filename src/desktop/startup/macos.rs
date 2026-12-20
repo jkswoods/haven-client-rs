@@ -43,7 +43,10 @@ fn status(code: isize) -> State {
         0 => Ok(Status::Off),
         1 => Ok(Status::On),
         2 => Ok(Status::NeedsApproval),
-        3 => Err(INSTALL),
+        // A signed .app may return NotFound before its first registration.
+        // The bundle check above is separate. Offer registration, but never
+        // claim it is enabled until the OS reports Enabled.
+        3 => Ok(Status::Unlisted),
         _ => Err(ACCESS),
     }
 }
@@ -54,8 +57,10 @@ pub(super) fn read() -> State {
 }
 pub(super) fn set(enable: bool) -> Result<(), &'static str> {
     let service = service()?;
-    // SAFETY: These selectors return BOOL. The optional NSError ** may be NULL.
-    let error = ptr::null_mut::<*mut AnyObject>();
+    let mut cause: *mut AnyObject = ptr::null_mut();
+    let error = &raw mut cause;
+    // SAFETY: Both selectors return BOOL and take an autoreleasing NSError **.
+    // The pointer is used only for the duration of this call.
     let success: bool = unsafe {
         if enable {
             msg_send![&*service, registerAndReturnError: error]
@@ -63,9 +68,16 @@ pub(super) fn set(enable: bool) -> Result<(), &'static str> {
             msg_send![&*service, unregisterAndReturnError: error]
         }
     };
-    if success || (enable && read() == Ok(Status::NeedsApproval)) {
+    if success || (enable && matches!(read(), Ok(Status::On | Status::NeedsApproval))) {
         Ok(())
     } else {
+        #[cfg(test)]
+        if !cause.is_null() {
+            // SAFETY: The returned NSError is valid in this autorelease pool.
+            // Log only a numeric code, never user paths or system reports.
+            let code: isize = unsafe { msg_send![cause, code] };
+            eprintln!("Login item registration change failed (code {code}, enable={enable})");
+        }
         Err(ACCESS)
     }
 }
@@ -97,7 +109,7 @@ mod tests {
         assert_eq!(status(0), Ok(Status::Off));
         assert_eq!(status(1), Ok(Status::On));
         assert_eq!(status(2), Ok(Status::NeedsApproval));
-        assert_eq!(status(3), Err(INSTALL));
+        assert_eq!(status(3), Ok(Status::Unlisted));
         assert!(status(32).is_err());
     }
 
@@ -113,15 +125,35 @@ mod tests {
             .unwrap()
             .ends_with("Haven Login Test.app/Contents/MacOS/haven-native"));
         objc2::rc::autoreleasepool(|_| {
-            assert_eq!(read(), Ok(Status::Off));
+            let initial = read();
+            assert!(
+                matches!(initial, Ok(Status::Off | Status::Unlisted)),
+                "{initial:?}"
+            );
+            let wait = |enabled: bool| {
+                let mut current = read();
+                for _ in 0..30 {
+                    if matches!(current, Ok(Status::On | Status::NeedsApproval)) == enabled {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    current = read();
+                }
+                current
+            };
             set(true).unwrap();
-            let after = read();
+            let after = wait(true);
             set(false).unwrap();
+            let removed = wait(false);
+            eprintln!("Login item {initial:?} -> {after:?} -> {removed:?}");
             assert!(
                 matches!(after, Ok(Status::On | Status::NeedsApproval)),
                 "{after:?}"
             );
-            assert_eq!(read(), Ok(Status::Off));
+            assert!(
+                matches!(removed, Ok(Status::Off | Status::Unlisted)),
+                "{removed:?}"
+            );
         });
     }
 }

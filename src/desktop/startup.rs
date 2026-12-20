@@ -30,6 +30,8 @@ enum Status {
     OtherCopy,
     #[cfg(target_os = "macos")]
     NeedsApproval,
+    #[cfg(target_os = "macos")]
+    Unlisted,
 }
 type State = Result<Status, &'static str>;
 
@@ -81,6 +83,10 @@ impl Startup {
                     }
                 }
                 #[cfg(target_os = "macos")]
+                Ok(Status::Unlisted) => {
+                    ui.colored_label(p.secondary, "Ask macOS to open Haven Native when you sign in.");
+                }
+                #[cfg(target_os = "macos")]
                 Ok(Status::NeedsApproval) => {
                     ui.colored_label(p.secondary, "Allow Haven Native in Login Items to finish setup.");
                     ui.horizontal_wrapped(|ui| {
@@ -110,6 +116,10 @@ impl Startup {
             if state.is_ok() {
                 if let Some(issue) = self.issue {
                     ui.colored_label(p.danger, issue);
+                    #[cfg(target_os = "macos")]
+                    if !pending && w::hand(ui.button("Open Login Items")).clicked() {
+                        platform::open_settings();
+                    }
                 }
             }
         });
@@ -119,10 +129,10 @@ impl Startup {
             self.state = Some(actual);
             let expected = if enable { Status::On } else { Status::Off };
             #[cfg(target_os = "macos")]
-            let expected = if enable && actual == Ok(Status::NeedsApproval) {
-                Status::NeedsApproval
-            } else {
-                expected
+            let expected = match (enable, actual) {
+                (true, Ok(Status::NeedsApproval)) => Status::NeedsApproval,
+                (false, Ok(Status::Unlisted)) => Status::Unlisted,
+                _ => expected,
             };
             if self.issue.is_none() && actual.is_ok_and(|status| status != expected) {
                 self.issue =

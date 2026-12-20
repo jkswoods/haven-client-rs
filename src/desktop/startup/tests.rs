@@ -146,3 +146,20 @@ fn pending_approval_cannot_register_twice() {
     f.click("Remove request");
     assert_eq!(f.current.get(), Some(Status::Off));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn registration_from_an_unlisted_app_requires_a_click_and_an_os_confirmation() {
+    let mut f = Fixture::new();
+    f.current.set(Some(Status::Unlisted));
+    f.deny = true;
+    f.paint(true, vec![]);
+    assert_eq!(f.writes.get(), 0);
+    f.click("Start at login");
+    assert_eq!(f.options.state, Some(Ok(Status::Unlisted)));
+    assert!(f.options.issue.is_some());
+    f.deny = false;
+    f.click("Start at login");
+    assert_eq!(f.options.state, Some(Ok(Status::On)));
+    assert!(f.options.issue.is_none());
+}
