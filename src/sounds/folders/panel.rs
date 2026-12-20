@@ -125,7 +125,7 @@ impl Board {
                     width - reserve,
                 );
                 if full {
-                    new = w::labeled(ui, p, i::PLUS, "New folder", false, 121., 34.)
+                    new = w::labeled(ui, p, i::FOLDER_PLUS, "New folder", false, 121., 34.)
                         .on_hover_text("Create a folder on this device")
                         .clicked();
                 }
@@ -568,7 +568,8 @@ impl Board {
                         "Find a folder",
                         width - 121. - ui.spacing().item_spacing.x,
                     );
-                    new = w::labeled(ui, p, i::PLUS, "New folder", false, 121., 34.).clicked();
+                    new =
+                        w::labeled(ui, p, i::FOLDER_PLUS, "New folder", false, 121., 34.).clicked();
                 });
                 if new {
                     self.organize(Organizer::create(Some(*id)));

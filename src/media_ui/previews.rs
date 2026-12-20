@@ -105,10 +105,15 @@ impl Brand {
         let (title, icon, dark, day) = match self {
             Self::Steam => ("Steam", i::GAMEPAD_2, [114, 202, 255], [13, 100, 154]),
             Self::Maps => ("Google Maps", i::MAP_PIN, [109, 218, 174], [14, 106, 81]),
-            Self::Github => ("GitHub", i::CODE, [196, 174, 255], [95, 62, 163]),
+            Self::Github => ("GitHub", i::GITHUB, [196, 174, 255], [95, 62, 163]),
             Self::YouTube => ("YouTube", i::PLAY, [255, 126, 133], [179, 35, 48]),
             Self::TikTok => ("TikTok", i::MUSIC_2, [81, 226, 228], [8, 104, 108]),
-            Self::Urban => ("Urban Dictionary", i::TYPE, [255, 218, 96], [138, 86, 0]),
+            Self::Urban => (
+                "Urban Dictionary",
+                i::BOOK_OPEN,
+                [255, 218, 96],
+                [138, 86, 0],
+            ),
         };
         let [r, g, b] = if light { day } else { dark };
         (title, icon, C::from_rgb(r, g, b))

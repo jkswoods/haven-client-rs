@@ -48,6 +48,10 @@ impl Gallery {
     fn fixture(&mut self, ctx: &eg::Context) {
         self.app.media = Media::default();
         let case = self.cases[self.page].clone();
+        if let Some(folder) = case["folder"].as_str() {
+            self.app.board.example_folder(folder, case["wheel"] == true);
+            return;
+        }
         let url = s(&case, "url");
         let info = Card::parse(url, &case["card"]).expect("Card fixture");
         self.insert(Key::Preview(url.into()), Cached::Info(Arc::new(info)));
@@ -170,6 +174,11 @@ impl eframe::App for Gallery {
         eg::CentralPanel::default()
             .frame(eg::Frame::new().fill(p.bg).inner_margin(20))
             .show_inside(root, |ui| {
+                if case["folder"].is_string() {
+                    self.app.show_board(&ctx, p);
+                    self.bounds = ctx.content_rect().size();
+                    return;
+                }
                 ui.set_width(width - 40.);
                 ui.push_id(self.page, |ui| {
                     self.app

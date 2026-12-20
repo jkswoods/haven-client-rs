@@ -144,8 +144,11 @@ impl Place {
         self.point.map(|(lat, lon)| format!("{lat:.6}, {lon:.6}"))
     }
     pub fn destination(&self) -> String {
-        if self.name.is_empty() {
-            self.coordinates().unwrap_or_default()
+        if let Some((lat, lon)) = self
+            .point
+            .filter(|_| !self.is_centre || self.name.is_empty())
+        {
+            format!("{lat:.6},{lon:.6}")
         } else {
             self.name.clone()
         }

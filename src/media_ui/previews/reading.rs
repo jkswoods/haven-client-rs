@@ -60,7 +60,7 @@ impl Panel<'_> {
                 }
             }
         } else {
-            meta.push("Public repository".into())
+            meta.push("Repository".into())
         }
         self.text(
             rect(left + 54., top + 24., b.width() - 54., 19.),
@@ -182,8 +182,8 @@ impl Panel<'_> {
     fn repo_stats(&self, g: &Repository, repo: &Repo, b: eg::Rect) {
         let mut x = b.left();
         for (path, value, icon, label) in [
-            ("stargazers", g.stars, i::STARS, "stars"),
-            ("forks", g.forks, i::CORNER_UP_LEFT, "forks"),
+            ("stargazers", g.stars, i::STAR, "stars"),
+            ("forks", g.forks, i::GIT_FORK, "forks"),
         ] {
             let text = count(value);
             let width = w::text_width(self.ui, &text, font(13., true)) + 26.;

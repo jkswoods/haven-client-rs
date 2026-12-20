@@ -244,7 +244,7 @@ impl Board {
                             w::tool(&mut buttons, p, i::PENCIL, "Edit sound", false).clicked()
                         };
                         relocate |=
-                            w::tool(&mut buttons, p, i::FOLDER_OPEN, "Move to folder", false)
+                            w::tool(&mut buttons, p, i::FOLDER_INPUT, "Move to folder", false)
                                 .clicked();
                     }
                     if relocate {

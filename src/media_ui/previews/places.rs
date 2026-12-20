@@ -133,12 +133,18 @@ impl Panel<'_> {
                     },
                 );
             }
-            self.centred(
-                control,
-                label,
-                if step < 53. { 10.5 } else { 12. },
-                if mode == n { self.ink } else { p.secondary },
-            );
+            let color = if mode == n { self.ink } else { p.secondary };
+            if step < 55. {
+                w::icon(
+                    &self.draw,
+                    control.center(),
+                    [i::CAR, i::FOOTPRINTS, i::TRAIN_FRONT, i::BIKE][n],
+                    16.,
+                    color,
+                );
+            } else {
+                self.centred(control, label, 12., color);
+            }
             if r.clicked() {
                 state.mode = Some(n)
             }

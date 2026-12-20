@@ -102,6 +102,23 @@ Open [Settings → Chat & privacy](docs/chat-privacy.png). These preferences app
 
 **Streamer Mode** hides DMs, private channels, server details, profiles, the inbox and caller names. It silences notifications and spoken messages across servers. Use **Ctrl+Shift+Y** (**⌘+Shift+Y** on macOS) from chat to toggle it. **Public messages, author names and public drafts stay visible.** It does not hide other applications or stop an existing screen share.
 
+## Interactive link previews
+
+The alpha.8 preview recognises six kinds of public links. The title bar lets you copy the original link, open it in your browser or collapse the card. Put angle brackets around a link to suppress its preview, for example `<https://github.com/rust-lang/rust>`.
+
+| Shared link | What you can do in the message |
+| --- | --- |
+| **Steam** store game | Check the regional price, discount and [review summary](https://partner.steamgames.com/doc/webapi/IUserReviewsService#GetAppReviews). Browse screenshots with arrows or thumbnails and click a screenshot to enlarge it. |
+| **Google Maps** | Pan and zoom a shared point, copy coordinates, choose a travel mode and [open directions](https://developers.google.com/maps/documentation/urls/get-started). A place name alone gives you a search destination. |
+| **GitHub** | See project statistics, read a README excerpt, inspect an issue or pull request and copy the HTTPS clone URL. |
+| **YouTube** | Adjust the shared start time in ten-second steps. Click the time to return to the beginning, copy a timed link or play from that point on YouTube. |
+| **TikTok** | Read the full caption, inspect the creator and available audio and engagement details, or open the post on TikTok. |
+| **Urban Dictionary** | Flip through definitions, switch to an example or copy the displayed text. |
+
+**Privacy.** Haven checks the public link first and proxies preview images. Extra details are optional. Choose **Load** or **Explore map** on an individual card, or enable **Settings → Chat & privacy → Load extra details automatically**. The setting applies across servers on this device. Direct requests expose your IP address and the requested item to the provider. Google Maps short links and TikTok short links may need a lookup. Maps with coordinates use map tiles [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright), cached on your device.
+
+Extra lookups stay off in Streamer Mode. Private, encrypted and restricted conversations skip public cards. The client respects server preview restrictions. Provider availability, region and rate limits can affect the details shown. Videos open on the original platform. Cards keep the same height as their data and images load.
+
 ## Reading longer conversations
 
 Scroll up to load earlier messages. Haven Native keeps your place while images load, messages change or you switch channels. A new-message count takes you to the first arrival while you were reading. **Latest** jumps back from older history. Your position and drafts stay in memory for the current session.
@@ -259,7 +276,7 @@ Choose **+** beside Direct Messages or open a profile to start a conversation. S
 
 Haven Native supports encrypted one-to-one messages, replies, edits, attachments and signed messages in existing groups. Open **Encryption** to set up group signing or share a new group key after membership changes. The client remembers key fingerprints per account and server. If a contact’s keys change, verify the displayed information with the person over a trusted channel before accepting it. Messages from before you joined, unavailable backups and messages with unverifiable keys can stay locked.
 
-Private conversations use local search over loaded messages. Public link cards and remote images use Haven’s preview and media services. Private and encrypted conversations do not automatically send pasted links for previews. Server policies can disable these services.
+Private conversations use local search over loaded messages. Public links and remote images use Haven’s preview and media services, with [optional provider lookups](#interactive-link-previews) in alpha.8. Private and encrypted conversations do not automatically send pasted links for previews. Server policies can disable these services.
 
 ## Updating
 

@@ -345,3 +345,54 @@ impl Board {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "preview-examples")]
+impl Board {
+    pub(crate) fn example_folder(&mut self, folder: &str, wheel: bool) {
+        *self = Self::default();
+        self.list = [
+            "Games - Ready",
+            "Games - Victory",
+            "Jingles - Drum roll",
+            "Reactions - Crowd - Applause",
+            "Reactions - Crowd - Cheers",
+            "Reactions - Laugh",
+            "Reactions - Gasps",
+            "Reactions - Aww",
+            "Reactions - Whistle",
+            "Reactions - Wow",
+            "Reactions - Encore",
+            "Air-horn",
+            "Doorbell",
+            "Crickets",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(n, name)| Clip {
+            name: name.into(),
+            path: format!("/sounds/example-{n}.wav"),
+            level: 1.,
+        })
+        .collect();
+        for (n, c) in self.list.iter().enumerate() {
+            let length = 19_200 + 7_200 * n;
+            let samples = (0..length)
+                .map(|j| {
+                    let part = j as f32 / length as f32;
+                    (part * std::f32::consts::PI).sin() * (part * (n + 2) as f32).cos()
+                })
+                .collect();
+            self.cache
+                .insert(c.path.clone(), Sample::Ready(Audio::decode(samples)));
+        }
+        self.open_list();
+        self.first_eight();
+        self.browse(folder.to_owned());
+        if wheel {
+            self.tab = Tab::Wheel;
+            if !folder.is_empty() {
+                self.wheel_navigate(&Item::Folder(folder.to_owned()))
+            }
+        }
+    }
+}

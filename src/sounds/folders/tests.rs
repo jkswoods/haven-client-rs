@@ -218,3 +218,122 @@ fn compact_folder_buttons_navigate_and_play_only_after_the_user_asks() {
     assert!(app.board.library_back());
     assert!(!app.board.manual_pending());
 }
+
+#[test]
+fn create_collect_pin_and_enter_a_personal_folder_without_upload_permission() {
+    for size in [eg::vec2(520., 480.), eg::vec2(960., 740.)] {
+        let ctx = eg::Context::default();
+        crate::theme::fonts(&ctx);
+        let p = Palette::default();
+        p.apply(&ctx);
+        let mut app = App {
+            board: board(&["Applause", "Whistle", "Laugh"]),
+            ..Default::default()
+        };
+        app.board.open_list();
+        let frame = |app: &mut App, events| {
+            ctx.run_ui(
+                eg::RawInput {
+                    screen_rect: Some(eg::Rect::from_min_size(eg::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |root| app.show_board(root.ctx(), p),
+            )
+        };
+        let click = |app: &mut App, name: &str| {
+            for _ in 0..6 {
+                frame(app, vec![]);
+            }
+            let pos = frame(app, vec![])
+                .shapes
+                .into_iter()
+                .find_map(|s| match s.shape {
+                    eg::Shape::Text(t) if t.galley.text() == name => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing {name} in {size:?}"));
+            assert!(pos.x < size.x && pos.y < size.y);
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![
+                        eg::Event::PointerMoved(pos),
+                        eg::Event::PointerButton {
+                            pos,
+                            button: eg::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+        };
+        let number = |app: &mut App, key| {
+            for _ in 0..5 {
+                frame(app, vec![]);
+            }
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![eg::Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed,
+                        repeat: false,
+                        modifiers: Default::default(),
+                    }],
+                );
+            }
+        };
+        click(&mut app, "New folder");
+        for _ in 0..5 {
+            frame(&mut app, vec![]);
+        }
+        frame(&mut app, vec![eg::Event::Text("Cheers".into())]);
+        click(&mut app, "Create folder");
+        assert_eq!(app.board.folders.path, "Cheers");
+        click(&mut app, "Move sounds here");
+        click(&mut app, "Applause");
+        click(&mut app, "Whistle");
+        click(&mut app, "Move here (2)");
+        assert_eq!(
+            app.board.folders.tree.entries("Cheers"),
+            [Item::Sound(0), Item::Sound(1)]
+        );
+        click(&mut app, &i::ARROW_LEFT.to_string());
+        assert_eq!(app.board.folders.path, "");
+        click(&mut app, &i::PIN.to_string());
+        assert!(app.board.assigning && app.board.tab == Tab::Wheel);
+        number(&mut app, eg::Key::Num4);
+        assert_eq!(app.board.folder_position("Cheers"), Some(3));
+        number(&mut app, eg::Key::Num4);
+        assert!(app.board.folders.page.nested());
+        number(&mut app, eg::Key::Num2);
+        assert_eq!(app.board.selected, Some(1));
+        number(&mut app, eg::Key::Num8);
+        assert!(!app.board.folders.page.nested());
+        assert_eq!(app.board.selected, None);
+        assert!(!app.board.manual_pending());
+        assert!(app.board.open);
+    }
+}
+#[test]
+fn a_full_server_library_shares_unchanged_rows_until_a_move_or_search() {
+    let names = (0..2000)
+        .map(|i| format!("Folder {i} - Clip {i}"))
+        .collect::<Vec<_>>();
+    let mut b = board(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let first = b.folders.rows("");
+    assert_eq!(first.len(), 2000);
+    assert!(Arc::ptr_eq(&first, &b.folders.rows("")));
+    assert_eq!(b.folders.rows("Clip 1999").as_ref(), [Item::Sound(1999)]);
+    b.move_clips(&BTreeSet::from(["/sounds/c1999.wav".into()]), "Folder 1");
+    assert_eq!(
+        b.folders.rows("").as_ref(),
+        [Item::Sound(1), Item::Sound(1999)]
+    );
+    assert_eq!(b.folders.tree.dirs[""].count, 2000);
+}

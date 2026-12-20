@@ -68,7 +68,7 @@ fn maps_keep_the_real_pin_separate_from_the_camera_and_validate_shortcuts() {
     assert_eq!(place.zoom, 14);
     assert_eq!(
         place.directions(1),
-        "https://www.google.com/maps/dir/?api=1&destination=Tower+Bridge&travelmode=walking"
+        "https://www.google.com/maps/dir/?api=1&destination=51.505460%2C-0.075360&travelmode=walking"
     );
     let short = Target::detect("https://maps.app.goo.gl/AbCD3?g_st=test").unwrap();
     assert_eq!(short.resolved(url), Some(Target::Map(place)));
