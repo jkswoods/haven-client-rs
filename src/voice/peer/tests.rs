@@ -157,3 +157,83 @@ async fn voice_and_screen_survive_join_share_restart_and_leave() {
         c.room.close().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires Node.js and Google Chrome on a disposable Linux runner"]
+async fn chrome_media_round_trip() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Command as Process, Stdio},
+    };
+    let mut browser = Process::new("node")
+        .arg("tests/webrtc.cjs")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = browser.stdin.take().unwrap();
+    let reader = BufReader::new(browser.stdout.take().unwrap());
+    let (tx, rx) = mpsc::channel();
+    let stream = std::thread::spawn(move || {
+        for line in reader.lines().map_while(Result::ok) {
+            if tx
+                .send(serde_json::from_str::<(String, Value)>(&line).unwrap())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let mut client = Client::new(1);
+    let share = screen::Source::synthetic();
+    share.start(false);
+    client.room.set_share(Some(share)).await.unwrap();
+    let mut stats = Value::Null;
+    let start = Instant::now();
+    loop {
+        while let Ok((event, mut body)) = rx.try_recv() {
+            match event.as_str() {
+                "stats" => stats = body,
+                "screen" => client
+                    .room
+                    .sink
+                    .watch(
+                        2,
+                        body["id"].as_str().unwrap().into(),
+                        eg::Context::default(),
+                    )
+                    .unwrap(),
+                "error" => panic!("Chrome reported {body}"),
+                "voice-offer" | "voice-answer" | "voice-ice-candidate" => {
+                    body["from"] = json!({"id":2});
+                    client.room.signal(&event, &body).await.unwrap();
+                }
+                _ => panic!("Unexpected browser event"),
+            }
+        }
+        while let Ok(command) = client.commands.try_recv() {
+            writeln!(output, "{}", json!(command)).unwrap();
+        }
+        client.transmit();
+        let audible = client.audible();
+        let frames = client.room.sink.decoded_frames();
+        if stats["audible"] == true
+            && stats["frames"].as_u64().unwrap_or_default() >= 3
+            && audible >= 12
+            && frames >= 3
+        {
+            break;
+        }
+        assert!(
+            browser.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(28),
+            "Chrome {stats}, native audible {audible} video {frames}, links {:?}",
+            client.room.state.lock().unwrap().links
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    client.room.close().await;
+    client.room.sink.stop();
+    drop(output);
+    assert!(browser.wait().unwrap().success());
+    stream.join().unwrap();
+}

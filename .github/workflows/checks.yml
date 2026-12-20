@@ -42,6 +42,8 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets --message-format=short -- -D warnings
           cargo test --locked
+      - name: Verify two-way audio and screen sharing with Chrome
+        run: cargo test --locked chrome_media_round_trip -- --ignored
       - name: Verify direct and group messages against Haven 4.32.0
         run: |
           fixture="$RUNNER_TEMP/haven"
