@@ -163,7 +163,6 @@ pub const SLASH: char = '';
 pub const CLIPBOARD_PASTE: char = '';
 pub const GIT_FORK: char = '';
 pub const STAR: char = '';
-pub const GITHUB: char = '';
 pub const BOOK_OPEN: char = '';
 pub const FOLDER_PLUS: char = '';
 pub const FOLDER_INPUT: char = '';

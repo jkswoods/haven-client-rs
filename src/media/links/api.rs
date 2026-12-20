@@ -4,6 +4,12 @@ use super::{clean, external, param, tiktok_link, Query, Repo, Target};
 use crate::{protocol, s};
 use serde_json::{json, Value};
 use std::time::Duration;
+mod channels;
+mod music;
+mod workshop;
+pub(crate) use channels::{Broadcast, Social};
+pub(crate) use music::{Album, Record};
+pub(crate) use workshop::Workshop;
 
 pub(in crate::media) const AGENT: &str = concat!(
     "HavenNative/",
@@ -27,6 +33,7 @@ pub(crate) struct Game {
     pub total: u64,
     pub developer: String,
     pub gallery: Vec<String>,
+    pub originals: std::collections::HashMap<String, String>,
 }
 #[derive(Default, Debug)]
 pub(crate) struct Repository {
@@ -73,6 +80,10 @@ pub(crate) struct Definition {
 #[derive(Debug)]
 pub(crate) enum Data {
     Game(Game),
+    Workshop(Workshop),
+    Twitch(Broadcast),
+    Spotify(Record),
+    Tracks(Album),
     Github(Repository),
     Readme(String),
     TikTok(Video),
@@ -192,6 +203,22 @@ impl Game {
         {
             if !out.gallery.contains(&uri) {
                 out.gallery.push(uri)
+            }
+        }
+        for shot in game["screenshots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(20)
+        {
+            let small = s(shot, "path_thumbnail");
+            if let Some(full) = image(
+                s(shot, "path_full"),
+                &["steamstatic.com", "steamcontent.com"],
+            ) {
+                if out.gallery.iter().any(|item| item == small) && small != full {
+                    out.originals.insert(small.into(), full);
+                }
             }
         }
         (!out.title.is_empty()).then_some(out)
@@ -420,6 +447,10 @@ pub(in crate::media) fn definitions(term: &str, v: &Value) -> Option<Vec<Definit
 impl Query {
     pub(in crate::media) fn fetch(&self) -> Result<Data, String> {
         let data = match self {
+            Query::Workshop(id) => Workshop::get(*id).map(Data::Workshop),
+            Query::Twitch(source) => Broadcast::get(source).map(Data::Twitch),
+            Query::Spotify(record) => Record::get(record).map(Data::Spotify),
+            Query::Tracks(id) => Album::get(id).map(Data::Tracks),
             Query::Game(id) => {
                 let listing = json_body(&format!(
                     "https://store.steampowered.com/api/appdetails?appids={id}&l=english"

@@ -1,6 +1,6 @@
 use super::*;
 
-fn timecode(seconds: u32) -> String {
+pub(super) fn timecode(seconds: u32) -> String {
     if seconds >= 3600 {
         format!(
             "{}:{:02}:{:02}",

@@ -62,6 +62,22 @@ impl Gallery {
         };
         if let Some(query) = target.lookup().filter(|_| self.app.prefs.provider_previews) {
             let data = match &target {
+                Target::Twitch(resource) => api::Broadcast::parse(
+                    resource,
+                    &fs::read_to_string(file(&self.input, s(&case, "details"))).unwrap(),
+                )
+                .map(Data::Twitch),
+                Target::Spotify(item) => {
+                    api::Record::parse(item, &json("details")).map(Data::Spotify)
+                }
+                Target::Workshop(id) => {
+                    api::Workshop::parse(*id, &json("details")).map(|mut data| {
+                        data.extras(
+                            &fs::read_to_string(file(&self.input, s(&case, "page"))).unwrap(),
+                        );
+                        Data::Workshop(data)
+                    })
+                }
                 Target::Steam(id) => {
                     Game::parse(*id, &json("details"), &json("ratings")).map(Data::Game)
                 }
@@ -78,6 +94,26 @@ impl Gallery {
                 .map(Data::TikTok),
                 _ => None,
             };
+            if let Target::Spotify(item) = &target {
+                if case["tracks"].is_string() {
+                    let ids = json("lookup");
+                    let id = api::Album::resolve(&item.url(), &ids).expect("Album ID");
+                    let tracks = api::Album::parse(id, &json("tracks")).expect("Track data");
+                    self.insert(
+                        Key::Lookup(Query::Tracks(item.id.clone())),
+                        Cached::Lookup(Arc::new(Data::Tracks(tracks))),
+                    );
+                }
+            }
+            if let Target::Github(repo) = &target {
+                if case["readme"].is_string() {
+                    let doc = fs::read_to_string(file(&self.input, s(&case, "readme"))).unwrap();
+                    self.insert(
+                        Key::Lookup(Query::Readme(repo.slug.clone())),
+                        Cached::Lookup(Arc::new(Data::Readme(api::excerpt(&doc)))),
+                    );
+                }
+            }
             self.insert(
                 Key::Lookup(query),
                 Cached::Lookup(Arc::new(data.expect("Provider fixture"))),
@@ -140,6 +176,29 @@ impl eframe::App for Gallery {
         input
             .events
             .retain(|e| matches!(e, eg::Event::Screenshot { .. }));
+        if let Some(point) = self
+            .cases
+            .get(self.page)
+            .and_then(|case| case["click"].as_array())
+        {
+            let pos = eg::pos2(
+                point[0].as_f64().unwrap() as f32,
+                point[1].as_f64().unwrap() as f32,
+            );
+            if (1..=3).contains(&self.frame) {
+                input.events.push(eg::Event::PointerMoved(pos));
+                if self.frame >= 2 {
+                    input.events.push(eg::Event::PointerButton {
+                        pos,
+                        button: eg::PointerButton::Primary,
+                        pressed: self.frame == 2,
+                        modifiers: Default::default(),
+                    })
+                }
+            } else {
+                input.events.push(eg::Event::PointerGone);
+            }
+        }
     }
     fn ui(&mut self, root: &mut eg::Ui, _: &mut eframe::Frame) {
         let ctx = root.ctx().clone();

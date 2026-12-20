@@ -268,7 +268,7 @@ impl App {
                             if r.clicked() {
                                 index = Some(slides.len())
                             }
-                            slides.push((tex, pic.file.clone()));
+                            slides.push(media::Slide::Ready(tex, pic.file.clone()));
                         }
                         Load::Waiting => {
                             ui.painter().rect_filled(rect, p.radius, p.input);
@@ -517,7 +517,7 @@ impl App {
                         if r.clicked() {
                             selected = Some(slides.len());
                         }
-                        slides.push((tex, None));
+                        slides.push(media::Slide::Ready(tex, None));
                     }
                     Load::Waiting => w::icon(&draw, bounds.center(), i::IMAGE, 18., p.muted),
                     Load::Failed(reason) => {
@@ -575,7 +575,7 @@ impl App {
     }
 
     pub fn lightbox(&mut self, ctx: &eg::Context, p: Palette) {
-        let Some(v) = &mut self.media.viewer else {
+        let Some(mut v) = self.media.viewer.take() else {
             return;
         };
         let mut close = false;
@@ -617,7 +617,7 @@ impl App {
                     );
                     ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
                         close = w::tool(ui, p, i::X, "Close", false).clicked();
-                        if let Some(file) = v.slides[v.current].1.as_ref() {
+                        if let media::Slide::Ready(_, Some(file)) = &v.slides[v.current] {
                             if w::tool(ui, p, i::DOWNLOAD, "Save original", false).clicked() {
                                 save = Some(file.clone());
                             }
@@ -634,7 +634,34 @@ impl App {
                     v.zoom = 1.;
                     v.pan = eg::Vec2::ZERO;
                 }
-                let tex = &v.slides[v.current].0;
+                let slide = &v.slides[v.current];
+                let tex = match slide.load(&self.media, ctx) {
+                    Load::Ready(tex) => tex,
+                    Load::Waiting => {
+                        let (rect, _) = ui.allocate_exact_size(size, eg::Sense::hover());
+                        ui.put(
+                            eg::Rect::from_center_size(rect.center(), eg::Vec2::splat(28.)),
+                            eg::Spinner::new().color(p.accent),
+                        );
+                        return;
+                    }
+                    Load::Failed(error) => {
+                        let (rect, _) = ui.allocate_exact_size(size, eg::Sense::hover());
+                        let retry = ui.put(
+                            eg::Rect::from_center_size(rect.center(), eg::vec2(128., 32.)),
+                            eg::Button::new("Retry image"),
+                        );
+                        if w::hand(retry).on_hover_text(error).clicked() {
+                            if let media::Slide::Gallery { preview, original } = slide {
+                                self.media.retry(preview);
+                                if let Some(url) = original {
+                                    self.media.retry(url);
+                                }
+                            }
+                        }
+                        return;
+                    }
+                };
                 let (rect, r) = ui.allocate_exact_size(size, eg::Sense::click_and_drag());
                 if r.hovered() {
                     v.zoom *=
@@ -666,8 +693,8 @@ impl App {
                     });
                 }
             });
-        if modal.should_close() || close {
-            self.media.viewer = None
+        if !modal.should_close() && !close {
+            self.media.viewer = Some(v);
         }
         if let Some(file) = save {
             self.retrieve(file)

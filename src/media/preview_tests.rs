@@ -6,6 +6,11 @@ use crate::{
 };
 use links::{api, Game, Repository, Video};
 use serde_json::json;
+const WORKSHOP: &str = "https://steamcommunity.com/sharedfiles/filedetails/?id=42";
+const SPOTIFY: &str = "https://open.spotify.com/album/2noRn2Aes5aoNVsU6iWThc";
+const X_POST: &str = "https://x.com/author/status/1000123";
+const REDDIT: &str = "https://www.reddit.com/r/rust/comments/abc345/post/";
+const TWITCH: &str = "https://www.twitch.tv/example";
 const STEAM: &str = "https://store.steampowered.com/app/9/Example/";
 const GITHUB: &str = "https://github.com/example/project";
 const MAPS:&str="https://www.google.com/maps/place/Tower+Bridge/@51.50546,-0.07536,16z/data=!3d51.50546!4d-0.07536";
@@ -98,6 +103,9 @@ impl Example {
             return;
         };
         let data=match &q{
+            Query::Workshop(id)=>Data::Workshop(api::Workshop::parse(*id,&json!({"response":{"publishedfiledetails":[{"publishedfileid":"42","result":1,"visibility":0,"banned":0,"title":"Example mod","description":"A useful mod."}]}})).unwrap()),
+            Query::Spotify(item)=>Data::Spotify(api::Record::parse(item,&json!({"provider_name":"Spotify","title":"An album"})).unwrap()),
+            Query::Twitch(_)=>Data::Twitch(api::Broadcast{name:"Example".into(),fans:350,..Default::default()}),
             Query::Game(_)=>Data::Game(Game{title:"Example".into(),gallery:(0..6).map(|n|format!("https://cdn.steamstatic.com/s{n}.jpg")).collect(),price:"£9.50".into(),reviews:"Very Positive".into(),positive:Some(95),total:3456,..Default::default()}),
             Query::Repo(_)=>Data::Github(Repository{summary:"A useful library".into(),tags:vec!["compiler".into()],stars:90,forks:18,language:"Rust".into(),..Default::default()}),
             Query::Word(_)=>Data::Word(api::definitions("GG",&json!({"list":[{"word":"GG","definition":"Good [game]","example":"GG to both teams"},{"word":"GG","definition":"Second meaning"}]})).unwrap()),
@@ -166,8 +174,10 @@ impl Example {
 }
 
 #[test]
-fn all_six_previews_keep_row_height_on_load_retry_and_failure() {
-    for link in [GITHUB, STEAM, TIKTOK, YOUTUBE, MAPS, URBAN] {
+fn previews_keep_row_height_on_load_retry_and_failure() {
+    for link in [
+        GITHUB, STEAM, TIKTOK, YOUTUBE, MAPS, URBAN, TWITCH, SPOTIFY, X_POST, REDDIT, WORKSHOP,
+    ] {
         let mut item = Example::new(link);
         for width in [250., 335., 410., 475., 620.] {
             item.app.media.store.get_mut().clear();

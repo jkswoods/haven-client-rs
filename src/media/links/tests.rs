@@ -170,3 +170,60 @@ fn readme_excerpts_drop_multiline_badges_and_keep_the_actual_heading_and_prose()
     );
     assert!(!text.contains("https://"));
 }
+
+#[test]
+fn extra_services_accept_resources_and_exclude_reserved_routes() {
+    let stream = Target::detect("https://m.twitch.tv/Videos/6");
+    assert!(stream.is_none());
+    for user in [
+        "login",
+        "search",
+        "directory",
+        "settings",
+        "videos",
+        "wallet",
+    ] {
+        assert!(Target::detect(&format!("https://www.twitch.tv/{user}")).is_none())
+    }
+    for bad in [
+        "https://twitch.tv.evil.example/foo",
+        "https://clips.twitch.tv/%2f",
+        "https://www.reddit.com/r/here/comments/12%2f3",
+        "https://open.spotify.com/track/anything",
+        "https://spotify.com/account/1",
+        "https://x.com/name/status/12/photo/8",
+        "https://twitter.com/@x/status/34",
+        "https://steamcommunity.com/sharedfiles/filedetails/?id=0",
+        "https://steamcommunity.com/sharedfiles/filedetails/?id=%2f23",
+        "https://www.reddit.com/user/someone",
+    ] {
+        assert!(Target::detect(bad).is_none(), "{bad}");
+    }
+    for link in [
+        "https://twitter.com/example/status/12345",
+        "https://x.com/example/status/12345/photo/2",
+        "https://www.twitch.tv/example/clip/Something",
+        "https://clips.twitch.tv/AwkwardHelplessSalamanderSwiftRage",
+        "https://www.twitch.tv/videos/9876?t=5m15s",
+        "https://www.reddit.com/r/rust/comments/abc123/post/",
+        "https://redd.it/abc123",
+        "https://steamcommunity.com/workshop/filedetails/?id=54",
+        "https://open.spotify.com/intl-gb/album/2noRn2Aes5aoNVsU6iWThc",
+        "https://open.spotify.com/embed/album/2noRn2Aes5aoNVsU6iWThc",
+    ] {
+        assert!(Target::detect(link).is_some(), "{link}");
+    }
+    assert_eq!(
+        Target::detect("https://www.twitch.tv/videos/9876?t=5m15s"),
+        Some(Target::Twitch(Twitch::Video("9876".into(), 315)))
+    );
+    let Some(Target::Reddit(thread)) =
+        Target::detect("https://old.reddit.com/r/rust/comments/abc123/foo/cd90/?ref=ignored")
+    else {
+        panic!()
+    };
+    assert_eq!(
+        thread.url("new"),
+        "https://www.reddit.com/r/rust/comments/abc123/_/cd90/?sort=new"
+    );
+}

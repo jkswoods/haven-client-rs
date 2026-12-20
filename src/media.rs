@@ -70,6 +70,7 @@ pub struct Card {
     pub images: Vec<String>,
     pub video: bool,
     pub(crate) resolved: Option<Target>,
+    pub(crate) social: Option<Box<links::Social>>,
 }
 fn clean(s: &str, n: usize) -> String {
     s.split_whitespace()
@@ -127,6 +128,10 @@ impl Card {
         }
         // An allowlisted page can have empty Open Graph fields. Keep the
         // permission result, and only trust matching types for short links.
+        let social = match target.as_ref() {
+            Some(Target::X(_)) => Some(Box::new(links::Social::parse(v))),
+            _ => None,
+        };
         let resolved = target.and_then(|item| item.resolved(s(v, "url")));
         Some(Self {
             site,
@@ -136,6 +141,7 @@ impl Card {
             images,
             video: v["video"].is_string() || v["kind"] == "youtube",
             resolved,
+            social,
         })
     }
 }
@@ -706,8 +712,39 @@ impl Media {
     }
 }
 
+pub enum Slide {
+    Ready(eg::TextureHandle, Option<files::Attachment>),
+    // Hold URLs, not twenty pinned full-size textures. The viewer only
+    // requests the selected photo and reuses a cached preview while waiting.
+    Gallery {
+        preview: String,
+        original: Option<String>,
+    },
+}
+impl Slide {
+    pub fn load(&self, media: &Media, ctx: &eg::Context) -> Load<eg::TextureHandle> {
+        match self {
+            Self::Ready(texture, _) => Load::Ready(texture.clone()),
+            Self::Gallery { preview, original } => {
+                let Some(url) = original else {
+                    return media.image(ctx, preview, None, 768, true);
+                };
+                let high = media.image(ctx, url, None, 1920, true);
+                if matches!(high, Load::Ready(_)) {
+                    return high;
+                }
+                let low = media.image(ctx, preview, None, 768, matches!(high, Load::Failed(_)));
+                if matches!(low, Load::Ready(_)) || matches!(high, Load::Failed(_)) {
+                    low
+                } else {
+                    high
+                }
+            }
+        }
+    }
+}
 pub struct Viewer {
-    pub slides: Vec<(eg::TextureHandle, Option<files::Attachment>)>,
+    pub slides: Vec<Slide>,
     pub current: usize,
     pub zoom: f32,
     pub pan: eg::Vec2,

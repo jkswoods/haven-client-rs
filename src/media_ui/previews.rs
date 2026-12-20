@@ -5,7 +5,8 @@ use super::*;
 use media::links::{
     self,
     maps::{Place, Tile, MODES},
-    Data, Definition, Game, Query, Repo, Repository, Target, Video,
+    Album, Data, Definition, Game, Music, Post, Query, Repo, Repository, Target, ThreadLink,
+    Twitch, Video, Workshop,
 };
 use std::{
     hash::Hash,
@@ -13,15 +14,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod broadcast;
+mod community;
 mod games;
+mod music;
 mod places;
 mod reading;
 mod video;
+mod workshop;
 
 #[derive(Default, Clone)]
 struct State {
     granted: bool,
     slide: usize,
+    initial_photo: bool,
     article: bool,
     definition: Option<usize>,
     example: bool,
@@ -36,6 +42,11 @@ struct State {
 #[derive(Clone, Copy)]
 enum Brand {
     Steam,
+    Twitch,
+    Spotify,
+    X,
+    Reddit,
+    Workshop,
     Maps,
     Github,
     YouTube,
@@ -46,6 +57,11 @@ impl Brand {
     fn for_item(item: &Target) -> Self {
         match item {
             Target::Steam(_) => Self::Steam,
+            Target::Workshop(_) => Self::Workshop,
+            Target::Twitch(_) => Self::Twitch,
+            Target::Spotify(_) => Self::Spotify,
+            Target::X(_) => Self::X,
+            Target::Reddit(_) => Self::Reddit,
             Target::Map(_) => Self::Maps,
             Target::Github(_) => Self::Github,
             Target::Youtube { .. } => Self::YouTube,
@@ -57,7 +73,35 @@ impl Brand {
     }
     fn height(self, width: f32) -> f32 {
         match self {
-            Self::Steam => {
+            Self::Twitch => {
+                if width < 420. {
+                    358.
+                } else {
+                    296.
+                }
+            }
+            Self::Spotify => {
+                if width < 375. {
+                    266.
+                } else {
+                    248.
+                }
+            }
+            Self::X => {
+                if width < 380. {
+                    371.
+                } else {
+                    360.
+                }
+            }
+            Self::Reddit => {
+                if width < 380. {
+                    305.
+                } else {
+                    264.
+                }
+            }
+            Self::Workshop | Self::Steam => {
                 if width < 370. {
                     308.
                 } else {
@@ -105,7 +149,12 @@ impl Brand {
         let (title, icon, dark, day) = match self {
             Self::Steam => ("Steam", i::GAMEPAD_2, [114, 202, 255], [13, 100, 154]),
             Self::Maps => ("Google Maps", i::MAP_PIN, [109, 218, 174], [14, 106, 81]),
-            Self::Github => ("GitHub", i::GITHUB, [196, 174, 255], [95, 62, 163]),
+            Self::Workshop => ("Steam Workshop", i::PUZZLE, [120, 206, 255], [10, 97, 150]),
+            Self::Twitch => ("Twitch", i::RADIO, [190, 151, 255], [104, 45, 176]),
+            Self::Spotify => ("Spotify", i::HEADPHONES, [86, 219, 135], [7, 112, 56]),
+            Self::X => ("X", i::AT_SIGN, [161, 210, 252], [23, 87, 153]),
+            Self::Reddit => ("Reddit", i::MESSAGES_SQUARE, [255, 157, 103], [176, 66, 6]),
+            Self::Github => ("GitHub", i::CODE, [196, 174, 255], [95, 62, 163]),
             Self::YouTube => ("YouTube", i::PLAY, [255, 126, 133], [179, 35, 48]),
             Self::TikTok => ("TikTok", i::MUSIC_2, [81, 226, 228], [8, 104, 108]),
             Self::Urban => (
@@ -344,10 +393,11 @@ impl Panel<'_> {
         let copied = state
             .copied
             .is_some_and(|t| t.elapsed() < Duration::from_millis(1450));
-        if b.right() - gap - x > 80. {
+        let host_label = if copied { "Copied" } else { &host };
+        if b.right() - gap - x >= w::text_width(self.ui, host_label, font(12., false)) + 2. {
             self.text(
                 rect(x, b.top() + 6., b.right() - gap - x, 24.),
-                if copied { "Copied" } else { &host },
+                host_label,
                 12.,
                 if copied { p.success } else { p.muted },
                 false,
@@ -533,6 +583,13 @@ impl Panel<'_> {
         };
         match target {
             Target::Steam(id) => return self.steam(state, info, id, extra.as_deref(), &access),
+            Target::Workshop(id) => {
+                return self.workshop(state, info, id, extra.as_deref(), &access)
+            }
+            Target::X(post) => return self.post(state, info, &post),
+            Target::Reddit(thread) => return self.thread(state, info, &thread),
+            Target::Twitch(source) => self.twitch(state, info, &source, extra.as_deref(), &access),
+            Target::Spotify(track) => self.spotify(state, info, &track, extra.as_deref(), &access),
             Target::Github(repo) => self.github(state, info, &repo, extra.as_deref(), &access),
             Target::Map(place) => self.maps(state, info, &place, &access),
             Target::Youtube { id, seconds } => self.youtube(state, info, &id, seconds),
@@ -596,7 +653,13 @@ impl App {
         let id = ui.id().with(("provider", url));
         let folded = self.media.folded.borrow().contains(&id);
         let width = ui.available_width().clamp(1., 544.);
-        let height = if folded { 36. } else { brand.height(width) };
+        let height = if folded {
+            36.
+        } else if width < 210. {
+            136.
+        } else {
+            brand.height(width)
+        };
         let request = !folded && near(ui);
         let (rect, _) = ui.allocate_exact_size(eg::vec2(width, height), eg::Sense::hover());
         let visible = ui.is_rect_visible(rect);

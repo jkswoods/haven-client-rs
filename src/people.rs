@@ -955,7 +955,7 @@ impl App {
         }
         if let Some(tex) = zoom {
             self.media.viewer = Some(Viewer {
-                slides: vec![(tex, None)],
+                slides: vec![crate::media::Slide::Ready(tex, None)],
                 current: 0,
                 zoom: 1.,
                 pan: eg::Vec2::ZERO,

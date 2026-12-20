@@ -27,7 +27,13 @@ impl Panel<'_> {
         r.clicked()
     }
 
-    fn gallery(&self, state: &mut State, b: eg::Rect, images: &[String]) -> Option<Action> {
+    pub(super) fn gallery(
+        &self,
+        state: &mut State,
+        b: eg::Rect,
+        images: &[String],
+        game: Option<&Game>,
+    ) -> Option<Action> {
         if images.is_empty() {
             self.draw.rect_filled(b, 9, self.p.input);
             w::icon(&self.draw, b.center(), i::GAMEPAD_2, 36., self.ink);
@@ -100,7 +106,7 @@ impl Panel<'_> {
             self.draw.rect_filled(pages, 6, C::from_black_alpha(180));
             self.centred(pages, &format!("{} / {n}", index + 1), 12., C::WHITE);
         }
-        if let Some(current) = image {
+        if image.is_some() {
             let area = if n > 1 {
                 main.shrink2(eg::vec2(40., 0.))
             } else {
@@ -112,21 +118,16 @@ impl Panel<'_> {
                 .on_hover_cursor(eg::CursorIcon::ZoomIn)
                 .on_hover_text("View larger");
             if r.clicked() {
-                let mut slides = vec![];
-                let mut selected = 0;
-                for (j, url) in images.iter().enumerate() {
-                    if index == j {
-                        selected = slides.len();
-                        slides.push((current.clone(), None));
-                    } else if let Load::Ready(t) =
-                        self.app.media.image(self.ui.ctx(), url, None, 768, false)
-                    {
-                        slides.push((t, None));
-                    }
-                }
+                let slides = images
+                    .iter()
+                    .map(|url| media::Slide::Gallery {
+                        preview: url.clone(),
+                        original: game.and_then(|g| g.originals.get(url).cloned()),
+                    })
+                    .collect();
                 return Some(Action::View(Viewer {
                     slides,
-                    current: selected,
+                    current: index,
                     pan: eg::Vec2::ZERO,
                     zoom: 1.,
                 }));
@@ -221,7 +222,7 @@ impl Panel<'_> {
         let images = game
             .filter(|g| !g.gallery.is_empty())
             .map_or(&info.images, |g| &g.gallery);
-        let action = self.gallery(state, media, images);
+        let action = self.gallery(state, media, images, game);
         let store_w = if narrow { 33. } else { 108. };
         let y = b.bottom() - 33.;
         let store = rect(b.right() - store_w, y, store_w, 33.);

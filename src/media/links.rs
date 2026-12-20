@@ -6,7 +6,9 @@ use url::Url;
 
 pub(super) mod api;
 pub(crate) mod maps;
-pub(crate) use api::{Data, Definition, Game, Repository, Video};
+mod services;
+pub(crate) use api::{Album, Data, Definition, Game, Repository, Social, Video, Workshop};
+pub(crate) use services::{workshop_url, Music, Post, ThreadLink, Twitch};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct Repo {
@@ -41,6 +43,11 @@ impl Share {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Target {
     Steam(u32),
+    Workshop(u64),
+    Twitch(Twitch),
+    Spotify(Music),
+    X(Post),
+    Reddit(ThreadLink),
     Github(Repo),
     Map(maps::Place),
     Youtube {
@@ -60,6 +67,10 @@ pub(crate) enum Target {
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum Query {
     Game(u32),
+    Workshop(u64),
+    Twitch(Twitch),
+    Spotify(Music),
+    Tracks(String),
     Repo(Repo),
     Readme(String),
     TikTok(String, String),
@@ -227,13 +238,16 @@ impl Target {
             ("maps.app.goo.gl", [code]) => Self::Share(Share::Maps(share(code)?)),
             ("goo.gl", ["maps", code]) => Self::Share(Share::OldMap(share(code)?)),
             _ if maps::is_maps(host, segments) => Self::Map(maps::Place::parse(&url, segments)?),
-            _ => return None,
+            _ => return services::detect(host, segments, &url),
         })
     }
 
     pub fn lookup(&self) -> Option<Query> {
         Some(match self {
             Self::Steam(id) => Query::Game(*id),
+            Self::Workshop(id) => Query::Workshop(*id),
+            Self::Twitch(stream) => Query::Twitch(stream.clone()),
+            Self::Spotify(music) => Query::Spotify(music.clone()),
             Self::Github(repo) => Query::Repo(repo.clone()),
             Self::TikTok { author, id } => Query::TikTok(author.clone(), id.clone()),
             Self::Dictionary { term, .. } => Query::Word(term.clone()),
