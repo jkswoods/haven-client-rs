@@ -393,7 +393,7 @@ impl Panel {
         let dx = graph.width() / (SECONDS - 1) as f32;
         let x = |s: u64| graph.right() - now.saturating_sub(s) as f32 * dx;
         for y in [graph.top(), graph.center().y, graph.bottom()] {
-            ink.hline(graph.x_range(), y, eg::Stroke::new(1., p.line));
+            ink.hline(graph.x_range(), y, eg::Stroke::new(1_f32, p.line));
         }
         let mut last = None;
         let mut any = false;
@@ -414,7 +414,7 @@ impl Panel {
             );
             if let Some((second, prev)) = last {
                 if point.second == second + 1 {
-                    ink.line_segment([prev, pos], eg::Stroke::new(2., tint));
+                    ink.line_segment([prev, pos], eg::Stroke::new(2_f32, tint));
                 }
             }
             ink.circle_filled(pos, if point.second == now { 3.5 } else { 1.6 }, tint);
@@ -451,7 +451,7 @@ impl Panel {
         if let Some(pointer) = response.hover_pos() {
             let ago = ((graph.right() - pointer.x) / dx).round().clamp(0., 59.) as u64;
             let at = graph.right() - ago as f32 * dx;
-            ink.vline(at, graph.y_range(), eg::Stroke::new(1., p.secondary));
+            ink.vline(at, graph.y_range(), eg::Stroke::new(1_f32, p.secondary));
             let n = self
                 .history
                 .iter()
