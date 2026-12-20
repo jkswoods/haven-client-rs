@@ -347,7 +347,7 @@ impl Query {
                     .map(|line| clean(line.trim_start_matches('#'), 420))
                     .collect::<Vec<_>>()
                     .join("\n");
-                (!text.trim().is_empty()).then(|| Data::Readme(text))
+                (!text.trim().is_empty()).then_some(Data::Readme(text))
             }
             Query::Word(word) => {
                 let v = json_body(&format!(

@@ -5,6 +5,10 @@ edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
 
+[features]
+# Development-only renderer for native example screenshots. Never packaged.
+preview-examples = []
+
 [dependencies]
 eframe = { version = "0.34.3", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "json"] }

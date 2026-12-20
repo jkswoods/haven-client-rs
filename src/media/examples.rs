@@ -1,0 +1,223 @@
+//! Optional desktop gallery used to capture the real message rows for docs.
+//! It runs entirely from a local set of public fixtures. No sign-in, server,
+//! or access to saved profiles, and no network worker is started.
+use super::*;
+use crate::{
+    extensions::catalog::Layout,
+    theme::{self, Palette},
+    App,
+};
+use links::{api, Game, Repository, Video};
+use serde_json::json;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+struct Gallery {
+    app: App,
+    page: usize,
+    frame: usize,
+    cases: Vec<Value>,
+    input: PathBuf,
+    output: PathBuf,
+    bounds: eg::Vec2,
+}
+
+fn file(base: &Path, name: &str) -> PathBuf {
+    assert!(
+        name.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            && !name.starts_with('.')
+    );
+    base.join(name)
+}
+
+impl Gallery {
+    fn insert(&mut self, key: Key, value: Cached) {
+        let now = Instant::now();
+        self.app.media.store.get_mut().insert(
+            key,
+            Entry {
+                value,
+                used: now,
+                created: now,
+            },
+        );
+    }
+    fn fixture(&mut self, ctx: &eg::Context) {
+        self.app.media = Media::default();
+        let case = self.cases[self.page].clone();
+        let url = s(&case, "url");
+        let info = Card::parse(url, &case["card"]).expect("Card fixture");
+        self.insert(Key::Preview(url.into()), Cached::Info(Arc::new(info)));
+        self.app.prefs.provider_previews = case["simple"] != true;
+        let target = Target::detect(url).expect("Example URL");
+        let json = |name: &str| -> Value {
+            serde_json::from_slice(&fs::read(file(&self.input, s(&case, name))).unwrap()).unwrap()
+        };
+        if let Some(query) = target.lookup().filter(|_| self.app.prefs.provider_previews) {
+            let data = match &target {
+                Target::Steam(id) => {
+                    Game::parse(*id, &json("details"), &json("ratings")).map(Data::Game)
+                }
+                Target::Github(repo) => {
+                    Repository::parse(repo, &json("details"), &case["issue"]).map(Data::Github)
+                }
+                Target::Dictionary { term, .. } => {
+                    api::definitions(term, &json("details")).map(Data::Word)
+                }
+                Target::TikTok { id, .. } => Video::parse(
+                    id,
+                    &fs::read_to_string(file(&self.input, s(&case, "details"))).unwrap(),
+                )
+                .map(Data::TikTok),
+                _ => None,
+            };
+            self.insert(
+                Key::Lookup(query),
+                Cached::Lookup(Arc::new(data.expect("Provider fixture"))),
+            );
+        }
+        for image in case["images"].as_array().into_iter().flatten() {
+            let size = image["size"].as_u64().unwrap_or(768) as u32;
+            let key = if let Some(tile) = image["tile"].as_array() {
+                Key::Tile(
+                    Tile::new(
+                        tile[0].as_u64().unwrap() as u8,
+                        tile[1].as_i64().unwrap() as i32,
+                        tile[2].as_i64().unwrap() as i32,
+                    )
+                    .unwrap(),
+                )
+            } else {
+                Key::Image(s(image, "src").into(), None, size)
+            };
+            let bytes = fs::read(file(&self.input, s(image, "file"))).unwrap();
+            let (image, _) = decode(&bytes, size).unwrap().remove(0);
+            let pixels = image.pixels.len();
+            let tex = ctx.load_texture("Example artwork", image, eg::TextureOptions::LINEAR);
+            self.insert(
+                key,
+                Cached::Movie(Movie {
+                    frames: vec![(tex, 0)],
+                    duration: 0,
+                    pixels,
+                }),
+            );
+        }
+    }
+    fn save(&self, image: &eg::ColorImage, scale: f32) {
+        let [w, h] = image.size;
+        let width = w.min((self.bounds.x * scale).ceil() as usize);
+        let height = h.min((self.bounds.y * scale).ceil() as usize);
+        let pixels = image
+            .pixels
+            .chunks_exact(w)
+            .take(height)
+            .flat_map(|row| row[..width].iter().flat_map(|pixel| pixel.to_array()))
+            .collect::<Vec<_>>();
+        let name = s(&self.cases[self.page], "name");
+        image::save_buffer(
+            file(&self.output, &format!("{name}.png")),
+            &pixels,
+            width as u32,
+            height as u32,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+        println!("{name} {width}x{height}");
+    }
+}
+
+impl eframe::App for Gallery {
+    fn raw_input_hook(&mut self, _: &eg::Context, input: &mut eg::RawInput) {
+        // Do not let a stationary pointer bring up the hover toolbar.
+        input
+            .events
+            .retain(|e| matches!(e, eg::Event::Screenshot { .. }));
+    }
+    fn ui(&mut self, root: &mut eg::Ui, _: &mut eframe::Frame) {
+        let ctx = root.ctx().clone();
+        if let Some(image) = ctx.input(|input| {
+            input.events.iter().find_map(|e| match e {
+                eg::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        }) {
+            self.save(&image, ctx.pixels_per_point());
+            self.page += 1;
+            self.frame = 0;
+        }
+        if self.page >= self.cases.len() {
+            ctx.send_viewport_cmd(eg::ViewportCommand::Close);
+            return;
+        }
+        let case = &self.cases[self.page];
+        let p = if case["light"] == true {
+            Palette::from_css(theme::BUILTINS[1].1).unwrap()
+        } else {
+            Palette::default()
+        };
+        if self.frame == 0 {
+            p.apply(&ctx);
+            self.fixture(&ctx);
+        }
+        let case = &self.cases[self.page];
+        let m = json!({"id":100+self.page,"user_id":12+self.page,"username":case["author"],"created_at":"2026-01-01 19:45:00",
+            "content":format!("{}\n{}",s(case,"text"),s(case,"url"))});
+        let width = case["width"].as_f64().unwrap_or(650.) as f32;
+        eg::CentralPanel::default()
+            .frame(eg::Frame::new().fill(p.bg).inner_margin(20))
+            .show_inside(root, |ui| {
+                ui.set_width(width - 40.);
+                ui.push_id(self.page, |ui| {
+                    self.app
+                        .row(ui, p, Layout::Standard, &m, false, Some(s(case, "clock")));
+                });
+                self.bounds = eg::vec2(width, ui.min_rect().bottom() + 20.);
+            });
+        self.frame += 1;
+        if self.frame == 6 {
+            ctx.send_viewport_cmd(eg::ViewportCommand::Screenshot(Default::default()));
+        }
+        assert!(self.frame < 240, "Framebuffer capture timed out");
+        ctx.request_repaint();
+    }
+}
+
+pub(crate) fn capture() -> eframe::Result {
+    let input = PathBuf::from(std::env::args_os().nth(2).expect("Input directory"));
+    let output = PathBuf::from(std::env::args_os().nth(3).expect("Output directory"));
+    fs::create_dir_all(&output).unwrap();
+    let cases = serde_json::from_slice(&fs::read(input.join("examples.json")).unwrap()).unwrap();
+    let app = App {
+        connected: true,
+        active: json!({"name":"Examples","code":"examples"}),
+        identity: json!({"id":1}),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Haven · Link examples",
+        eframe::NativeOptions {
+            viewport: eg::ViewportBuilder::default()
+                .with_inner_size([672., 600.])
+                .with_resizable(false)
+                .with_active(false)
+                .with_decorations(false),
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            theme::fonts(&cc.egui_ctx);
+            Ok(Box::new(Gallery {
+                app,
+                cases,
+                input,
+                output,
+                page: 0,
+                frame: 0,
+                bounds: eg::Vec2::ZERO,
+            }))
+        }),
+    )
+}

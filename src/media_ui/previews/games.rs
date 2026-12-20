@@ -77,7 +77,7 @@ impl Panel<'_> {
                     self.draw.rect_stroke(
                         thumb,
                         5,
-                        eg::Stroke::new(2., if j == index { self.ink } else { C::WHITE }),
+                        eg::Stroke::new(2_f32, if j == index { self.ink } else { C::WHITE }),
                         eg::StrokeKind::Inside,
                     );
                 } else if texture.is_some() {

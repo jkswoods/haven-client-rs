@@ -4,7 +4,7 @@
 use super::{clean, external, param};
 use url::Url;
 
-mod api;
+pub(super) mod api;
 pub(crate) mod maps;
 pub(crate) use api::{Data, Definition, Game, Repository, Video};
 

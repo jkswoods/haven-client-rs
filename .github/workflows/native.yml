@@ -3,6 +3,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      examples:
+        description: Build only the native example screenshot tool for Apple silicon
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -14,7 +19,37 @@ concurrency:
 jobs:
   osv:
     uses: ./.github/workflows/osv.yml
+  examples:
+    if: github.event_name == 'workflow_dispatch' && inputs.examples
+    needs: osv
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: python packaging/speech-libs.py
+      - name: Build standalone development renderer
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
+          rustup default stable
+          cargo fmt --check
+          cargo build --locked --release --features preview-examples
+          strip -x target/release/haven-native
+          codesign --force --sign - --timestamp=none target/release/haven-native
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: example-renderer-arm64
+          path: target/release/haven-native
+          if-no-files-found: error
+          retention-days: 1
   package:
+    if: github.event_name != 'workflow_dispatch' || !inputs.examples
     needs: osv
     strategy:
       fail-fast: false

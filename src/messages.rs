@@ -530,7 +530,7 @@ impl App {
         });
         result
     }
-    fn row(
+    pub(crate) fn row(
         &self,
         ui: &mut eg::Ui,
         p: Palette,

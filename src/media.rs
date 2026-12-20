@@ -1,6 +1,8 @@
 //! Bounded, per-session media. Preview permission and remote artwork go
 //! through Haven. Opt-in public lookups have a separate, credential-free
 //! request path and accept only validated provider identifiers.
+#[cfg(feature = "preview-examples")]
+pub(crate) mod examples;
 pub(crate) mod links;
 use crate::{dm::Cipher, eg, files, protocol, s};
 use image::{AnimationDecoder, DynamicImage, ImageFormat, ImageReader};

@@ -253,7 +253,7 @@ impl Panel<'_> {
             self.draw.rect_stroke(
                 b,
                 7,
-                eg::Stroke::new(1., self.ink.gamma_multiply(if hot { 0.75 } else { 0.3 })),
+                eg::Stroke::new(1_f32, self.ink.gamma_multiply(if hot { 0.75 } else { 0.3 })),
                 eg::StrokeKind::Inside,
             );
         }

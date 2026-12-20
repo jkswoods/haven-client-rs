@@ -40,7 +40,7 @@ jobs:
       - name: Check formatting, lints and tests
         run: |
           cargo fmt --check
-          cargo clippy --locked --all-targets --message-format=short -- -D warnings
+          cargo clippy --locked --all-targets --all-features --message-format=short -- -D warnings
           cargo test --locked
       - name: Verify two-way audio and screen sharing with Chrome
         run: cargo test --locked chrome_media_round_trip -- --ignored

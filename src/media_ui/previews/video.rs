@@ -69,8 +69,11 @@ impl Panel<'_> {
                 );
             } else {
                 self.draw.circle_filled(c, radius, C::from_black_alpha(162));
-                self.draw
-                    .circle_stroke(c, radius, eg::Stroke::new(1., C::from_white_alpha(142)));
+                self.draw.circle_stroke(
+                    c,
+                    radius,
+                    eg::Stroke::new(1_f32, C::from_white_alpha(142)),
+                );
             }
             self.draw.add(eg::Shape::convex_polygon(
                 vec![

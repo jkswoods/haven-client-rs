@@ -523,6 +523,10 @@ impl App {
     }
 }
 fn main() -> eframe::Result {
+    #[cfg(feature = "preview-examples")]
+    if std::env::args().nth(1).as_deref() == Some("--preview-examples") {
+        return media::examples::capture();
+    }
     if std::env::args().nth(1).as_deref() == Some("--update-health-check") {
         if std::env::args().nth(2).as_deref() != Some(env!("CARGO_PKG_VERSION")) {
             std::process::exit(2)
