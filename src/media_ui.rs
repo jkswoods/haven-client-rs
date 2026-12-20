@@ -142,7 +142,7 @@ impl App {
         }
         for file in files {
             if let Some(id) = m["id"].as_i64().filter(|_| file.audio()) {
-                action = self.audio_row(ui, p, id, &file).or(action);
+                action = self.audio_row(ui, p, id, &file, 418.).or(action);
                 continue;
             }
             let width = ui.available_width().min(325.);

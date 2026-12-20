@@ -316,6 +316,7 @@ impl Browser {
         if w::hand(r).on_hover_text(tip).clicked() {
             if retry {
                 app.media.retry(photo.url());
+                return false;
             }
             return true;
         }
@@ -345,8 +346,10 @@ impl Browser {
         ui.add_space(5.);
         ui.horizontal(|ui| {
             let earlier = app.nav.older && !app.messages.is_empty() && app.retry.is_none();
-            let reserve =
-                if earlier { 114. } else { 0. } + if self.query.is_empty() { 0. } else { 38. };
+            // Decide before editing. Typing the first character must not
+            // briefly expand the modal to fit the clear button.
+            let show_clear = !self.query.is_empty();
+            let reserve = if earlier { 114. } else { 0. } + if show_clear { 38. } else { 0. };
             let search = ui.edit(
                 eg::TextEdit::singleline(&mut self.query)
                     .desired_width((size.x - reserve - 24.).max(75.))
@@ -355,8 +358,7 @@ impl Browser {
                     .char_limit(90)
                     .id_salt("shared-search"),
             );
-            let clear =
-                !self.query.is_empty() && w::tool(ui, p, i::X, "Clear search", false).clicked();
+            let clear = show_clear && w::tool(ui, p, i::X, "Clear search", false).clicked();
             if clear {
                 self.query.clear();
                 search.request_focus();
@@ -504,6 +506,17 @@ impl Browser {
                     if save.inner.clicked() {
                         event = Event::Perform(item.message, Action::File(file.clone()));
                     }
+                } else if w::tool(
+                    ui,
+                    p,
+                    i::EXTERNAL_LINK,
+                    "Open linked image in browser",
+                    false,
+                )
+                .on_hover_text(item.url())
+                .clicked()
+                {
+                    previews::open(ui, item.url());
                 }
             });
         });

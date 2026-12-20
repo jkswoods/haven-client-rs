@@ -3,6 +3,8 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+const ROW: f32 = 66.;
+const GAP: f32 = 8.;
 impl Browser {
     pub(super) fn tabs(&mut self, ui: &mut eg::Ui, p: Palette) {
         if self.index.available().count() <= 1 {
@@ -36,30 +38,34 @@ impl Browser {
             .id_salt(("shared-uploads", &self.room, self.section))
             .auto_shrink([false, false])
             .max_height(ui.available_height());
-        if self.scroll_to.take().is_some() {
-            scroll = scroll.vertical_scroll_offset(0.);
+        // Use the same order as chat and the grid. New arrivals only append
+        // to the list, so a row cannot change under the pointer on arrival.
+        if let Some(index) = self.scroll_to.take() {
+            let bottom = (index + 1) as f32 * (ROW + GAP) - GAP;
+            scroll = scroll.vertical_scroll_offset((bottom - ui.available_height()).max(0.));
         }
         let mut event = None;
         let group = self.index.items(self.section);
-        ui.spacing_mut().item_spacing.y = 8.;
-        scroll.show_rows(ui, 66., self.results.len(), |ui, range| {
+        ui.spacing_mut().item_spacing.y = GAP;
+        scroll.show_rows(ui, ROW, self.results.len(), |ui, range| {
             for row in range {
-                let item = &group[self.results[self.results.len() - row - 1]];
+                let item = &group[self.results[row]];
                 let Some(file) = item.file() else {
                     continue;
                 };
                 ui.push_id((item.message, &file.path, row), |ui| {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.;
                         let width = ui.available_width() - 14.;
-                        let body = (width - 180.).clamp(195., 418.);
-                        let sender = (width - body - 49.).max(44.);
-                        let cell = eg::vec2(body, 66.);
+                        let sender = (width * 0.23).clamp(112., 190.);
+                        let body = (width - sender - 46.).max(135.);
+                        let cell = eg::vec2(body, ROW);
                         let response = ui.allocate_ui_with_layout(
                             cell,
                             eg::Layout::top_down(eg::Align::Min),
                             |ui| {
                                 if self.section == Section::Audio {
-                                    app.audio_row(ui, p, item.message, file)
+                                    app.audio_row(ui, p, item.message, file, body)
                                 } else {
                                     file_row(ui, p, file, app.files.busy())
                                 }
@@ -69,9 +75,11 @@ impl Browser {
                             event = Some(Event::Perform(item.message, action));
                         }
                         ui.allocate_ui_with_layout(
-                            eg::vec2(sender, 66.),
+                            eg::vec2(sender, ROW),
                             eg::Layout::top_down(eg::Align::Min),
                             |ui| {
+                                // Reserve the whole column even for short names.
+                                ui.set_width(sender);
                                 ui.spacing_mut().item_spacing.y = 3.;
                                 ui.add_space(11.);
                                 ui.add(
@@ -125,7 +133,7 @@ impl Browser {
 }
 
 fn file_row(ui: &mut eg::Ui, p: Palette, file: &Attachment, busy: bool) -> Option<Action> {
-    let (rect, r) = ui.allocate_exact_size(eg::vec2(ui.available_width(), 66.), eg::Sense::hover());
+    let (rect, r) = ui.allocate_exact_size(eg::vec2(ui.available_width(), ROW), eg::Sense::hover());
     let paint = ui.painter_at(rect);
     paint.rect_filled(rect, p.radius, p.card);
     let suffix = file.name.rsplit_once('.').map_or("", |(_, ext)| ext);
@@ -184,11 +192,19 @@ fn file_row(ui: &mut eg::Ui, p: Palette, file: &Attachment, busy: bool) -> Optio
         if busy { p.muted } else { p.secondary },
     ))
     .frame(false);
-    let response = ui.put(save, button);
+    let response = ui.put(
+        save,
+        if busy {
+            button.sense(eg::Sense::hover())
+        } else {
+            button
+        },
+    );
     let hint = if busy {
         "Transfer in progress".to_owned()
     } else {
         format!("Save {}", file.name)
     };
-    (w::hand(response).on_hover_text(hint).clicked() && !busy).then(|| Action::File(file.clone()))
+    let response = if busy { response } else { w::hand(response) };
+    (response.on_hover_text(hint).clicked() && !busy).then(|| Action::File(file.clone()))
 }

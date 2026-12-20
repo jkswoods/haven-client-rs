@@ -220,7 +220,7 @@ fn count(n: u64) -> String {
     }
     n.to_string()
 }
-fn open(ui: &eg::Ui, link: &str) {
+pub(super) fn open(ui: &eg::Ui, link: &str) {
     if media::external(link).is_some() {
         ui.ctx().open_url(eg::OpenUrl::new_tab(link))
     }

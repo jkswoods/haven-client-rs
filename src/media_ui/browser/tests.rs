@@ -241,40 +241,38 @@ fn files_and_recordings_are_scoped_searchable_and_never_treated_as_photos() {
     assert!(app.player.active.is_none() && !app.files.busy());
 }
 
-#[test]
-fn compact_browser_switches_tabs_and_jumps_without_loading_a_recording() {
-    let ctx = eg::Context::default();
-    crate::theme::fonts(&ctx);
-    let p = Palette::default();
-    p.apply(&ctx);
-    let mut app = chat();
-    app.messages
-        .push(json!({"id":30,"username":"Dana","content":"[file:Memo.wav](/uploads/sample.wav)"}));
-    app.messages
-        .push(json!({"id":31,"username":"Ash","content":"[file:Route.pdf](/uploads/route.pdf)"}));
-    app.draft = "unfinished".into();
-    assert!(app.browse_shared_media(None));
-    let paint = |app: &mut App, events| {
-        ctx.run_ui(
+struct Screen {
+    ctx: eg::Context,
+    size: eg::Vec2,
+}
+impl Screen {
+    fn new(width: f32) -> Self {
+        let ctx = eg::Context::default();
+        crate::theme::fonts(&ctx);
+        Palette::default().apply(&ctx);
+        Self {
+            ctx,
+            size: eg::vec2(width, 480.),
+        }
+    }
+    fn paint(&self, app: &mut App, events: Vec<eg::Event>) -> eg::FullOutput {
+        self.ctx.run_ui(
             eg::RawInput {
-                screen_rect: Some(eg::Rect::from_min_size(
-                    eg::Pos2::ZERO,
-                    eg::vec2(520., 480.),
-                )),
+                screen_rect: Some(eg::Rect::from_min_size(eg::Pos2::ZERO, self.size)),
                 events,
                 ..Default::default()
             },
-            |_| app.lightbox(&ctx, p),
+            |_| app.lightbox(&self.ctx, Palette::default()),
         )
-    };
-    let click = |app: &mut App, label: &str| {
+    }
+    fn positions(&self, app: &mut App, label: &str) -> Vec<eg::Pos2> {
         for _ in 0..3 {
-            paint(app, vec![]);
+            self.paint(app, vec![]);
         }
-        let pos = paint(app, vec![])
+        self.paint(app, vec![])
             .shapes
             .iter()
-            .find_map(|s| match &s.shape {
+            .filter_map(|s| match &s.shape {
                 eg::Shape::Text(t)
                     if t.galley.text() == label
                         && s.clip_rect.contains(t.pos + t.galley.size() * 0.5) =>
@@ -283,28 +281,93 @@ fn compact_browser_switches_tabs_and_jumps_without_loading_a_recording() {
                 }
                 _ => None,
             })
+            .collect()
+    }
+    fn click(&self, app: &mut App, label: &str) -> eg::FullOutput {
+        let pos = *self
+            .positions(app, label)
+            .first()
             .unwrap_or_else(|| panic!("Missing {label}"));
-        for pressed in [true, false] {
-            paint(
-                app,
-                vec![
-                    eg::Event::PointerMoved(pos),
-                    eg::Event::PointerButton {
-                        pos,
-                        button: eg::PointerButton::Primary,
-                        pressed,
-                        modifiers: Default::default(),
-                    },
-                ],
-            );
-        }
-    };
-    click(&mut app, "Audio");
+        let pointer = |pressed| {
+            vec![
+                eg::Event::PointerMoved(pos),
+                eg::Event::PointerButton {
+                    pos,
+                    button: eg::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        self.paint(app, pointer(true));
+        self.paint(app, pointer(false))
+    }
+}
+#[test]
+fn compact_browser_switches_tabs_and_jumps_without_loading_a_recording() {
+    let screen = Screen::new(520.);
+    let mut app = chat();
+    app.messages
+        .push(json!({"id":30,"username":"Dana","content":"[file:Memo.wav](/uploads/sample.wav)"}));
+    app.messages
+        .push(json!({"id":31,"username":"Ash","content":"[file:Route.pdf](/uploads/route.pdf)"}));
+    app.draft = "unfinished".into();
+    assert!(app.browse_shared_media(None));
+    screen.click(&mut app, "Audio");
     assert_eq!(app.media.browser.as_ref().unwrap().section, Section::Audio);
-    click(&mut app, "Files");
+    screen.click(&mut app, "Files");
     assert_eq!(app.media.browser.as_ref().unwrap().section, Section::Files);
-    click(&mut app, &i::MESSAGE_SQUARE.to_string());
+    screen.click(&mut app, &i::MESSAGE_SQUARE.to_string());
     assert_eq!(app.nav.anchor, Some(31));
     assert_eq!(app.draft, "unfinished");
     assert!(app.media.browser.is_none() && app.player.active.is_none() && !app.files.busy());
+}
+
+#[test]
+fn upload_actions_align_and_keep_their_targets_when_chat_continues() {
+    for width in [520., 1080.] {
+        let screen = Screen::new(width);
+        for ext in ["wav", "pdf"] {
+            let mut app = chat();
+            let file = |id: i64, name: &str| json!({"id":id,"username":name,"content":format!("/uploads/share{id}.{ext}")});
+            app.messages = vec![
+                file(1, "Jo"),
+                file(2, "A very long name to fit into one sender column"),
+            ];
+            assert!(app.browse_shared_media(None));
+            let jump = i::MESSAGE_SQUARE.to_string();
+            let first = screen.positions(&mut app, &jump);
+            assert_eq!(first.len(), 2);
+            assert!((first[0].x - first[1].x).abs() <= 1.);
+            app.messages.push(file(3, "Dana"));
+            let second = screen.positions(&mut app, &jump);
+            assert_eq!(second.len(), 3);
+            assert_eq!(&second[..2], first.as_slice());
+            screen.click(&mut app, &jump);
+            assert_eq!(app.nav.anchor, Some(1));
+        }
+    }
+}
+
+#[test]
+fn only_explicitly_clicked_public_images_offer_an_external_destination() {
+    let mut app = chat();
+    let screen = Screen::new(520.);
+    let icon = i::EXTERNAL_LINK.to_string();
+    let link = "https://example.org/dusk.jpg";
+    assert!(app.browse_shared_media(Some((1, "/uploads/one.png"))));
+    assert!(screen.positions(&mut app, &icon).is_empty());
+    assert!(app.browse_shared_media(Some((2, link))));
+    assert!(!screen
+        .paint(&mut app, vec![])
+        .platform_output
+        .commands
+        .iter()
+        .any(|c| matches!(c, eg::OutputCommand::OpenUrl(_))));
+    let clicked = screen.click(&mut app, &icon);
+    assert!(clicked
+        .platform_output
+        .commands
+        .iter()
+        .any(|c| matches!(c,eg::OutputCommand::OpenUrl(u) if u.url==link)));
 }

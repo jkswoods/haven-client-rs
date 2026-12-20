@@ -38,6 +38,7 @@ impl Player {
         key: &Key,
         name: &str,
         encrypted: bool,
+        max_width: f32,
     ) -> Option<Choice> {
         let current = self.track(key);
         let overview = current.and_then(|c| c.overview.as_ref());
@@ -45,7 +46,7 @@ impl Player {
         let error = current.and_then(|c| c.error.as_deref());
         let loading = current.is_some() && error.is_none() && overview.is_none();
         let (rect, r) = ui.allocate_exact_size(
-            eg::vec2(ui.available_width().min(418.), 66.),
+            eg::vec2(ui.available_width().min(max_width), 66.),
             eg::Sense::hover(),
         );
         if !ui.is_rect_visible(rect) {
@@ -231,9 +232,13 @@ impl App {
         p: Palette,
         message: i64,
         file: &Attachment,
+        max_width: f32,
     ) -> Option<Action> {
         let key = Key::Message(message, file.path.clone());
-        match self.player.row(ui, p, &key, &file.name, file.encrypted)? {
+        match self
+            .player
+            .row(ui, p, &key, &file.name, file.encrypted, max_width)?
+        {
             Choice::Press(button) => Some(Action::Audio(file.clone(), button)),
             Choice::Save => Some(Action::File(file.clone())),
         }
@@ -288,7 +293,10 @@ impl App {
         let Some(Pending::Note(data)) = &self.files.pending else {
             return;
         };
-        match self.player.row(ui, p, &Key::Draft, "Voice note.wav", false) {
+        match self
+            .player
+            .row(ui, p, &Key::Draft, "Voice note.wav", false, 418.)
+        {
             Some(Choice::Save) => {
                 self.player.stop_key(&Key::Draft);
                 self.files.pending = None;
