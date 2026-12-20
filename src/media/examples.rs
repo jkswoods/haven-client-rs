@@ -59,7 +59,7 @@ impl Gallery {
                 self.app.messages = case["messages"].as_array().unwrap().clone();
                 self.artwork(ctx, &case);
                 let selected = case["selected"].as_i64().map(|id| (id, s(&case, "path")));
-                assert!(self.app.browse_photos(selected));
+                assert!(self.app.browse_shared_media(selected));
                 return;
             }
             _ => {}

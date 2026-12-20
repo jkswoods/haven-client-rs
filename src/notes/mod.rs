@@ -229,13 +229,13 @@ impl App {
         &self,
         ui: &mut eg::Ui,
         p: Palette,
-        msg: &Value,
-        file: Attachment,
+        message: i64,
+        file: &Attachment,
     ) -> Option<Action> {
-        let key = Key::Message(msg["id"].as_i64()?, file.path.clone());
+        let key = Key::Message(message, file.path.clone());
         match self.player.row(ui, p, &key, &file.name, file.encrypted)? {
-            Choice::Press(button) => Some(Action::Audio(file, button)),
-            Choice::Save => Some(Action::File(file)),
+            Choice::Press(button) => Some(Action::Audio(file.clone(), button)),
+            Choice::Save => Some(Action::File(file.clone())),
         }
     }
 

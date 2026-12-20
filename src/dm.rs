@@ -681,7 +681,7 @@ impl App {
             return;
         }
         self.dm.dirty = false;
-        self.media.photos_changed();
+        self.media.shared_media_changed();
         self.feed.changed();
         if flag(&self.active, "is_group") {
             self.reveal_group();
@@ -858,12 +858,12 @@ mod tests {
         app.protect(&mut message).unwrap();
         app.messages.push(message);
         let click = Some((6, "/uploads/example.bin"));
-        assert!(!app.browse_photos(click));
+        assert!(!app.browse_shared_media(click));
         reveal(&mut app.messages[0], app.dm.cipher(&app.active).unwrap());
-        assert!(app.browse_photos(click));
-        assert!(!app.browse_photos(Some((6, "https://example.org/dont-fetch.png"))));
+        assert!(app.browse_shared_media(click));
+        assert!(!app.browse_shared_media(Some((6, "https://example.org/dont-fetch.png"))));
         app.dm.pairs.clear();
-        assert!(!app.browse_photos(click));
+        assert!(!app.browse_shared_media(click));
     }
     #[test]
     fn refuses_missing_and_changed_keys() {

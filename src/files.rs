@@ -67,6 +67,11 @@ pub struct Attachment {
     pub encrypted: bool,
     pub epoch: Option<u32>,
 }
+impl Attachment {
+    pub(crate) fn audio(&self) -> bool {
+        !self.image && (crate::notes::audio(&self.name) || crate::notes::audio(&self.path))
+    }
+}
 #[cfg(test)]
 pub fn parse(line: &str) -> Option<Attachment> {
     parse_at(line, "")

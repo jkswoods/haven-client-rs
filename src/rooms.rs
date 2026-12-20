@@ -948,12 +948,12 @@ impl App {
         } else {
             None
         };
-        let photos = self.can_browse_photos();
-        if photos
+        let media = self.can_browse_shared_media();
+        if media
             && ui.memory(|m| m.top_modal_layer().is_none())
             && w::command_shift(ui.ctx(), eg::Key::G)
         {
-            self.browse_photos(None);
+            self.browse_shared_media(None);
         }
         let sounds = self.addons.wheel() && (!voice || narrow || self.nav.folded);
         let mut find_key = false;
@@ -991,7 +991,7 @@ impl App {
             // Keep the waveform beside More whenever the call strip is hidden.
             let show_sounds = sounds && (voice || !tight);
             let controls = (if voice || voice_ok { 34. } else { 0. })
-                + (if photos { 34. } else { 0. })
+                + (if media { 34. } else { 0. })
                 + (if dm { 34. } else { 0. })
                 + (if compact_call.is_some() { 34. } else { 0. })
                 + if show_sounds { 34. } else { 0. };
@@ -1104,7 +1104,7 @@ impl App {
                         self.open_inbox(false);
                     }
                 }
-                if photos
+                if media
                     && w::tool(
                         ui,
                         p,
@@ -1114,7 +1114,7 @@ impl App {
                     )
                     .clicked()
                 {
-                    self.browse_photos(None);
+                    self.browse_shared_media(None);
                 }
                 let count = self.online();
                 let hint = format!("Members  ·  {count} online");

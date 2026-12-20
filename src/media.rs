@@ -517,7 +517,7 @@ impl Media {
         self.viewer = None;
         self.browser = None;
     }
-    pub(crate) fn photos_changed(&mut self) {
+    pub(crate) fn shared_media_changed(&mut self) {
         if let Some(b) = &mut self.browser {
             b.dirty = true;
         }

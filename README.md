@@ -140,7 +140,10 @@ Extra lookups stay off in Streamer Mode. Private, encrypted and restricted conve
 
 ## Browse shared media
 
-In alpha.8, click the **photos** icon near Search or press **Ctrl+Shift+G** (**⌘+Shift+G** on macOS). The grid starts at the newest loaded photos. Search by sender or filename, or choose **Load earlier** to include an earlier page of messages.
+In alpha.8, click the **photos** icon near Search or press **Ctrl+Shift+G** (**⌘+Shift+G** on macOS). The grid starts at the newest loaded photos. Search by sender or filename, or choose **Load earlier** to include an earlier page of messages. Tabs appear when there is more than one kind of media.
+
+- **Audio** lists voice notes and supported recordings. Play privately, pause, seek or save a copy. Opening the list never downloads a recording.
+- **Files** lists the other uploads, including videos. Save a file to open it in a local app. On either list, the speech bubble jumps to the original message.
 
 Open a photo from the grid or chat. Use **←** and **→** or the filmstrip to move between messages. Click to zoom, scroll to adjust and drag to pan. **Go to message** takes you to the original post. **Esc** returns to where you were reading. Use the photos icon to return to your filtered grid.
 

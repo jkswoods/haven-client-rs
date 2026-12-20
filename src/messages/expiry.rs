@@ -127,7 +127,7 @@ impl App {
                 true
             });
         }
-        self.media.photos_changed();
+        self.media.shared_media_changed();
         if close_viewer {
             self.media.viewer = None;
         }

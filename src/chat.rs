@@ -404,7 +404,7 @@ impl App {
         if (here && matches!(event, "message-history" | "message-edited"))
             || event == "channels-list"
         {
-            self.media.photos_changed();
+            self.media.shared_media_changed();
         }
         self.audio_changes(event, data);
         self.check_delivery(event, data);
@@ -652,7 +652,7 @@ impl App {
                     self.messages.push(msg);
                     if self.messages.len() > 1200 && self.feed.following() {
                         self.messages.drain(..300);
-                        self.media.photos_changed();
+                        self.media.shared_media_changed();
                         self.nav.older = true;
                     }
                 }

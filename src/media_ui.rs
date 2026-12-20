@@ -141,10 +141,8 @@ impl App {
             action = self.gallery(ui, p, &pics, ui.available_width().min(460.), 324.);
         }
         for file in files {
-            if m["id"].is_number()
-                && (crate::notes::audio(&file.name) || crate::notes::audio(&file.path))
-            {
-                action = self.audio_row(ui, p, m, file).or(action);
+            if let Some(id) = m["id"].as_i64().filter(|_| file.audio()) {
+                action = self.audio_row(ui, p, id, &file).or(action);
                 continue;
             }
             let width = ui.available_width().min(325.);

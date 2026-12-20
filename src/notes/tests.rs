@@ -139,9 +139,7 @@ fn attachment_never_fetches_on_render_and_doesnt_change_height_when_ready() {
             eg::CentralPanel::default().show_inside(root, |ui| {
                 height = ui
                     .scope(|ui| {
-                        assert!(app
-                            .audio_row(ui, Palette::default(), &json!({"id":9}), file.clone())
-                            .is_none());
+                        assert!(app.audio_row(ui, Palette::default(), 9, &file).is_none());
                     })
                     .response
                     .rect

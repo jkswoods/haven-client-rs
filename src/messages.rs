@@ -123,7 +123,7 @@ impl App {
             Action::Photo(url, fallback) => {
                 if !id
                     .as_i64()
-                    .is_some_and(|n| self.browse_photos(Some((n, &url))))
+                    .is_some_and(|n| self.browse_shared_media(Some((n, &url))))
                 {
                     // Stickers, revealed spoilers and temporary photos stay
                     // confined to their original per-message viewer.
