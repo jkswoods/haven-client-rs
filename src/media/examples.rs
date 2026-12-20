@@ -53,6 +53,17 @@ impl Gallery {
             self.app.board.example_folder(folder, case["wheel"] == true);
             return;
         }
+        match s(&case, "screen") {
+            "health" | "startup" => return,
+            "photos" => {
+                self.app.messages = case["messages"].as_array().unwrap().clone();
+                self.artwork(ctx, &case);
+                let selected = case["selected"].as_i64().map(|id| (id, s(&case, "path")));
+                assert!(self.app.browse_photos(selected));
+                return;
+            }
+            _ => {}
+        }
         let url = s(&case, "url");
         let info = Card::parse(url, &case["card"]).expect("Card fixture");
         self.insert(Key::Preview(url.into()), Cached::Info(Arc::new(info)));
@@ -120,6 +131,9 @@ impl Gallery {
                 Cached::Lookup(Arc::new(data.expect("Provider fixture"))),
             );
         }
+        self.artwork(ctx, &case);
+    }
+    fn artwork(&mut self, ctx: &eg::Context, case: &Value) {
         for image in case["images"].as_array().into_iter().flatten() {
             let size = image["size"].as_u64().unwrap_or(768) as u32;
             let key = if let Some(tile) = image["tile"].as_array() {
@@ -234,6 +248,11 @@ impl eframe::App for Gallery {
         eg::CentralPanel::default()
             .frame(eg::Frame::new().fill(p.bg).inner_margin(20))
             .show_inside(root, |ui| {
+                if case["screen"] == "photos" {
+                    self.app.lightbox(&ctx, p);
+                    self.bounds = ctx.content_rect().size();
+                    return;
+                }
                 if case["folder"].is_string() {
                     self.app.show_board(&ctx, p);
                     self.bounds = ctx.content_rect().size();
@@ -251,14 +270,20 @@ impl eframe::App for Gallery {
                         .max_rect(bounds)
                         .layout(eg::Layout::top_down(eg::Align::Min)),
                 );
-                self.app.row(
-                    &mut row,
-                    p,
-                    Layout::Standard,
-                    &m,
-                    false,
-                    Some(s(case, "clock")),
-                );
+                match s(case, "screen") {
+                    "health" => crate::call_ui::example_health(&mut row, p, case["issue"] == true),
+                    "startup" => crate::desktop::example_startup(&mut row, p),
+                    _ => {
+                        self.app.row(
+                            &mut row,
+                            p,
+                            Layout::Standard,
+                            &m,
+                            false,
+                            Some(s(case, "clock")),
+                        );
+                    }
+                }
                 self.bounds = eg::vec2(width, row.min_rect().bottom() + 20.);
                 if self.frame == 5 {
                     let size = row.min_rect();
@@ -282,7 +307,13 @@ pub(crate) fn capture() -> eframe::Result {
     let input = PathBuf::from(std::env::args_os().nth(2).expect("Input directory"));
     let output = PathBuf::from(std::env::args_os().nth(3).expect("Output directory"));
     fs::create_dir_all(&output).unwrap();
-    let cases = serde_json::from_slice(&fs::read(input.join("examples.json")).unwrap()).unwrap();
+    let cases: Vec<Value> =
+        serde_json::from_slice(&fs::read(input.join("examples.json")).unwrap()).unwrap();
+    let viewport = if cases.first().is_some_and(|v| v["compact"] == true) {
+        [520., 480.]
+    } else {
+        [672., 600.]
+    };
     let app = App {
         connected: true,
         active: json!({"name":"Examples","code":"examples"}),
@@ -293,7 +324,7 @@ pub(crate) fn capture() -> eframe::Result {
         "Haven · Link examples",
         eframe::NativeOptions {
             viewport: eg::ViewportBuilder::default()
-                .with_inner_size([672., 600.])
+                .with_inner_size(viewport)
                 .with_resizable(false)
                 .with_active(false)
                 .with_decorations(false),

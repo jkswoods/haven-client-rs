@@ -1,5 +1,7 @@
 mod effects;
 mod health;
+#[cfg(feature = "preview-examples")]
+pub(crate) use health::example as example_health;
 mod more;
 use crate::{
     configuration, eg, flag, icons as i, s,

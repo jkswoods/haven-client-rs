@@ -472,6 +472,41 @@ impl Panel {
     }
 }
 
+#[cfg(feature = "preview-examples")]
+pub(crate) fn example(ui: &mut eg::Ui, p: Palette, issue: bool) {
+    let mut panel = Panel {
+        metric: if issue { Metric::Loss } else { Metric::Latency },
+        ..Default::default()
+    };
+    let mut id = 1;
+    let person = serde_json::json!({"username":"Jules"});
+    panel.header(ui, p, &mut id, &[(1, &person)]);
+    for second in 0..SECONDS {
+        let delay = [26., 28., 24., 29., 26., 34., 32., 31., 27., 22., 30., 42.]
+            [(second / 3 % 12) as usize];
+        let missing = match second {
+            14..=18 => 1,
+            31..=35 => 2,
+            43.. if issue => {
+                [1, 2, 4, 7, 5, 11, 8, 12, 10, 9, 8, 6, 4, 9, 9, 7, 6][second as usize - 43]
+            }
+            _ => 0,
+        };
+        panel.sample(Sample {
+            second,
+            latency: Some(delay),
+            audio: Some(Quality {
+                at: Instant::now(),
+                packets: 250 - missing,
+                missing,
+                reordered: 1,
+                jitter_ms: if issue { 18 } else { 5 },
+            }),
+        });
+    }
+    panel.draw(ui, p, "connected", false);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

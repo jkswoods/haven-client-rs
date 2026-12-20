@@ -14,6 +14,8 @@ use crate::{
     widgets as w, App, C, R,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "preview-examples")]
+pub(crate) use startup::example as example_startup;
 use std::{
     collections::{HashMap, HashSet},
     fs,

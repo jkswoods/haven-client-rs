@@ -143,5 +143,16 @@ mod platform {
     }
 }
 
+#[cfg(feature = "preview-examples")]
+pub(crate) fn example(ui: &mut eg::Ui, p: Palette) {
+    // Screenshots must never read or change a real login registration.
+    ui.label(bold("Startup & updates", 22.).color(p.text));
+    ui.add_space(9.);
+    Startup::default().show(ui, p, || Ok(Status::Off), |_| Ok(()));
+    ui.add_space(12.);
+    w::caption(ui, p, "Updates");
+    crate::updates::Updater::default().page(ui, p, false);
+}
+
 #[cfg(test)]
 mod tests;

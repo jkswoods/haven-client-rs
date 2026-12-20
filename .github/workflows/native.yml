@@ -13,7 +13,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-${{ github.ref }}
+  # Screenshot jobs use separate runners and never package or sign a release.
+  group: ${{ inputs.examples && 'native-examples' || 'native' }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
