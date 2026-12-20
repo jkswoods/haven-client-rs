@@ -401,7 +401,7 @@ impl App {
         {
             self.nav.expire_at = Some(0);
         }
-        if (here && matches!(event, "message-history" | "new-message" | "message-edited"))
+        if (here && matches!(event, "message-history" | "message-edited"))
             || event == "channels-list"
         {
             self.media.photos_changed();
@@ -652,6 +652,7 @@ impl App {
                     self.messages.push(msg);
                     if self.messages.len() > 1200 && self.feed.following() {
                         self.messages.drain(..300);
+                        self.media.photos_changed();
                         self.nav.older = true;
                     }
                 }

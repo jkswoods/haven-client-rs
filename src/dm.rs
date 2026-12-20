@@ -844,6 +844,28 @@ mod tests {
         ));
     }
     #[test]
+    fn media_browser_only_opens_an_encrypted_photo_with_the_conversation_key() {
+        let mut app = App {
+            active: json!({"code":"one","is_dm":1,"dm_target":{"id":2}}),
+            ..Default::default()
+        };
+        let peer = generate().public_key();
+        app.dm.pins.insert(2, fingerprint(&peer));
+        app.dm.ready(generate());
+        app.dm.peer(2, peer, false);
+        let mut message = json!({"id":6, "code":"one",
+            "content":"e2e-img:image/png:/uploads/example.bin\nhttps://example.org/dont-fetch.png"});
+        app.protect(&mut message).unwrap();
+        app.messages.push(message);
+        let click = Some((6, "/uploads/example.bin"));
+        assert!(!app.browse_photos(click));
+        reveal(&mut app.messages[0], app.dm.cipher(&app.active).unwrap());
+        assert!(app.browse_photos(click));
+        assert!(!app.browse_photos(Some((6, "https://example.org/dont-fetch.png"))));
+        app.dm.pairs.clear();
+        assert!(!app.browse_photos(click));
+    }
+    #[test]
     fn refuses_missing_and_changed_keys() {
         let mut app = App {
             active: json!({"code":"one","is_dm":1,"dm_target":{"id":2}}),

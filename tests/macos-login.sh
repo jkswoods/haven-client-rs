@@ -3,7 +3,11 @@
 # application and the developer's own Login Items are never used here.
 set -euo pipefail
 [[ "$GITHUB_ACTIONS" == true && "$HAVEN_CI_ENVIRONMENT" == github-hosted ]]
-scratch=$(mktemp -d "$RUNNER_TEMP/haven-login.XXXXXX")
+# Exercise a regular installation and launch the bundle through Launch
+# Services. Running an uninstalled test binary directly can return NotFound
+# before macOS has ever seen the app.
+mkdir -p "$HOME/Applications"
+scratch=$(mktemp -d "$HOME/Applications/haven-login.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 app="$scratch/Haven Login Test.app"
 mkdir -p "$app/Contents/MacOS"
@@ -18,5 +22,9 @@ print(bins[0])')
 cp "$test_exe" "$app/Contents/MacOS/haven-native"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
-"$app/Contents/MacOS/haven-native" isolated_macos_login_item_round_trip --ignored | tee "$scratch/result"
-grep -q "1 passed" "$scratch/result"
+touch "$scratch/result" "$scratch/errors"
+/usr/bin/open -n -W -g --env GITHUB_ACTIONS=true --env HAVEN_CI_ENVIRONMENT=github-hosted \
+    --stdout "$scratch/result" --stderr "$scratch/errors" "$app" \
+    --args isolated_macos_login_item_round_trip --ignored
+cat "$scratch/result" "$scratch/errors"
+grep -q 'test result: ok. 1 passed; 0 failed' "$scratch/result"

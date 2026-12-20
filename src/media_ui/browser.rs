@@ -88,6 +88,7 @@ impl Photo {
 pub(crate) struct Browser {
     room: String,
     photos: Vec<Photo>,
+    scanned: usize,
     // Both the filmstrip and the viewer follow the filtered conversation order.
     results: Vec<usize>,
     query: String,
@@ -109,16 +110,25 @@ enum Event {
 }
 
 impl Browser {
-    fn filter(&mut self) {
+    fn extend_results(&mut self, start: usize) {
         let query = self.query.trim().to_lowercase();
-        self.results.clear();
         self.results
-            .extend(self.photos.iter().enumerate().filter_map(|(index, item)| {
-                (query.is_empty()
-                    || item.who.to_lowercase().contains(&query)
-                    || item.name().to_lowercase().contains(&query))
-                .then_some(index)
-            }));
+            .extend(
+                self.photos
+                    .iter()
+                    .enumerate()
+                    .skip(start)
+                    .filter_map(|(index, item)| {
+                        (query.is_empty()
+                            || item.who.to_lowercase().contains(&query)
+                            || item.name().to_lowercase().contains(&query))
+                        .then_some(index)
+                    }),
+            );
+    }
+    fn filter(&mut self) {
+        self.results.clear();
+        self.extend_results(0);
         self.selected = None;
         self.scroll_to = self.results.len().checked_sub(1);
     }
@@ -127,6 +137,22 @@ impl Browser {
             let pic = &self.photos[i];
             pic.message == id && pic.picture.url == url
         })
+    }
+    // Normal traffic only appends rows. History replacement, pruning,
+    // permission/key changes and edits explicitly invalidate the index.
+    fn sync(&mut self, app: &App) {
+        if self.dirty || app.messages.len() < self.scanned {
+            self.refresh(app);
+        } else if self.scanned < app.messages.len() {
+            let start = self.photos.len();
+            for m in &app.messages[self.scanned..] {
+                Photo::collect(app, m, &mut self.photos);
+            }
+            self.scanned = app.messages.len();
+            if self.photos.len() > start {
+                self.extend_results(start);
+            }
+        }
     }
     fn refresh(&mut self, app: &App) {
         let previous = self.current().map(|p| (p.message, p.picture.url.clone()));
@@ -145,6 +171,7 @@ impl Browser {
             // Loading earlier rows never changes the image under the pointer.
             self.selected = self.find(message, &url);
         }
+        self.scanned = app.messages.len();
         self.dirty = false;
     }
     fn current(&self) -> Option<&Photo> {
@@ -207,9 +234,7 @@ impl App {
         if !self.can_browse_photos() || s(&self.active, "code") != browser.room {
             return;
         }
-        if browser.dirty {
-            browser.refresh(self);
-        }
+        browser.sync(self);
         let grid = browser.selected.is_none();
         let margin = if grid { 16. } else { 10. };
         let size = (ctx.content_rect().size() - eg::Vec2::splat(2. * margin + 32.)).min(if grid {
@@ -698,6 +723,38 @@ mod tests {
         assert!(app.browse_photos(None));
         app.prefs.streamer = true;
         assert!(!app.browse_photos(None));
+    }
+
+    #[test]
+    fn new_messages_only_extend_matching_photos_and_never_shift_the_selection() {
+        let mut app = chat();
+        let mut browser = Browser::default();
+        browser.refresh(&app);
+        browser.query = "amber".into();
+        browser.filter();
+        browser.open(1);
+        browser.zoom = 2.;
+        for n in 4..104 {
+            app.messages.push(json!({"id":n,"content":"Ordinary chat"}));
+            browser.sync(&app);
+        }
+        assert_eq!(browser.scanned, 103);
+        assert_eq!(browser.photos.len(), 4);
+        assert_eq!(browser.results.len(), 3);
+        for (id, who) in [(104, "River"), (105, "Amber")] {
+            app.messages
+                .push(json!({"id":id,"username":who,"content":"/uploads/river.png"}));
+        }
+        browser.sync(&app);
+        assert_eq!(browser.results.len(), 4);
+        assert_eq!(browser.photos.len(), 6);
+        assert_eq!(browser.current().unwrap().picture.url, "/uploads/two.jpg");
+        assert_eq!(browser.zoom, 2.);
+        browser.dirty = true;
+        app.messages[0]["content"] = json!("Edited");
+        browser.sync(&app);
+        assert!(browser.current().is_none());
+        assert_eq!(browser.results.len(), 2);
     }
 
     #[test]
