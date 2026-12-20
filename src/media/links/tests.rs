@@ -308,6 +308,17 @@ fn workshop_filters_files_and_reads_only_declared_requirements() {
         mod_data.gallery,
         ["https://images.steamusercontent.com/ugc/111/AABB22/?imw=960&ima=fit"]
     );
+    let cover = "https://images.steamusercontent.com/ugc/111/88EE/";
+    v["response"]["publishedfiledetails"][0]["preview_url"] = cover.into();
+    v["response"]["publishedfiledetails"][0]["description"] =
+        "**Install first**\r\n\r\n- [i]Sub item[/i]".into();
+    let mut with_cover = Workshop::parse(101, &v).unwrap();
+    assert_eq!(with_cover.gallery, [cover]);
+    assert_eq!(with_cover.description, "Install first\n\n- Sub item");
+    with_cover.extras(html);
+    assert_eq!(with_cover.gallery, [mod_data.gallery[0].as_str(), cover]);
+    with_cover.extras(html);
+    assert_eq!(with_cover.gallery.len(), 2);
     for field in ["banned", "visibility"] {
         v["response"]["publishedfiledetails"][0][field] = 1.into();
         assert!(Workshop::parse(101, &v).is_none());

@@ -439,6 +439,30 @@ fn social_cards_open_only_the_selected_destination_and_preserve_the_body() {
 }
 
 #[test]
+fn thread_order_explains_what_opens_without_a_network_request() {
+    let mut item = Example::new(REDDIT);
+    let (tx, rx) = mpsc::sync_channel(10);
+    item.app.media.queued = Some(tx);
+    let card = Card::parse(REDDIT, &json!({"title": "r/rust: New release"})).unwrap();
+    item.put(Key::Preview(REDDIT.into()), Cached::Info(Arc::new(card)));
+    for width in [275., 640.] {
+        item.width = width;
+        let y = item.show().y;
+        for (label, text) in [
+            ("Top", "Highest-rated comments first"),
+            ("New", "Most recent comments first"),
+            ("Best", "Reddit’s recommended comments first"),
+        ] {
+            assert!(item.click(label).opens().is_none());
+            let shot = item.show();
+            shot.at(text);
+            assert_eq!(shot.y, y);
+        }
+    }
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn album_track_selection_is_an_explicit_lookup() {
     let mut item = Example::new(SPOTIFY);
     item.info();

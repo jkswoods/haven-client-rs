@@ -1,4 +1,4 @@
-use super::{clean, count, image, json_body, param, s, Value};
+use super::{clean, count, get_response, image, json_body, param, s, Value, LIMIT};
 use crate::media::links::{string, Music};
 use std::{
     sync::Mutex,
@@ -54,11 +54,24 @@ pub(crate) struct Album {
     pub id: String,
 }
 
-fn musicbrainz(path: &str) -> Option<Value> {
+const NO_TRACKS: &str = "No matching album on MusicBrainz.";
+const BUSY: &str = "MusicBrainz is busy. Try again later.";
+const OFFLINE: &str = "Couldn’t load tracks from MusicBrainz.";
+
+fn album_retry(status: u16, retry_after: Option<&str>) -> Option<Duration> {
+    if !matches!(status, 429 | 502 | 503 | 504) {
+        return None;
+    }
+    // Skip automatic retries for a long or unknown delay, including an HTTP date.
+    let seconds = retry_after.unwrap_or("2").trim().parse::<u64>().ok()?;
+    (seconds <= 3).then(|| Duration::from_secs(seconds.max(2)))
+}
+
+fn album_request(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
     // Space all album requests, across the app's worker pool and servers.
     // This only runs on the media worker, after an explicit track list click.
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
-    let mut last = LAST.lock().ok()?;
+    let mut last = LAST.lock().map_err(|_| BUSY)?;
     if let Some(then) = *last {
         let wait = Duration::from_millis(1100).saturating_sub(then.elapsed());
         if !wait.is_zero() {
@@ -67,7 +80,47 @@ fn musicbrainz(path: &str) -> Option<Value> {
     }
     *last = Some(Instant::now());
     drop(last);
-    json_body(&format!("https://musicbrainz.org/ws/2/{path}")).ok()
+    get_response(url, "application/json").map_err(|_| OFFLINE.into())
+}
+
+fn musicbrainz(path: &str) -> Result<Value, String> {
+    let url = format!("https://musicbrainz.org/ws/2/{path}");
+    let mut response = album_request(&url)?;
+    let status = response.status().as_u16();
+    let after = response
+        .headers()
+        .get("Retry-After")
+        .map(|h| h.to_str().unwrap_or(""));
+    if let Some(wait) = album_retry(status, after) {
+        drop(response);
+        std::thread::sleep(wait);
+        response = album_request(&url)?;
+    }
+    match response.status().as_u16() {
+        200 => response
+            .body_mut()
+            .with_config()
+            .limit(LIMIT)
+            .read_json()
+            .map_err(|_| OFFLINE.into()),
+        404 => Err(NO_TRACKS.into()),
+        429 | 502 | 503 | 504 => Err(BUSY.into()),
+        _ => Err(OFFLINE.into()),
+    }
+}
+#[test]
+fn album_retries_are_limited_to_brief_temporary_outages() {
+    for status in [429, 502, 503, 504] {
+        assert_eq!(album_retry(status, None), Some(Duration::from_secs(2)));
+        assert_eq!(album_retry(status, Some("1")), Some(Duration::from_secs(2)));
+        assert_eq!(album_retry(status, Some("3")), Some(Duration::from_secs(3)));
+        for wait in ["", "120", "-1", "Sun, 20 Dec 2026 03:00:00 GMT"] {
+            assert_eq!(album_retry(status, Some(wait)), None);
+        }
+    }
+    for status in [200, 301, 400, 403, 404, 500] {
+        assert_eq!(album_retry(status, None), None);
+    }
 }
 fn release_id(s: &str) -> bool {
     s.len() == 36
@@ -88,9 +141,9 @@ fn artist(v: &Value) -> String {
     clean(&name, 86)
 }
 impl Album {
-    pub(super) fn get(id: &str) -> Option<Self> {
+    pub(super) fn get(id: &str) -> Result<Self, String> {
         if id.len() != 22 || !string(id, 22, "") {
-            return None;
+            return Err(NO_TRACKS.into());
         }
         let record = Music {
             kind: "album",
@@ -101,11 +154,11 @@ impl Album {
             "url?resource={}&inc=release-rels&fmt=json",
             param(&url)
         ))?;
-        let id = Self::resolve(&url, &lookup)?;
+        let id = Self::resolve(&url, &lookup).ok_or(NO_TRACKS)?;
         let tracks = musicbrainz(&format!(
             "release/{id}?fmt=json&inc=recordings+artist-credits"
         ))?;
-        Self::parse(id, &tracks)
+        Self::parse(id, &tracks).ok_or_else(|| NO_TRACKS.into())
     }
     pub(in crate::media) fn resolve<'a>(expected: &str, v: &'a Value) -> Option<&'a str> {
         if s(v, "resource") != expected {

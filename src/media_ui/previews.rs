@@ -98,9 +98,9 @@ impl Brand {
             }
             Self::Reddit => {
                 if width < 380. {
-                    305.
+                    266.
                 } else {
-                    264.
+                    224.
                 }
             }
             Self::Workshop | Self::Steam => {
@@ -185,6 +185,31 @@ struct Panel<'a> {
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> eg::Rect {
     eg::Rect::from_min_size(eg::pos2(x, y), eg::vec2(width.max(0.), height.max(0.)))
+}
+// Keep small aspect mismatches edge to edge. Letterbox square covers and
+// tall photos instead of losing important text or subjects to a wide crop.
+fn gallery_frame(area: eg::Rect, size: eg::Vec2) -> eg::Rect {
+    let ratio = area.size() / size;
+    if ratio.min_elem() < ratio.max_elem() * 0.80 {
+        eg::Rect::from_center_size(area.center(), size * ratio.min_elem())
+    } else {
+        area
+    }
+}
+#[test]
+fn gallery_preserves_square_art_and_portraits_in_wide_slots() {
+    let b = rect(20., 10., 400., 211.);
+    assert_eq!(gallery_frame(b, eg::vec2(1280., 720.)), b);
+    for size in [
+        eg::vec2(640., 640.),
+        eg::vec2(400., 900.),
+        eg::vec2(1600., 400.),
+    ] {
+        let fit = gallery_frame(b, size);
+        assert!(b.expand(0.001).contains_rect(fit));
+        assert!((fit.width() / fit.height() - size.x / size.y).abs() < 0.001);
+        assert!((b.center() - fit.center()).length() < 0.001);
+    }
 }
 fn count(n: u64) -> String {
     for (unit, scale) in [("B", 1_000_000_000), ("M", 1_000_000), ("k", 1000)] {
@@ -445,6 +470,16 @@ impl Panel<'_> {
         }
     }
     fn image(&self, b: eg::Rect, src: &str, size: u32, round: u8) -> Option<eg::TextureHandle> {
+        self.artwork(b, src, size, round, false)
+    }
+    fn artwork(
+        &self,
+        b: eg::Rect,
+        src: &str,
+        size: u32,
+        round: u8,
+        gallery: bool,
+    ) -> Option<eg::TextureHandle> {
         self.draw.rect_filled(b, round, self.p.input);
         match self
             .app
@@ -452,7 +487,12 @@ impl Panel<'_> {
             .image(self.ui.ctx(), src, None, size, self.visible)
         {
             Load::Ready(t) => {
-                w::picture(&self.draw, b, &t, round);
+                let frame = if gallery {
+                    gallery_frame(b, t.size_vec2())
+                } else {
+                    b
+                };
+                w::picture(&self.draw, frame, &t, round);
                 Some(t)
             }
             Load::Waiting => {
@@ -461,7 +501,12 @@ impl Panel<'_> {
             }
             Load::Failed(reason) => {
                 let retry = eg::Rect::from_center_size(b.center(), eg::vec2(26., 26.));
-                if self.icon(("retry-image", src), retry, i::REFRESH_CW, &reason) {
+                if self.icon(
+                    ("retry-image", src, gallery, size),
+                    retry,
+                    i::REFRESH_CW,
+                    &reason,
+                ) {
                     self.app.media.retry(src)
                 }
                 None

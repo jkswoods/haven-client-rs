@@ -91,13 +91,16 @@ pub(crate) enum Data {
     Resolved(Target),
 }
 
-fn request(url: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
-    let response = protocol::http_for(Duration::from_secs(6))
+fn get_response(url: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+    protocol::http_for(Duration::from_secs(6))
         .get(url)
         .header("User-Agent", AGENT)
         .header("Accept", accept)
         .call()
-        .map_err(|_| UNAVAILABLE)?;
+        .map_err(|_| UNAVAILABLE.into())
+}
+fn request(url: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let response = get_response(url, accept)?;
     match response.status().as_u16() {
         200..=399 => Ok(response),
         429 | 403 => Err("The provider declined this request. Try again later.".into()),
@@ -450,7 +453,7 @@ impl Query {
             Query::Workshop(id) => Workshop::get(*id).map(Data::Workshop),
             Query::Twitch(source) => Broadcast::get(source).map(Data::Twitch),
             Query::Spotify(record) => Record::get(record).map(Data::Spotify),
-            Query::Tracks(id) => Album::get(id).map(Data::Tracks),
+            Query::Tracks(id) => return Album::get(id).map(Data::Tracks),
             Query::Game(id) => {
                 let listing = json_body(&format!(
                     "https://store.steampowered.com/api/appdetails?appids={id}&l=english"

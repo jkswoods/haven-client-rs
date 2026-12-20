@@ -208,7 +208,14 @@ impl Panel<'_> {
         let sub = thread.community.as_deref();
         let community = sub.map_or_else(|| "Reddit thread".into(), |name| format!("r/{name}"));
         let top = rect(b.left(), b.top(), b.width() - 37., 28.);
-        let width = (w::text_width(self.ui, &community, font(13., true)) + 24.).min(top.width());
+        let has_image = !info.images.is_empty();
+        let can_switch = has_image && !info.detail.is_empty();
+        let room = if can_switch {
+            top.width() - 44.
+        } else {
+            top.width()
+        };
+        let width = (w::text_width(self.ui, &community, font(13., true)) + 24.).min(room);
         let chip = rect(top.left(), top.top(), width, 28.);
         self.draw
             .rect_filled(chip, 14, self.ink.gamma_multiply(0.13));
@@ -249,10 +256,10 @@ impl Panel<'_> {
         let y = b.bottom() - 32.;
         let narrow = b.width() < 352.;
         let available = rect(b.left(), b.top() + 37., b.width(), y - b.top() - 48.);
-        let has_image = !info.images.is_empty();
+        let gallery = has_image && !state.article;
         let mut area = available;
         let mut action = None;
-        if has_image && !state.article {
+        if gallery && !narrow {
             let width = (area.width() * 0.40).min(181.);
             let cover = rect(b.right() - width, area.top(), width, area.height());
             action = self.gallery(state, cover, &info.images, None);
@@ -264,7 +271,13 @@ impl Panel<'_> {
             if narrow { 15. } else { 17. },
             p.text,
             true,
-            if narrow { 4 } else { 3 },
+            if narrow && gallery {
+                2
+            } else if narrow {
+                4
+            } else {
+                3
+            },
         );
         if self
             .hit(
@@ -282,23 +295,12 @@ impl Panel<'_> {
             area.width(),
             area.height() - h - 7.,
         );
-        if !info.detail.is_empty() && body.height() > 14. {
+        if gallery && narrow {
+            action = self.gallery(state, body, &info.images, None);
+        } else if !info.detail.is_empty() && body.height() > 17. {
             self.scroll_text(body, &info.detail, "thread-text")
-        } else if !has_image && body.height() > 20. {
-            self.text(
-                body,
-                if thread.comment.is_some() {
-                    "Linked comment"
-                } else {
-                    "Open comments by sort order"
-                },
-                13.,
-                p.muted,
-                false,
-                1,
-            );
         }
-        if has_image && !info.detail.is_empty() && top.right() - chip.right() > 38. {
+        if can_switch {
             let switch = rect(
                 chip.right() + 7.,
                 chip.top(),
@@ -329,12 +331,16 @@ impl Panel<'_> {
             32.,
         );
         self.draw.rect_filled(sort, 7, p.input);
-        let options = [("Best", "best"), ("Top", "top"), ("New", "new")];
+        let options = [
+            ("Best", "best", "Reddit’s recommended comments first"),
+            ("Top", "top", "Highest-rated comments first"),
+            ("New", "new", "Most recent comments first"),
+        ];
         let w = sort.width() / 3.;
         let mut order = state.mode.unwrap_or(0).min(2);
-        for (n, (label, _)) in options.iter().enumerate() {
+        for (n, (label, _, hint)) in options.iter().enumerate() {
             let option = rect(sort.left() + n as f32 * w, y, w, 32.);
-            let r = self.hit(("order", n), option, &format!("{label} comments first"));
+            let r = self.hit(("order", n), option, hint);
             if r.clicked() {
                 order = n;
                 state.mode = Some(n)
@@ -355,6 +361,27 @@ impl Panel<'_> {
                 label,
                 12.,
                 if n == order { self.ink } else { p.secondary },
+            );
+        }
+        if !has_image && info.detail.is_empty() && body.height() >= 18. {
+            let hint = if thread.comment.is_some() {
+                "Linked comment"
+            } else {
+                options[order].2
+            };
+            let lines = if narrow && body.height() >= 36. { 2 } else { 1 };
+            self.text(
+                rect(
+                    body.left(),
+                    body.top(),
+                    body.width(),
+                    body.height().min(36.),
+                ),
+                hint,
+                13.,
+                p.muted,
+                false,
+                lines,
             );
         }
         if self.button(

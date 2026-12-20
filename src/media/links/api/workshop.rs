@@ -69,7 +69,26 @@ impl Workshop {
             Regex::new(r"(?i)\[/?(?:url|img|b|i|u|h[123]|list|quote|spoiler|\*)(?:=[^\]]*)?\]")
                 .unwrap()
         });
-        let description = BBCODE.replace_all(s(item, "description"), " ");
+        // Keep the author's paragraph breaks, but never interpret their markup or links.
+        let raw = s(item, "description");
+        let cleaned = BBCODE.replace_all(&raw[..raw.floor_char_boundary(12_000)], " ");
+        let description = cleaned
+            .lines()
+            .map(|line| {
+                let line = line.trim();
+                let content = line
+                    .strip_prefix("**")
+                    .and_then(|s| s.strip_suffix("**"))
+                    .unwrap_or(line);
+                plain(content, 2400)
+            })
+            .filter(|line| !line.is_empty())
+            .take(40)
+            .collect::<Vec<_>>()
+            .join("\n\n")
+            .chars()
+            .take(2400)
+            .collect();
         Some(Self {
             name,
             app_id: u32::try_from(count(&item["consumer_app_id"])).unwrap_or(0),
@@ -78,7 +97,7 @@ impl Workshop {
             subscribers: count(&item["subscriptions"]),
             favourites: count(&item["favorited"]),
             size: count(&item["file_size"]),
-            description: plain(&description, 2400),
+            description,
             gallery: artwork(s(item, "preview_url")).into_iter().collect(),
             items: Vec::new(),
         })
@@ -108,11 +127,17 @@ impl Workshop {
                 }
             }
         }
+        // Workshop cover art is often square. Start with a screenshot when the
+        // creator provided one, keeping the original artwork in the gallery.
+        let covers = self.gallery.len();
         for shot in SHOTS.captures_iter(page).take(14) {
             let url = format!("{}?imw=960&ima=fit", &shot[1]);
             if !self.gallery.contains(&url) {
                 self.gallery.push(url)
             }
+        }
+        if self.gallery.len() > covers {
+            self.gallery.rotate_left(covers);
         }
     }
 }

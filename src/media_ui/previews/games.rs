@@ -53,7 +53,7 @@ impl Panel<'_> {
         let main = rect(b.left(), b.top(), width, b.height());
         state.slide = state.slide.min(n - 1);
         let index = state.slide;
-        let image = self.image(main, &images[index], 768, 8);
+        let image = self.artwork(main, &images[index], 768, 8, true);
         if image.is_none() {
             self.draw
                 .with_clip_rect(main.intersect(self.draw.clip_rect()))

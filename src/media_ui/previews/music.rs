@@ -96,15 +96,8 @@ impl Panel<'_> {
                         3,
                     );
                 }
-                Load::Failed(_) => {
-                    self.text(
-                        rect(x, y, width, 78.),
-                        "No track list available from MusicBrainz.",
-                        13.,
-                        p.secondary,
-                        false,
-                        4,
-                    );
+                Load::Failed(reason) => {
+                    self.text(rect(x, y, width, 78.), &reason, 13., p.secondary, false, 4);
                     if self.button(
                         "track-retry",
                         rect(x, y + 82., width.min(105.), 31.),
