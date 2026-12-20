@@ -10,6 +10,8 @@ pub use mix::Playback;
 mod replay;
 pub use levels::Level;
 mod peer;
+pub(crate) use peer::latency::{Measurement, Reading};
+pub(crate) use reception::Quality;
 pub mod process;
 mod reception;
 pub mod recording;
@@ -102,6 +104,7 @@ pub struct Voice {
     wire: Wire,
     state: Status,
     incoming: mpsc::Sender<(String, Value)>,
+    measurements: mpsc::Sender<peer::latency::Request>,
     clip: Clip,
     pub start: Instant,
 }
@@ -160,6 +163,7 @@ impl Voice {
         let state = Status::default();
         let clip = Clip::default();
         let (incoming, rx) = mpsc::channel(512);
+        let (measurements, probes) = mpsc::channel(1);
         let v = Self {
             owner_host: host.clone(),
             panel: Default::default(),
@@ -168,6 +172,7 @@ impl Voice {
             wire: wire.clone(),
             state: state.clone(),
             incoming,
+            measurements,
             clip: clip.clone(),
             audio: audio.clone(),
             #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -202,6 +207,7 @@ impl Voice {
                         audio: audio.clone(),
                         devices,
                         video,
+                        probes,
                         clip,
                         rx,
                     }
@@ -256,6 +262,12 @@ impl Voice {
         } else {
             "Peer audio".into()
         }
+    }
+    /// Get one local WebRTC report without blocking the UI or voice encoder.
+    pub(crate) fn latency(&self, id: i64) -> Option<Reading> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.measurements.try_send((id, tx)).ok()?;
+        Some(rx)
     }
     pub fn snapshot(&self) -> Snapshot {
         self.state.lock().unwrap().clone()
@@ -409,6 +421,7 @@ struct Worker {
     clip: Clip,
     rx: mpsc::Receiver<(String, Value)>,
     video: screen::Media,
+    probes: mpsc::Receiver<peer::latency::Request>,
 }
 impl Worker {
     async fn run(mut self, cfg: webrtc::peer_connection::RTCConfiguration) -> Result<(), String> {
@@ -444,6 +457,7 @@ impl Worker {
         self.wire.send("voice-join", json!({"relay":0}));
         while !self.audio.stop.load(Relaxed) {
             tokio::select! {
+                Some(request)=self.probes.recv()=>room.measure(request),
                 change=self.video.source.changed()=>{
                     if change.is_err() {break}
                     let source=self.video.source.borrow_and_update().clone();

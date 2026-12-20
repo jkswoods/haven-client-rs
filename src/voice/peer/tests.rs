@@ -61,6 +61,20 @@ impl Client {
     }
 }
 
+async fn check_latency(room: &Room, id: i64) {
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        room.measure((id, reply));
+        if let Some(sample) = result.await.unwrap() {
+            assert!(sample.replies > 0 && sample.ms > 0. && sample.ms < 6000.);
+            return;
+        }
+        assert!(Instant::now() < deadline, "No latency for a connected peer");
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+}
+
 async fn exchange(clients: &mut [Client], phase: &str, done: impl Fn(&[Client]) -> bool) {
     let start = Instant::now();
     loop {
@@ -119,6 +133,8 @@ async fn voice_and_screen_survive_join_share_restart_and_leave() {
             && all[0].room.state.lock().unwrap().last_sound.len() == 2
     })
     .await;
+    check_latency(&clients[0].room, 2).await;
+    check_latency(&clients[1].room, 1).await;
     for _ in 0..2 {
         let source = screen::Source::synthetic();
         source.start(false);
@@ -147,6 +163,9 @@ async fn voice_and_screen_survive_join_share_restart_and_leave() {
     }
     clients[2].room.close().await;
     clients[0].room.remove(3).await;
+    let (reply, result) = tokio::sync::oneshot::channel();
+    clients[0].room.measure((3, reply));
+    assert!(result.await.unwrap().is_none());
     let before = clients[1].audible();
     exchange(&mut clients[..2], "remaining listener", |all| {
         all[1].audible() >= before + 5
@@ -232,6 +251,7 @@ async fn chrome_media_round_trip() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    check_latency(&client.room, 2).await;
     client.room.close().await;
     client.room.sink.stop();
     drop(output);

@@ -1,4 +1,5 @@
 mod effects;
+mod health;
 mod more;
 use crate::{
     configuration, eg, flag, icons as i, s,
@@ -61,6 +62,7 @@ pub struct CallSettings {
     tab: u8,
     dirty: bool,
     meter: f32,
+    health: health::Panel,
 }
 impl Default for CallSettings {
     fn default() -> Self {
@@ -81,6 +83,7 @@ impl Default for CallSettings {
             tab: 0,
             dirty: false,
             meter: -90.,
+            health: Default::default(),
         }
     }
 }
@@ -256,6 +259,7 @@ impl CallSettings {
     }
     pub fn close(&mut self) {
         self.open = false;
+        self.health = Default::default();
         self.clear_test();
         self.binding = false;
         if self.dirty {
@@ -859,7 +863,13 @@ pub(super) fn participant_controls(ui: &mut eg::Ui, p: Palette, call: &Voice, id
     }
 }
 
-fn participants(ui: &mut eg::Ui, p: Palette, call: &Voice, own: &serde_json::Value) {
+fn participants(
+    ui: &mut eg::Ui,
+    p: Palette,
+    call: &Voice,
+    own: &serde_json::Value,
+    health: &mut health::Panel,
+) {
     let snap = call.snapshot();
     title(ui, p, i::HEADSET, &call.name);
     ui.colored_label(
@@ -880,6 +890,8 @@ fn participants(ui: &mut eg::Ui, p: Palette, call: &Voice, own: &serde_json::Val
     if !snap.warning.is_empty() {
         ui.colored_label(p.danger, &snap.warning);
     }
+    ui.add_space(7.);
+    health.show(ui, p, call, own, &snap);
     ui.add_space(7.);
     w::caption(ui, p, "Participant volume");
     let mut empty = true;
@@ -911,13 +923,7 @@ fn participants(ui: &mut eg::Ui, p: Palette, call: &Voice, own: &serde_json::Val
                 ui.colored_label(if talking { p.success } else { p.muted }, state);
                 if let Some(q) = snap.quality.get(&id).filter(|q| q.recent()) {
                     let loss = q.loss();
-                    let (label, colour) = if loss >= 8. || q.jitter_ms >= 45 {
-                        ("Poor audio link", p.danger)
-                    } else if loss >= 2. || q.jitter_ms >= 20 {
-                        ("Unsteady audio", p.secondary)
-                    } else {
-                        ("Good audio link", p.muted)
-                    };
+                    let (label, colour) = health::quality_label(q, p);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.;
                         ui.label(w::glyph(i::ACTIVITY, 14., colour));
@@ -1084,6 +1090,9 @@ impl App {
         if !prefs.note.is_empty() {
             ui.colored_label(p.secondary, &prefs.note);
         }
+        if prefs.tab != 4 {
+            prefs.health = Default::default();
+        }
         match prefs.tab {
             0 => prefs.devices_tab(ui, p, call, self.nav.other_voice),
             1 => prefs.mode_tab(ui, p, call),
@@ -1091,7 +1100,7 @@ impl App {
             3 => prefs.mix_tab(ui, p, call),
             _ => {
                 if let Some(c) = call {
-                    participants(ui, p, c, &self.identity)
+                    participants(ui, p, c, &self.identity, &mut prefs.health)
                 }
             }
         }
@@ -1146,6 +1155,15 @@ impl App {
         if prefs.dirty && !ctx.input(|s| s.pointer.primary_down()) {
             prefs.save()
         }
+    }
+    pub fn open_call_health(&mut self) {
+        if self.prefs.streamer || !self.call.as_ref().is_some_and(Voice::joined) {
+            return;
+        }
+        self.nav.narrow = false;
+        self.open_voice();
+        self.devices.clear_test();
+        self.devices.tab = 4;
     }
     pub fn open_audio_devices(&mut self) {
         self.open_voice();

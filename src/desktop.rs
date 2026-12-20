@@ -1374,6 +1374,9 @@ impl eframe::App for Desktop {
                         self.active.board.open_list()
                     }
                     crate::game::Return::Clip if !self.prefs.streamer => self.active.call_clip(),
+                    crate::game::Return::Health if !self.prefs.streamer => {
+                        self.active.open_call_health()
+                    }
                     crate::game::Return::Devices => self.active.open_audio_devices(),
                     _ => {}
                 }

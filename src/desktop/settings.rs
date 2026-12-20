@@ -104,7 +104,7 @@ impl Page {
                 Self::Account=>"add server sign out profile status account appearance themes extensions privacy plugins security encryption keys passwords",
                 Self::Chat=>"privacy delay undo send message screenshot streamer mode collections reminders link preview cards steam youtube tiktok github maps dictionary twitch spotify x twitter reddit workshop",
                 Self::Updates=>"start at login login items start up startup autostart sign in launch automatically boot download install releases",
-                Self::Voice=>"device krisp suppression voice changer filter volume gain mic test sound output balance soundboard ducking deafen headset disconnect",
+                Self::Voice=>"device krisp suppression voice changer filter volume gain mic test sound output balance soundboard ducking deafen headset disconnect call health latency jitter packet loss connection ping",
                 Self::Notifications=>"sounds mute volume cue preview elevenlabs tts speech aloud",
                 Self::Game=>"games game overlay people highlight speaker mini panel transparency window tray",
                 Self::Shortcuts=>"keybind binding record shortcut soundboard wheel mouse key combination",
@@ -575,7 +575,16 @@ impl Desktop {
             self.options.reset_scroll = true;
             self.options.startup = Default::default();
             if page == Page::Voice {
-                if effect_search(&self.options.search.trim().to_lowercase()) {
+                let query = self.options.search.trim().to_lowercase();
+                if !self.prefs.streamer
+                    && self.active.call.is_some()
+                    && matches!(
+                        query.as_str(),
+                        "health" | "call health" | "latency" | "jitter" | "packet loss" | "ping"
+                    )
+                {
+                    self.active.open_call_health();
+                } else if effect_search(&query) {
                     self.active.open_voice_effects();
                 } else if !self.active.devices.open {
                     self.active.open_voice();

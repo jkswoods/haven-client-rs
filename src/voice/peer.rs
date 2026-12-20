@@ -1,4 +1,5 @@
 mod feedback;
+pub(super) mod latency;
 mod output;
 mod video;
 use super::{

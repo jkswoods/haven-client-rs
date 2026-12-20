@@ -35,6 +35,7 @@ impl Pin {
 #[derive(Clone, Copy)]
 pub enum Return {
     Main,
+    Health,
     Devices,
     Share,
     Sounds,
@@ -201,6 +202,9 @@ impl Panel {
                                                 match op {
                                                     CallAction::Share => {
                                                         reply = Some(Return::Share)
+                                                    }
+                                                    CallAction::Health => {
+                                                        reply = Some(Return::Health)
                                                     }
                                                     CallAction::Clip => reply = Some(Return::Clip),
                                                     CallAction::StopShare => call.screen.stop(),

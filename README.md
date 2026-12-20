@@ -217,7 +217,9 @@ Open [Settings → Voice & audio → Call mix](docs/call-mix.png).
 
 Right-click a caller in the channel list to change their volume or mute them just for you. Click the speaker again to restore their level, or use the reset arrow for 100%. Haven remembers these choices locally for your account on this server.
 
-Open **Settings → Voice & audio → In call** to adjust everyone’s volume and check incoming audio for each participant. Hover the status for recent packet gaps, reordering and jitter. A gap counts even when Opus repairs it. The indicator updates as packets arrive and clears after a pause. It measures the sound coming to your device. It can’t tell you how others hear your microphone.
+Open **Settings → Voice & audio → In call** to adjust everyone’s volume and check incoming audio for each participant. In alpha.8, choose **⋯ → Call health** to open this tab directly. Choose a caller, then select **Latency**, **Packet loss** or **Jitter** to chart the last minute. Hover the chart to read an earlier value. Changing callers or closing the panel clears its history.
+
+Latency is the latest round trip over the existing WebRTC connection. Blank readings mean there’s no recent sample. Hover a participant’s status for recent packet gaps, reordering and jitter. A gap counts even when Opus repairs it. The indicator updates as packets arrive and clears after a pause. It measures the sound coming to your device. It can’t tell you how others hear your microphone.
 
 ## Push to talk in games
 

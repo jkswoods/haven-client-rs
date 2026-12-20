@@ -5,6 +5,7 @@ use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CallAction {
+    Health,
     Share,
     StopShare,
     Clip,
@@ -22,6 +23,7 @@ pub(crate) struct CallMenu {
     pub buffering: bool,
     pause_triggers: Option<bool>,
     playing: bool,
+    health: bool,
 }
 impl CallMenu {
     pub fn for_app(app: &App) -> Option<Self> {
@@ -37,6 +39,7 @@ impl CallMenu {
                 .trigger_pause_option()
                 .filter(|_| app.owns_trigger_input() && app.board_ready()),
             playing: app.board.playing(),
+            health: !app.prefs.streamer,
         })
     }
     fn items(self) -> impl Iterator<Item = CallAction> {
@@ -47,6 +50,7 @@ impl CallMenu {
             self.buffering.then_some(StopClips),
             self.pause_triggers.map(PauseTriggers),
             self.playing.then_some(StopSound),
+            self.health.then_some(Health),
         ]
         .into_iter()
         .flatten()
@@ -55,8 +59,11 @@ impl CallMenu {
         self.items().next().is_some()
     }
     fn visible(mut self, mini: bool) -> impl Iterator<Item = CallAction> {
-        // The floating panel fits four rows. Keep Stop sound reachable
-        // while playing, then bring back the trigger shortcut.
+        // Keep urgent controls reachable in the four-row floating menu.
+        // The full window always offers diagnostics and trigger controls.
+        if mini && self.items().count() > 4 {
+            self.health = false;
+        }
         if mini && self.items().count() > 4 {
             self.pause_triggers = None;
         }
@@ -75,6 +82,11 @@ impl CallMenu {
         };
         for action in self.visible(mini) {
             let (icon, label, help) = match action {
+                Health => (
+                    i::ACTIVITY,
+                    "Call health",
+                    "See latency, packet loss and jitter for each caller",
+                ),
                 Share => (
                     i::MONITOR,
                     "Share screen",
@@ -290,6 +302,7 @@ impl App {
         let Some(call) = &mut self.call else { return };
         use CallAction::*;
         match op {
+            Health => self.open_call_health(),
             Share => {
                 self.nav.narrow = false;
                 call.screen.choose(ctx, self.window_handle);
@@ -317,8 +330,12 @@ mod tests {
             buffering: false,
             pause_triggers: None,
             playing: false,
+            health: false,
         };
         assert!(!menu.available());
+        menu.health = true;
+        assert_eq!(menu.visible(true).collect::<Vec<_>>(), [Health]);
+        menu.health = false;
         menu.share = true;
         assert_eq!(menu.items().collect::<Vec<_>>(), vec![Share]);
         menu.clips = true;
@@ -332,6 +349,9 @@ mod tests {
         menu.playing = true;
         assert_eq!(menu.items().last(), Some(StopSound));
         menu.pause_triggers = Some(true);
+        menu.health = true;
+        assert!(menu.visible(false).any(|op| op == Health));
+        assert!(!menu.visible(true).any(|op| op == Health));
         assert!(menu.visible(false).any(|op| op == PauseTriggers(true)));
         assert_eq!(menu.visible(true).count(), 4);
         assert_eq!(menu.visible(true).last(), Some(StopSound));
