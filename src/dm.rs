@@ -681,6 +681,7 @@ impl App {
             return;
         }
         self.dm.dirty = false;
+        self.media.photos_changed();
         self.feed.changed();
         if flag(&self.active, "is_group") {
             self.reveal_group();

@@ -24,6 +24,7 @@ pub(crate) enum Action {
     File(crate::files::Attachment),
     Audio(crate::files::Attachment, crate::notes::Button),
     View(crate::media::Viewer),
+    Photo(String, crate::media::Viewer),
     Unlock,
     Profile(i64, eg::Rect),
     Pick,
@@ -69,6 +70,7 @@ impl App {
                     | Action::Reply
                     | Action::Audio(..)
                     | Action::View(_)
+                    | Action::Photo(..)
                     | Action::Profile(_, _)
                     | Action::Parent(_)
             )
@@ -118,6 +120,16 @@ impl App {
             Action::File(file) => self.retrieve(file),
             Action::Audio(file, button) => self.play_audio(ctx, &m, file, button),
             Action::View(v) => self.media.viewer = Some(v),
+            Action::Photo(url, fallback) => {
+                if !id
+                    .as_i64()
+                    .is_some_and(|n| self.browse_photos(Some((n, &url))))
+                {
+                    // Stickers, revealed spoilers and temporary photos stay
+                    // confined to their original per-message viewer.
+                    self.media.viewer = Some(fallback);
+                }
+            }
             Action::Profile(id, rect) => self.profile_at(id, rect),
             Action::Pick => self.picker.open(emoji::Target::Reaction(m)),
             Action::Parent(id) => {

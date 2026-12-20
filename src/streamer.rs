@@ -32,7 +32,7 @@ impl App {
             self.nav.typing.clear();
             self.filter.clear();
             self.search.clear();
-            self.media.viewer = None;
+            self.media.close_viewers();
             self.dm.open = false;
             self.profiles.card = None;
             self.profiles.new_dm = false;

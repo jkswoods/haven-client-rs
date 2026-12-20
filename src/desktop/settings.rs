@@ -494,6 +494,7 @@ fn shortcuts(ui: &mut eg::Ui, p: Palette, app: &App) -> Option<Destination> {
             vec![
                 ("Emoji picker", w::shortcut("E")),
                 ("Inbox and saved messages", w::shortcut("Shift + U")),
+                ("Shared media", w::shortcut("Shift + G")),
                 ("Paste image", w::shortcut("Shift + I")),
                 ("Take a screenshot", w::shortcut("Shift + P")),
                 ("New line", "Shift + Enter".into()),

@@ -204,6 +204,10 @@ fn svg(bytes: &[u8], size: u32) -> Result<Frames> {
     )])
 }
 pub fn decode(data: &[u8], size: u32) -> Result<Frames> {
+    decode_image(data, size, true)
+}
+
+fn decode_image(data: &[u8], size: u32, animate: bool) -> Result<Frames> {
     let format = match image::guess_format(data) {
         Ok(f) => f,
         Err(_) => return svg(data, size),
@@ -213,7 +217,8 @@ pub fn decode(data: &[u8], size: u32) -> Result<Frames> {
     if w == 0 || h == 0 || w > 12288 || h > 12288 || u64::from(w) * u64::from(h) > 23_000_000 {
         return Err("Image resolution is too high.".into());
     }
-    if (w as u64) * (h as u64) <= 1_100_000
+    if animate
+        && (w as u64) * (h as u64) <= 1_100_000
         && matches!(format, ImageFormat::Gif | ImageFormat::WebP)
     {
         let frames = if format == ImageFormat::Gif {
@@ -259,6 +264,7 @@ pub fn decode(data: &[u8], size: u32) -> Result<Frames> {
 #[derive(Clone, Hash, Eq, PartialEq)]
 enum Key {
     Image(String, Option<[u8; 32]>, u32),
+    Thumbnail(String, Option<[u8; 32]>),
     Preview(String),
     Lookup(Query),
     Tile(Tile),
@@ -336,12 +342,16 @@ impl Provider {
     }
     fn run(&self, job: &Job) -> Result<Outcome> {
         match &job.key {
-            Key::Image(src, _, size) => {
+            Key::Image(src, ..) | Key::Thumbnail(src, _) => {
                 let mut data = self.fetch(src)?;
                 if let Some(key) = &job.cipher {
                     data = key.open(&data)?
                 }
-                Ok(Outcome::Image(decode(&data, *size)?))
+                let frames = match &job.key {
+                    Key::Image(_, _, size) => decode(&data, *size)?,
+                    _ => decode_image(&data, 256, false)?,
+                };
+                Ok(Outcome::Image(frames))
             }
             Key::Lookup(query) => query.fetch().map(|v| Outcome::Lookup(Arc::new(v))),
             Key::Tile(tile) => Ok(Outcome::Image(decode(&tile.fetch()?, 256)?)),
@@ -499,12 +509,22 @@ pub struct Media {
     pub emojis: Vec<(String, String)>,
     pub emoji_version: u64,
     pub viewer: Option<Viewer>,
+    pub(crate) browser: Option<Box<crate::media_ui::Browser>>,
     pub folded: RefCell<std::collections::HashSet<eg::Id>>,
 }
 impl Media {
+    pub(crate) fn close_viewers(&mut self) {
+        self.viewer = None;
+        self.browser = None;
+    }
+    pub(crate) fn photos_changed(&mut self) {
+        if let Some(b) = &mut self.browser {
+            b.dirty = true;
+        }
+    }
     pub fn background(&mut self, yes: bool) {
         self.residency = if yes {
-            self.viewer = None;
+            self.close_viewers();
             Residency::Leaving(Instant::now() + PARK_AFTER)
         } else {
             Residency::Active
@@ -598,11 +618,14 @@ impl Media {
         }
         // Bound Haven and direct provider work separately to avoid queueing a
         // whole conversation of previews when scrolling or panning a map.
-        if preview || matches!(key, Key::Lookup(_) | Key::Tile(_)) {
+        let thumb = matches!(key, Key::Thumbnail(..));
+        if preview || thumb || matches!(key, Key::Lookup(_) | Key::Tile(_)) {
             let active = store
                 .iter()
                 .filter(|(k, v)| {
-                    let same_kind = if preview {
+                    let same_kind = if thumb {
+                        matches!(k, Key::Thumbnail(..))
+                    } else if preview {
                         matches!(k, Key::Preview(_))
                     } else {
                         matches!(k, Key::Lookup(_) | Key::Tile(_))
@@ -725,6 +748,38 @@ impl Media {
             _ => Load::Waiting,
         }
     }
+    /// Prefer the first frame already loaded for chat. Fetch a small, still
+    /// preview only when necessary. Grid cells never retain texture handles.
+    pub(crate) fn thumbnail(&self, url: &str, cipher: Option<&Cipher>) -> Load<eg::TextureHandle> {
+        let identity = cipher.map(Cipher::id);
+        let photo = Key::Image(url.to_owned(), identity, 1536);
+        let thumb = Key::Thumbnail(url.to_owned(), identity);
+        {
+            let mut store = self.store.borrow_mut();
+            let cached = store.contains_key(&thumb);
+            if let Some(entry) = store.get_mut(&photo) {
+                match &entry.value {
+                    Cached::Movie(movie) => {
+                        entry.used = Instant::now();
+                        return Load::Ready(movie.frames[0].0.clone());
+                    }
+                    Cached::Error(error) => return Load::Failed(error.clone()),
+                    Cached::Pending(_)
+                        if !cached && entry.created.elapsed() <= Duration::from_secs(90) =>
+                    {
+                        return Load::Waiting
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.queue(&thumb, cipher);
+        match self.store.borrow().get(&thumb).map(|v| &v.value) {
+            Some(Cached::Movie(movie)) => Load::Ready(movie.frames[0].0.clone()),
+            Some(Cached::Error(e)) => Load::Failed(e.clone()),
+            _ => Load::Waiting,
+        }
+    }
     pub fn preview(&self, url: &str, request: bool) -> Load<Arc<Card>> {
         let key = Key::Preview(url.to_string());
         if request {
@@ -773,7 +828,7 @@ impl Media {
     }
     pub fn retry(&self, url: &str) {
         self.store.borrow_mut().retain(|k, v| {
-            !(matches!(k,Key::Image(path,..)|Key::Preview(path) if path==url)
+            !(matches!(k,Key::Image(path,..)|Key::Thumbnail(path,_)|Key::Preview(path) if path==url)
                 && matches!(v.value, Cached::Error(_)))
         })
     }
@@ -819,6 +874,41 @@ pub struct Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn browsing_limits_thumbnail_work_and_reuses_cached_chat_images() {
+        let mut media = Media::default();
+        let (tx, rx) = std::sync::mpsc::sync_channel(20);
+        media.queued = Some(tx);
+        for n in 0..20 {
+            let _ = media.thumbnail(&format!("/uploads/image{n}.png"), None);
+        }
+        assert_eq!(rx.try_iter().count(), 2);
+        let ctx = eg::Context::default();
+        let image = ctx.load_texture(
+            "first",
+            eg::ColorImage::filled([8, 8], crate::C::WHITE),
+            Default::default(),
+        );
+        let id = image.id();
+        let key = Key::Image("/uploads/reuse.png".into(), None, 1536);
+        let now = Instant::now();
+        media.store.get_mut().insert(
+            key,
+            Entry {
+                value: Cached::Movie(Movie {
+                    frames: vec![(image, 0)],
+                    duration: 0,
+                    pixels: 64,
+                }),
+                used: now,
+                created: now,
+            },
+        );
+        assert!(
+            matches!(media.thumbnail("/uploads/reuse.png",None), Load::Ready(texture) if texture.id() == id)
+        );
+        assert!(rx.try_recv().is_err());
+    }
     #[test]
     fn inactive_servers_shed_old_textures_but_keep_metadata_and_inflight_work() {
         let mut media = Media::default();

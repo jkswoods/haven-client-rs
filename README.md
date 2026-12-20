@@ -138,6 +138,14 @@ Spotify album tracks are an extra step. Only **Browse tracks** sends a public al
 
 Extra lookups stay off in Streamer Mode. Private, encrypted and restricted conversations skip public cards. If Haven asks the client to slow down, it waits before retrying nearby cards. Server preview restrictions, region and provider availability can affect the details shown. Videos open on the original platform. Cards keep the same height as their data and images load.
 
+## Browse shared media
+
+In alpha.8, click the **photos** icon near Search or press **Ctrl+Shift+G** (**⌘+Shift+G** on macOS). The grid starts at the newest loaded photos. Search by sender or filename, or choose **Load earlier** to include an earlier page of messages.
+
+Open a photo from the grid or chat. Use **←** and **→** or the filmstrip to move between messages. Click to zoom, scroll to adjust and drag to pan. **Go to message** takes you to the original post. **Esc** returns to where you were reading. Use the photos icon to return to your filtered grid.
+
+The browser skips stickers, spoilers, locked files and disappearing messages. Decrypted conversation attachments stay on the normal encrypted download path. Direct image links appear only in public conversations and load through Haven’s media proxy. Streamer Mode closes the browser.
+
 ## Reading longer conversations
 
 Scroll up to load earlier messages. Haven Native keeps your place while images load, messages change or you switch channels. A new-message count takes you to the first arrival while you were reading. **Latest** jumps back from older history. Your position and drafts stay in memory for the current session.

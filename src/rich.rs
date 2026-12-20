@@ -171,6 +171,23 @@ pub(crate) fn excerpt(body: &str) -> String {
     crate::chat::preview(&text, 150)
 }
 
+/// Direct images in the media browser use the same three eligible links as
+/// a message row. In particular, never expand inline code or <suppressed URLs>.
+pub(crate) fn preview_links(text: &str) -> Vec<&str> {
+    let mut links = Vec::new();
+    for span in parse(None, text, false) {
+        if let Span::Link(url, true) = span {
+            if !links.contains(&url) {
+                links.push(url);
+                if links.len() == 3 {
+                    break;
+                }
+            }
+        }
+    }
+    links
+}
+
 enum Overlay {
     Emoji(String, f32),
     Spoiler(eg::Id),

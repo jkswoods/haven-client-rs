@@ -10,7 +10,9 @@ use crate::{
     widgets as w, App, C, R,
 };
 use serde_json::Value;
+mod browser;
 mod previews;
+pub(crate) use browser::Browser;
 
 fn near(ui: &eg::Ui) -> bool {
     let y = ui.next_widget_position().y;
@@ -23,6 +25,50 @@ fn public_links(ch: &Value, m: &Value, channels: &[Value]) -> bool {
         && !flag(m, "encrypted")
         && !dm::protected(m)
 }
+/// Parse attachments once, with identical limits, code fences and key epochs
+/// for message rows and the shared-media browser.
+struct Body<'a> {
+    files: Vec<(usize, bool, Attachment)>,
+    text: std::borrow::Cow<'a, str>,
+}
+fn split_body<'a>(message: &'a Value, host: &str) -> Body<'a> {
+    let raw = dm::readable(message);
+    if !raw.contains("/uploads/") {
+        return Body {
+            files: vec![],
+            text: raw.into(),
+        };
+    }
+    let mut lines = vec![];
+    let mut files = vec![];
+    let mut in_code = false;
+    let mut spoiler = false;
+    for (n, line) in raw.lines().enumerate() {
+        let t = line.trim();
+        if t.matches("\x60\x60\x60").count() % 2 == 1 {
+            in_code = !in_code;
+        }
+        if in_code {
+            lines.push(line);
+            continue;
+        }
+        if t.matches("||").count() % 2 == 1 {
+            spoiler = !spoiler;
+        }
+        let rest = t.strip_prefix("spoiler-img:").unwrap_or(t);
+        if let Some(mut file) = files::parse_at(rest, host).filter(|_| files.len() < 16) {
+            file.epoch = message["_epoch"].as_u64().and_then(|v| v.try_into().ok());
+            files.push((n, spoiler || t != rest, file));
+        } else {
+            lines.push(line);
+        }
+    }
+    Body {
+        files,
+        text: lines.join("\n").into(),
+    }
+}
+
 struct Picture {
     url: String,
     file: Option<Attachment>,
@@ -57,52 +103,35 @@ impl App {
         let mut action = None;
         let mut files = vec![];
         let mut pics = vec![];
-        let mut lines = vec![];
-        let mut in_code = false;
-        for (n, line) in dm::readable(m).lines().enumerate() {
-            let t = line.trim();
-            if t.matches("\x60\x60\x60").count() % 2 == 1 {
-                in_code = !in_code;
-            }
-            if in_code {
-                lines.push(line);
+        let body = split_body(m, &self.host);
+        for (n, spoiler, file) in body.files {
+            let id = ui.id().with(("spoiler", n, &file.path));
+            if spoiler && !self.media.folded.borrow().contains(&id) {
+                if w::labeled(
+                    ui,
+                    p,
+                    i::EYE_OFF,
+                    "Reveal attachment",
+                    false,
+                    ui.available_width().min(220.),
+                    50.,
+                )
+                .clicked()
+                {
+                    self.media.folded.borrow_mut().insert(id);
+                }
                 continue;
             }
-            let rest = t.strip_prefix("spoiler-img:").unwrap_or(t);
-            if let Some(mut file) =
-                files::parse_at(rest, &self.host).filter(|_| files.len() + pics.len() < 16)
-            {
-                file.epoch = m["_epoch"].as_u64().and_then(|v| v.try_into().ok());
-                let id = ui.id().with(("spoiler", n, &file.path));
-                if t != rest && !self.media.folded.borrow().contains(&id) {
-                    if w::labeled(
-                        ui,
-                        p,
-                        i::EYE_OFF,
-                        "Reveal attachment",
-                        false,
-                        ui.available_width().min(220.),
-                        50.,
-                    )
-                    .clicked()
-                    {
-                        self.media.folded.borrow_mut().insert(id);
-                    }
-                    continue;
-                }
-                if file.image {
-                    pics.push(Picture {
-                        url: file.path.clone(),
-                        file: Some(file),
-                    });
-                } else {
-                    files.push(file);
-                }
+            if file.image {
+                pics.push(Picture {
+                    url: file.path.clone(),
+                    file: Some(file),
+                });
             } else {
-                lines.push(line)
+                files.push(file);
             }
         }
-        let text = lines.join("\n");
+        let text = body.text;
         let links = if !text.trim().is_empty() {
             rich::show(ui, &self.media, text.trim(), p, size)
         } else {
@@ -266,7 +295,7 @@ impl App {
                                 w::icon(ui.painter(), at, i::MAXIMIZE_2, 14., C::WHITE);
                             }
                             if r.clicked() {
-                                index = Some(slides.len())
+                                index = Some((slides.len(), pic.url.clone()))
                             }
                             slides.push(media::Slide::Ready(tex, pic.file.clone()));
                         }
@@ -309,13 +338,16 @@ impl App {
                 }
             });
         }
-        index.map(|current| {
-            Action::View(Viewer {
-                slides,
-                current,
-                zoom: 1.,
-                pan: eg::Vec2::ZERO,
-            })
+        index.map(|(current, url)| {
+            Action::Photo(
+                url,
+                Viewer {
+                    slides,
+                    current,
+                    zoom: 1.,
+                    pan: eg::Vec2::ZERO,
+                },
+            )
         })
     }
 
@@ -575,6 +607,10 @@ impl App {
     }
 
     pub fn lightbox(&mut self, ctx: &eg::Context, p: Palette) {
+        if self.media.browser.is_some() {
+            self.show_browser(ctx, p);
+            return;
+        }
         let Some(mut v) = self.media.viewer.take() else {
             return;
         };
@@ -662,36 +698,7 @@ impl App {
                         return;
                     }
                 };
-                let (rect, r) = ui.allocate_exact_size(size, eg::Sense::click_and_drag());
-                if r.hovered() {
-                    v.zoom *=
-                        ctx.input(|s| (s.smooth_scroll_delta.y * 0.003).exp() * s.zoom_delta());
-                }
-                if r.clicked() {
-                    v.zoom = if v.zoom > 1.01 { 1. } else { 2. };
-                    v.pan = eg::Vec2::ZERO;
-                }
-                v.zoom = v.zoom.clamp(0.25, 10.);
-                v.pan += r.drag_delta();
-                let full = tex.size_vec2();
-                let shown = full * (size.x / full.x).min(size.y / full.y).min(1.) * v.zoom;
-                let bounds = (shown - size).max(eg::Vec2::ZERO) * 0.5;
-                v.pan = v.pan.clamp(-bounds, bounds);
-                ui.painter_at(rect).image(
-                    tex.id(),
-                    eg::Rect::from_center_size(rect.center() + v.pan, shown),
-                    eg::Rect::from_min_max(eg::Pos2::ZERO, eg::pos2(1., 1.)),
-                    C::WHITE,
-                );
-                if r.dragged() {
-                    ui.ctx().set_cursor_icon(eg::CursorIcon::Grabbing)
-                } else {
-                    r.on_hover_cursor(if bounds == eg::Vec2::ZERO {
-                        eg::CursorIcon::ZoomIn
-                    } else {
-                        eg::CursorIcon::Grab
-                    });
-                }
+                canvas(ui, size, &tex, &mut v.zoom, &mut v.pan);
             });
         if !modal.should_close() && !close {
             self.media.viewer = Some(v);
@@ -699,6 +706,45 @@ impl App {
         if let Some(file) = save {
             self.retrieve(file)
         }
+    }
+}
+
+fn canvas(
+    ui: &mut eg::Ui,
+    size: eg::Vec2,
+    tex: &eg::TextureHandle,
+    zoom: &mut f32,
+    pan: &mut eg::Vec2,
+) {
+    let ctx = ui.ctx().clone();
+    let (rect, r) = ui.allocate_exact_size(size, eg::Sense::click_and_drag());
+    if r.hovered() {
+        *zoom *= ctx.input(|s| (s.smooth_scroll_delta.y * 0.003).exp() * s.zoom_delta());
+    }
+    if r.clicked() {
+        *zoom = if *zoom > 1.01 { 1. } else { 2. };
+        *pan = eg::Vec2::ZERO;
+    }
+    *zoom = (*zoom).clamp(0.25, 10.);
+    *pan += r.drag_delta();
+    let full = tex.size_vec2();
+    let shown = full * (size.x / full.x).min(size.y / full.y).min(1.) * *zoom;
+    let bounds = (shown - size).max(eg::Vec2::ZERO) * 0.5;
+    *pan = (*pan).clamp(-bounds, bounds);
+    ui.painter_at(rect).image(
+        tex.id(),
+        eg::Rect::from_center_size(rect.center() + *pan, shown),
+        eg::Rect::from_min_max(eg::Pos2::ZERO, eg::pos2(1., 1.)),
+        C::WHITE,
+    );
+    if r.dragged() {
+        ui.ctx().set_cursor_icon(eg::CursorIcon::Grabbing)
+    } else {
+        r.on_hover_cursor(if bounds == eg::Vec2::ZERO {
+            eg::CursorIcon::ZoomIn
+        } else {
+            eg::CursorIcon::Grab
+        });
     }
 }
 

@@ -176,7 +176,7 @@ impl App {
         self.picker.close();
         self.complete = Default::default();
         self.nav.mentions.clear();
-        self.media.viewer = None;
+        self.media.close_viewers();
         self.active = c;
         self.nav.selected = u8::from(flag(&self.active, "is_dm"));
         self.nav.narrow = false;
@@ -305,6 +305,7 @@ impl App {
         } else {
             if !flag(&self.active, "is_nsfw") && flag(&selected, "is_nsfw") {
                 self.nav.nsfw = false;
+                self.media.close_viewers();
                 self.messages.clear();
             }
             self.active = selected;
@@ -399,6 +400,11 @@ impl App {
             || event == "search-results"
         {
             self.nav.expire_at = Some(0);
+        }
+        if (here && matches!(event, "message-history" | "new-message" | "message-edited"))
+            || event == "channels-list"
+        {
+            self.media.photos_changed();
         }
         self.audio_changes(event, data);
         self.check_delivery(event, data);
