@@ -278,7 +278,7 @@ impl TrayIcon {
         let (width, height) = pixels.dimensions();
         let mut bytes = pixels.into_raw();
         // The StatusNotifierItem protocol carries pixels in network-order ARGB.
-        for pixel in bytes.chunks_exact_mut(4) {
+        for pixel in bytes.as_chunks_mut::<4>().0 {
             pixel.rotate_right(1);
         }
         let item = Item {

@@ -218,7 +218,6 @@ impl Room {
                     RTCRtpCodecParameters {
                         rtp_codec,
                         payload_type,
-                        ..Default::default()
                     },
                     kind,
                 )
