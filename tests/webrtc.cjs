@@ -111,10 +111,21 @@ server.listen(0, "127.0.0.1", () => {
   const timer = setTimeout(() => browser.kill(), 40000);
   let finished = false;
   input.once("close", () => { finished = true; browser.kill(); });
-  browser.once("exit", () => {
+  browser.once("close", async () => {
     clearTimeout(timer);
     server.close();
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+    server.closeAllConnections();
+    // Chrome helpers can finish writing after the main process has exited.
+    // Retry the whole profile if a helper recreates a directory during removal.
+    for (let attempt = 1; ; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, attempt * 150));
+      try {
+        await fs.promises.rm(profile, { recursive: true, force: true });
+        break;
+      } catch (error) {
+        if (attempt === 8 || !["ENOTEMPTY", "EBUSY"].includes(error.code)) throw error;
+      }
+    }
     process.exit(finished ? 0 : 1);
   });
 });

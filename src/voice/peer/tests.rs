@@ -158,6 +158,7 @@ async fn voice_and_screen_survive_join_share_restart_and_leave() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Node.js and Google Chrome on a disposable Linux runner"]
 async fn chrome_media_round_trip() {

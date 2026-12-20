@@ -2,9 +2,9 @@
 
 An independent desktop client for self-hosted Haven. Rust and egui draw the native interface. The client connects directly to Haven over HTTPS and Socket.IO. It uses WebRTC and Opus for voice. No Electron, browser or system WebView is required.
 
-**[Download Haven Native 0.0.2-alpha.6](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.6)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
+**[Download Haven Native 0.0.2-alpha.7](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.7)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
 
-**New in alpha.6** · Try 11 new [voice effects](#voice-changer), trigger [soundboard clips with a phrase](#voice-triggers) and [lower clip volume during speech](#call-quality). Chat adds an [Inbox](#inbox), saved collections, reminders, [Undo send and Streamer Mode](#chat-and-privacy) and a [screenshot editor](#edit-an-image-before-sending). No server changes are needed.
+**New in alpha.7** · See who’s in voice before joining, send stickers as images and right-click to edit text. [Type a phrase](#voice-triggers) to trigger a sound, try [voice effects with a two-second delay](#voice-changer) and [turn games down during speech](#call-quality). No server changes are needed.
 
 ![Haven Native showing the server sidebar, a channel with a shared photo, emoji and the member list](docs/preview.png)
 
@@ -14,12 +14,12 @@ An independent desktop client for self-hosted Haven. Rust and egui draw the nati
 
 | System | Installer or disk image | Portable or unpacked build |
 | --- | --- | --- |
-| Windows x64 | [Setup](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-Windows-x64-Setup.exe) | [Portable EXE](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-Windows-x64.exe) |
-| Mac with Apple silicon | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-macOS-arm64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-macOS-arm64.zip) |
-| Mac with Intel | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-macOS-x86_64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-macOS-x86_64.zip) |
-| Linux x86-64 | [Debian package](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-Linux-x86_64.deb) | [Tarball](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/Haven-Native-Linux-x86_64.tar.gz) |
+| Windows x64 | [Setup](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-Windows-x64-Setup.exe) | [Portable EXE](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-Windows-x64.exe) |
+| Mac with Apple silicon | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-macOS-arm64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-macOS-arm64.zip) |
+| Mac with Intel | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-macOS-x86_64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-macOS-x86_64.zip) |
+| Linux x86-64 | [Debian package](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-Linux-x86_64.deb) | [Tarball](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/Haven-Native-Linux-x86_64.tar.gz) |
 
-The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare the file’s SHA-256 digest with the [published checksums](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.6/SHA256SUMS.txt). Linux builds target Ubuntu 24.04 and compatible distributions.
+The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare the file’s SHA-256 digest with the [published checksums](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.7/SHA256SUMS.txt). Linux builds target Ubuntu 24.04 and compatible distributions.
 
 On Windows, run **Setup** to add Haven Native to the Start menu and create an optional desktop shortcut. The portable EXE runs directly from a writable folder. On macOS, drag the app out of the disk image before opening it.
 
@@ -43,6 +43,8 @@ Open the gear beside your name or press **Ctrl+,** (**⌘+,** on macOS). Search 
 The Haven icon in the system tray, or menu bar on macOS, restores a minimised window. In a call, its menu also offers mute, deafen, stop sharing and leave. Linux needs a desktop that displays StatusNotifier items.
 
 ## In a call
+
+Look under a channel in the sidebar to see who is in voice before you join. Haven Native shows names and mute or deafen indicators when the server supplies them. If the server only shares a count, you’ll see that number. Viewing the list never opens your microphone.
 
 The **waveform** opens the soundboard. **⋯** beside it opens **More call actions**. The same two icons appear in the compact header and the floating panel. Choose **Share screen** or **Clip last 30s** when available. The menu also lets you stop sharing, buffering or playback. Hover an icon for its name.
 
@@ -69,6 +71,10 @@ Click **+** beside the draft to open the [message menu](docs/message-menu.png). 
 - Attach a file, paste an image, record a voice note, find emoji, GIFs and stickers, start a poll, format text or insert a timestamp. GIF searches go through your server and its provider, including in a DM.
 - **Disappearing message** sets a channel timer of 1 second to 24 hours from sending. In DMs, **Burn after reading** starts a 1–300 second timer when a recipient reveals the message. Recipients can still copy content. The native client excludes timed messages from local plugin history and speech.
 - Choose **Send silently** or, where permitted, **Official message**. **Schedule message** opens Haven’s server queue. Schedule an eligible channel post 15 seconds to 30 days ahead, then edit or cancel it there. The app can be closed when it sends.
+
+Choose a sticker to send it on its own. Your draft and any queued attachment stay in place. Stickers appear as images in chat.
+
+Right-click a text field to cut, copy, paste, select all or undo an edit. Password fields hide cut and copy. The composer also offers **Paste image** when available.
 
 Type `/` at the start of a draft to [browse commands](docs/commands.png). Use **↑** and **↓** to move, **Tab** to complete, **Esc** to dismiss and **Enter** to send a complete command. The list includes built-ins like `/roll`, `/me`, `/spoiler`, `/poll`, `/time` and `/schedule`, plus bot commands that Haven advertises for that channel. `/play` submits to Haven’s music queue. This client has no separate music player.
 
@@ -158,7 +164,7 @@ Right-click the mic beside your name to switch effects or choose **Off**. For a 
 | Digital | **Robot** adds a metallic buzz, **Radio** narrows the frequency range, **Alien** sweeps the pitch and **8-bit** adds arcade crunch. |
 | Space | **Chorus** doubles your voice, **Echo** adds two fading repeats, **Ghost** adds high reflections and **Underwater** muffles and wobbles your voice. |
 
-**Test my voice** records up to four seconds on this device. **Mute and test my voice** mutes you first in a live call and leaves you muted. Pick an effect, press **Play** and use **Original** to compare the same take. **New take** records again. Discard the recording with the trash button or by leaving the tab.
+Choose **Hear myself · 2 s** to listen privately as you change effects. You’ll hear what you said two seconds ago. Use headphones to avoid feedback. For a direct comparison, choose **Record 4 s**, try an effect and choose **Original** to replay the same take unfiltered. Use the trash button or leave the tab to discard it. Both tests mute your mic in a call and leave it muted until you unmute.
 
 **Girl** and **Shrek** also have a pitch slider. The other character, digital and space effects have a strength slider. Each preset keeps its own adjustment until you reset all effects or quit. Restarting always starts with **Off**.
 
@@ -169,6 +175,7 @@ These are local microphone filters. Your words and accent stay your own. No voic
 Open [Settings → Voice & audio → Call mix](docs/call-mix.png).
 
 - **Lower soundboard volume during speech** is on by default. When you or someone you can hear speaks, clips you play fade to 25% amplitude (about −12 dB) in your headphones and in the call. They fade back up after speech. Haven cannot separate clips already mixed into another caller’s microphone stream.
+- **Lower other apps when people speak** starts off. On Windows and Linux, set a reduction of 10–90%. Changing an app’s volume overrides the reduction. Linux needs `pactl` with PulseAudio or PipeWire’s PulseAudio service. On macOS 14 or newer, choose Light, Medium or Strong with a supported default output. If macOS voice ducking is unavailable, the call continues at normal volume.
 - **Automatically balance voices** starts off. Enable it to soften loud incoming voices and lift quiet ones on your device. Your individual volume settings still apply.
 - If your mic or output device disconnects, Haven shows an alert and mutes your microphone. **Also deafen on disconnect** is optional and starts off. Haven looks for the same device to return. To switch, open **Devices**, choose a replacement and use **Retry selected devices** if needed. Your mic stays muted until you unmute.
 
@@ -214,7 +221,7 @@ With **Manage Soundboard** permission, open **Add sound** and choose an audio fi
 
 <img src="docs/soundboard.png" width="420" alt="Haven Native practising the in-game wheel with eight numbered sounds" />
 
-Enable the optional overlay under **In game**. Hold **Alt+Q** (**Option+Q** on macOS), point towards a sound and release. Return to the centre to cancel. If the game captures the pointer, press **1–8** while holding the shortcut, repeat a number to cancel or press **0** to stop. Keep the **In game** tab open to practise privately. Close the soundboard and join voice to share while unmuted. You can change the shortcut and wheel size.
+Enable the optional overlay under **In game**. The wheel opens in the centre of the display under your pointer with a transparent background. Hold **Alt+Q** (**Option+Q** on macOS), point towards a sound and release. Return to the centre to cancel. If the game captures the pointer, press **1–8** while holding the shortcut, repeat a number to cancel or press **0** to stop. Keep the **In game** tab open to practise privately. Close the soundboard and join voice to share while unmuted. You can change the shortcut and wheel size.
 
 Open **Settings → Shortcuts → Set wheel shortcut** or **Soundboard → In game**. Choose **Record shortcut**, hold any modifiers, press a key or mouse button, then choose **Use**. **Esc** cancels and **Reset** restores the default. The recorder accepts a single held combination, including [Ctrl + Mouse 4](docs/wheel-shortcut.png), either side button or modifiers alone. Operating systems reserve some keys. Mouse clicks also go to the game. Primary and secondary click bindings only activate outside Haven.
 
@@ -224,15 +231,15 @@ Use a windowed or borderless game. Exclusive fullscreen and some games can hide 
 
 Play a sound hands-free when you say a particular word or phrase. Triggers start off and work independently of the in-game wheel.
 
-1. Open **Soundboard → Triggers → Add trigger**. Name the phrase and choose a sound from this server. You can select a sound in **Sounds** first.
-2. Record three examples. Try a distinct phrase like “drum roll” in your usual voice, with a short pause before and after. Keep it under 2½ seconds. Haven learns what you say aloud. The name is just a reminder.
-3. Use **Test privately** to check the match, then **Save & enable**. Recording or testing during a call mutes you and leaves you muted. Unmute when you’re ready.
+1. Open **Soundboard → Triggers → Add trigger** and choose a sound from this server. You can select a sound in **Sounds** first.
+2. Choose **Match words** and type two or three distinct English words like “drum roll”. This works offline without training. For a nickname, a different language or a phrase that’s hard to catch, choose **Use recordings**, give it a name and record three examples. Use **Keep example** to teach up to two more variations.
+3. Start with **Balanced** and **Test privately**. Try **More** for missed words or **Strict** for accidental plays. Choose **Save & enable**. Recording or testing in a call mutes you and leaves you muted. Unmute when you’re ready.
 
 <img src="docs/voice-trigger-setup.png" width="390" alt="Teaching Haven the phrase Drum roll and choosing a snare roll sound" /> <img src="docs/voice-triggers.png" width="390" alt="Three voice triggers with individual switches, Edit, Delete and Pause all" />
 
-Only your live microphone in a soundboard-enabled call feeds the matcher. With push-to-talk, hold the key through the phrase. Matching happens before voice effects. The call hears your mic with the selected effect and the matched sound with its own trim and volume settings. Triggers wait at least five seconds between plays. Use **⋯ → Pause voice triggers** in the call or **Pause all** in the soundboard. Resume when you want them back.
+Only your live microphone in a soundboard-enabled call feeds the matcher. With push-to-talk, hold the key through the phrase. Matching happens before voice effects. The call hears your mic with the selected effect and the matched sound with its own trim and volume settings. Triggers wait at least 2.5 seconds between plays. Use **⋯ → Pause voice triggers** in the call or **Pause all** in the soundboard. Resume when you want them back.
 
-Use the pencil to change a sound, test it again or retrain the phrase. Each account can keep up to eight triggers per server on this device. Haven stores the name, sound path and voice patterns in the local profile. It discards the training audio and sends no samples to a speech service. Deleting a trigger removes its saved patterns.
+Use the pencil to change a sound, test it again or retrain the phrase. Each account can keep up to eight triggers per server on this device. Haven stores the name or typed phrase, sound path and any learned voice patterns in the local profile. It discards the training audio and sends no samples to a speech service. Deleting a trigger removes its saved patterns.
 
 Short words, similar phrases and speech embedded in sentences can miss or fire the wrong clip. The matcher doesn’t listen to the incoming call mix or verify a person’s identity. A nearby speaker, echo or recording picked up by your mic could trigger a sound. Headphones help.
 
@@ -252,7 +259,7 @@ Private conversations use local search over loaded messages. Public link cards a
 
 On alpha.2 or later, open **Updates** (under **Settings** from alpha.5 onwards), enable **Include pre-releases** and choose **Check for updates**. If automatic downloads are off, choose **Download update**. Automatic checks contact GitHub at startup and every six hours.
 
-For older versions, [download the build for your system](#choose-a-build) and install it manually once. If you already run an alpha.6 preview from GitHub Actions or a local build, download the release directly. The updater skips builds with the same version number.
+For older versions, [download the build for your system](#choose-a-build) and install it manually once. If you already run an alpha.7 preview from GitHub Actions or a local build, download the release directly. The updater skips builds with the same version number.
 
 **Install and restart** verifies the signed manifest, version, platform, size and SHA-256 digest, then tests the new executable before replacing the old one. Finish any calls and save drafts before restarting. Use a writable app folder on macOS, the per-user installation or portable executable on Windows, or a writable binary on Linux. For managed Linux installations, download and install the new package from Releases.
 
@@ -272,11 +279,11 @@ Channel chat includes history, search, drafts, typing indicators, pins, a member
 
 Forums are read-only. Use another Haven client for creating and managing groups, recovery of lost keys, registration, SSO, webcams and SFU calls. This alpha has no acoustic echo cancellation. The encryption implementation has interoperability tests and has not undergone an independent audit.
 
-We tested against a disposable Haven 4.32.0 server, including two-way Opus audio between native peers and between a native peer and Chromium. Screen sharing tests include native peers and the Haven browser client sending and receiving VP8. Those tests used generated video and audio on a local network. Hardware microphone quality, internet calls, TURN connectivity and overlay behaviour in individual games still need field testing.
+Earlier live tests used a disposable Haven 4.32.0 server. This version tests voice and screen sharing with three native peers and a separate native-to-Chrome call. Both sides send and receive generated Opus audio and VP8 video over loopback. The message tests also check compatibility with Haven 4.32.0’s direct and group message code. Hardware microphone quality, internet calls, TURN connectivity and overlay behaviour in individual games still need field testing.
 
 ## Build and test
 
-Use stable Rust, a C/C++ toolchain and CMake. On Ubuntu, install `libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev clang libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake build-essential`. See the [build workflow](.github/workflows/native.yml) for the platform matrix.
+Use stable Rust, a C/C++ toolchain and CMake. On Ubuntu, install `libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev clang libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake build-essential`. See the [build workflow](.github/workflows/native.yml) for the platform matrix. To use the same verified speech libraries as CI, run `python3 packaging/speech-libs.py` and set `SHERPA_ONNX_ARCHIVE_DIR` to the directory it prints before building.
 
 ```sh
 cargo fmt --check
@@ -285,7 +292,26 @@ cargo test --locked
 cargo run --locked
 ```
 
-The [live tests](src/loopback.rs) are opt-in. Use only a disposable loopback Haven server with no external ICE servers, three disposable accounts in a shared voice-enabled channel, stock extensions, test images, custom emoji and soundboard clips. They create keys and a group, change presence, send and delete messages, upload files and join voice. The admin and composer cases require a full administrator as the first test account and `HAVEN_TEST_ADMIN=1`. They edit a server setting, roles, invites, custom emoji and stickers on the disposable server. Set `HAVEN_TEST_PORT`, `HAVEN_TEST_LOGIN`, `HAVEN_TEST_SECOND` and `HAVEN_TEST_THIRD`. The last three values are paths to private login JSON files outside this repository. For the interoperability test, install Node.js and set `HAVEN_E2E_JS` to an absolute trusted path to Haven’s `public/js/e2e.js` beside `e2e-group.js`. Run `cargo test --locked -- --ignored --test-threads=1` against an idle test server. The suite pauses between groups to respect Haven’s limit of 15 new connections per minute. Set `HAVEN_VERIFY_RELEASE` to a published version without its leading v to verify the download for the current platform.
+### Dependency checks
+
+[OSV-Scanner](.github/workflows/osv.yml) runs before the Rust checks and again before any release or manual build. The workflow verifies the scanner’s SHA-256 digest and checks every external version in `Cargo.lock`, including indirect and platform-specific dependencies. Any reported advisory, including unmaintained packages, or a deprecation flag blocks the build. An unavailable scanner, a warning or incomplete coverage also blocks packaging, signing and publication. Check the **OSV-Scanner** job log for affected versions and advisory links.
+
+To repeat the check locally, use Python 3.11 or newer and [OSV-Scanner 2.8.0](https://github.com/google/osv-scanner/releases/tag/v2.8.0) on your PATH. The scan needs network access.
+
+```sh
+python3 -B -m unittest discover -s tests -p 'test_osv_gate.py'
+python3 -B packaging/osv_gate.py
+```
+
+This check covers reports available to OSV for the locked Rust packages. The separate [speech library download](packaging/speech-libs.py) uses a pinned version and a checksum for each platform.
+
+### Integration tests
+
+The [live tests](src/loopback.rs) are opt-in. Use only a disposable loopback Haven server with no external ICE servers, three disposable accounts in a shared voice-enabled channel, stock extensions, test images, custom emoji and soundboard clips. They create keys and a group, change presence, send and delete messages, upload files and join voice. The admin and composer cases require a full administrator as the first test account and `HAVEN_TEST_ADMIN=1`. They edit a server setting, roles, invites, custom emoji and stickers on the disposable server. Set `HAVEN_TEST_PORT`, `HAVEN_TEST_LOGIN`, `HAVEN_TEST_SECOND` and `HAVEN_TEST_THIRD`. The last three values are paths to private login JSON files outside this repository. Run `cargo test --locked loopback:: -- --ignored --test-threads=1` against an idle test server. The suite pauses between groups to respect Haven’s limit of 15 new connections per minute. To test the signed download separately, set `HAVEN_VERIFY_RELEASE` to a published version without its leading v and run `cargo test --locked live_signed_release -- --ignored`.
+
+See the [Rust checks](.github/workflows/checks.yml) for the separate Chrome media, Haven message, private session bus, credential store and audio mixer tests. For the message test, install Node.js, set `HAVEN_E2E_JS` to a trusted absolute path to Haven’s `public/js/e2e.js` beside `e2e-group.js` and run `cargo test --locked webcrypto_interop -- --ignored`. Chrome and Node.js are test tools only.
+
+### Releasing
 
 Pushing a `v` tag matching the package version builds and tests four targets. The workflow publishes eight packages, checksums, third-party notices, `updates.json` and its Ed25519 signature together on GitHub Releases. Only the signing step receives the repository secret `HAVEN_RELEASE_SIGNING_KEY`. Forks need their own signing key and public key, and their own release URLs in `src/updates/release.rs`. Prerelease versions are marked as such. A manual workflow run only creates build artifacts.
 
