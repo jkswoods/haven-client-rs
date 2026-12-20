@@ -84,6 +84,17 @@ impl Panel<'_> {
                 C::WHITE,
                 eg::Stroke::NONE,
             ));
+        } else {
+            // The centre remains available to retry the poster. Keep the
+            // separate action along the bottom visible, even without artwork.
+            let centre = if duration.is_some() {
+                area.left_center() + eg::vec2(16., 0.)
+            } else {
+                area.center()
+            };
+            self.draw
+                .circle_filled(centre, 13., C::from_black_alpha(155));
+            w::icon(&self.draw, centre, i::PLAY, 15., C::WHITE);
         }
         if let Some(time) = duration {
             let width = (w::text_width(self.ui, time, font(11.5, true)) + 14.).min(b.width() - 8.);

@@ -535,6 +535,15 @@ impl Panel<'_> {
             Access::Loading=>{self.text(b,"Loading details…",12.,self.p.secondary,false,1);return}
             Access::Allowed=>return,
         };
+        let text = if w::text_width(self.ui, text, font(12.5, true)) + 30. <= b.width() {
+            text
+        } else if matches!(access, Access::Unavailable(..)) {
+            "Retry"
+        } else if b.width() >= 109. {
+            "Load details"
+        } else {
+            "Details"
+        };
         if self.button("extra", b, glyph, text, hint, true) {
             state.granted = true;
             if let Access::Unavailable(_, q) = access {

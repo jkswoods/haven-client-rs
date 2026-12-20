@@ -512,3 +512,85 @@ fn full_size_gallery_requests_only_the_active_slide_and_uses_its_small_image_whi
     assert!(matches!(rx.try_recv().unwrap().key,Key::Image(src,None,1920) if src==original));
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn real_rows_fit_with_author_gutter_and_wrapped_links_at_every_stage() {
+    use crate::extensions::catalog::Layout;
+    for url in [
+        STEAM, GITHUB, MAPS, YOUTUBE, TIKTOK, URBAN, TWITCH, SPOTIFY, WORKSHOP, X_POST, REDDIT,
+    ] {
+        let mut item = Example::new(url);
+        let msg = json!({"id":101,"user_id":42,"username":"Example","content":format!("Have a look at this one.\n{url}")});
+        for width in [320., 375., 544., 650.] {
+            item.app.media.store.get_mut().clear();
+            let frame = || {
+                let mut bounds = eg::Rect::NOTHING;
+                let _ = item.ctx.run_ui(
+                    eg::RawInput {
+                        screen_rect: Some(eg::Rect::from_min_size(
+                            eg::Pos2::ZERO,
+                            eg::vec2(750., 750.),
+                        )),
+                        ..Default::default()
+                    },
+                    |root| {
+                        let area = eg::Rect::from_min_size(
+                            eg::pos2(20., 20.),
+                            eg::vec2(width - 40., 710.),
+                        );
+                        let mut row = root.new_child(
+                            eg::UiBuilder::new()
+                                .max_rect(area)
+                                .layout(eg::Layout::top_down(eg::Align::Min)),
+                        );
+                        item.app.row(
+                            &mut row,
+                            item.p,
+                            Layout::Standard,
+                            &msg,
+                            false,
+                            Some("10:34"),
+                        );
+                        bounds = row.min_rect();
+                    },
+                );
+                assert!(
+                    bounds.right() <= width - 19.,
+                    "{url} at {width}: {bounds:?}"
+                );
+                assert!(
+                    bounds.height() > 170. && bounds.height() < 710.,
+                    "{url} at {width}: {bounds:?}"
+                );
+                bounds.height()
+            };
+            let start = frame();
+            item.info();
+            assert_eq!(start, frame(), "{url}");
+            item.details();
+            assert_eq!(start, frame(), "{url}");
+            item.image("https://example.org/photo.jpg", 768);
+            assert_eq!(start, frame(), "{url}");
+        }
+    }
+}
+
+#[test]
+fn closing_a_card_suspends_lookups_and_the_button_restores_the_same_view() {
+    let mut item = Example::new(YOUTUBE);
+    item.info();
+    let expanded = item.show().y;
+    item.click(&crate::icons::PLUS.to_string());
+    item.show().at("1:28");
+    item.click(&crate::icons::CHEVRON_UP.to_string());
+    item.app.media.store.get_mut().clear();
+    let (tx, rx) = mpsc::sync_channel(10);
+    item.app.media.queued = Some(tx);
+    assert!(item.show().y + 120. < expanded);
+    assert!(rx.try_recv().is_err());
+    item.info();
+    item.click(&crate::icons::CHEVRON_DOWN.to_string());
+    let restored = item.show();
+    assert_eq!(restored.y, expanded);
+    restored.at("1:28");
+}
