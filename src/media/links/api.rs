@@ -499,6 +499,16 @@ impl Query {
                     })
                     .map(Data::TikTok)
             }
+            Query::Share(share @ super::Share::Spotify(_)) => {
+                let v = json_body(&format!(
+                    "https://open.spotify.com/oembed?url={}",
+                    param(&share.address())
+                ))?;
+                Target::Share(share.clone())
+                    .resolved(s(&v, "iframe_url"))
+                    .map(Data::Resolved)
+            }
+            Query::Share(super::Share::Reddit(..)) => None,
             Query::Share(share) => {
                 let response = request(&share.address(), "text/html")?;
                 response

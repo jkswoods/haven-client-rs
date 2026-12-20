@@ -136,7 +136,10 @@ impl Music {
         format!("spotify:{}:{}", self.kind, self.id)
     }
     pub fn search(text: &str) -> String {
-        format!("https://open.spotify.com/search/{}", param(text))
+        format!(
+            "https://open.spotify.com/search/{}",
+            param(text).replace('+', "%20")
+        )
     }
 }
 

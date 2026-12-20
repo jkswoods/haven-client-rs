@@ -104,7 +104,7 @@ Open [Settings → Chat & privacy](docs/chat-privacy.png). These preferences app
 
 ## Interactive link previews
 
-The alpha.8 preview recognises six kinds of public links. The title bar lets you copy the original link, open it in your browser or collapse the card. Put angle brackets around a link to suppress its preview, for example `<https://github.com/rust-lang/rust>`.
+The alpha.8 preview recognises eleven kinds of public links. The title bar lets you copy the original link, open it in your browser or collapse the card. Put angle brackets around a link to suppress its preview, for example `<https://github.com/rust-lang/rust>`.
 
 | Shared link | What you can do in the message |
 | --- | --- |
@@ -114,8 +114,15 @@ The alpha.8 preview recognises six kinds of public links. The title bar lets you
 | **YouTube** | Adjust the shared start time in ten-second steps. Click the time to return to the beginning, copy a timed link or play from that point on YouTube. |
 | **TikTok** | Read the full caption, inspect the creator and available audio and engagement details, or open the post on TikTok. |
 | **Urban Dictionary** | Flip through definitions, look up related words, switch to an example or copy the displayed text. |
+| **Twitch** | Browse recordings and reported broadcasts, open channel chat and schedules or adjust a video’s start time. |
+| **Spotify** | Open albums, tracks, playlists and podcasts in Spotify. Copy the Spotify URI. On supported albums, choose **Browse tracks** to step through songs and find one on Spotify. |
+| **X** | Read the post, check available counts, browse photos, copy the text or visit the author. |
+| **Reddit** | Switch between a post and its gallery, visit the community, copy a short link or choose **Best**, **Top** or **New** before opening comments on Reddit. |
+| **Steam Workshop** | Browse photos and see file size and subscriptions. Choose the requirements button to inspect dependencies. Subscriptions happen on Steam. |
 
-**Privacy.** Haven checks the public link first and proxies preview images. Extra details are optional. Choose **Load** or **Explore map** on an individual card, or enable **Settings → Chat & privacy → Load extra details automatically**. The setting applies across servers on this device. Direct requests expose your IP address and the requested item to the provider. Google Maps short links and TikTok short links may need a lookup. Maps with coordinates use map tiles [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright), cached on your device.
+**Privacy.** Haven checks the public link first and proxies preview images. Extra details are optional. Choose **Load** or **Explore map** on an individual card, or enable **Settings → Chat & privacy → Load extra details automatically**. The setting applies across servers on this device. Direct requests expose your IP address and the requested item to the provider. Google Maps, Spotify and TikTok short links may need a lookup. Maps with coordinates use map tiles [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright), cached on your device.
+
+Spotify album tracks are an extra step. Only **Browse tracks** sends a public album link to [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API). Albums without a matching release still open in Spotify. X and Reddit use the text and artwork available from Haven. The client makes no direct calls to their social APIs.
 
 Extra lookups stay off in Streamer Mode. Private, encrypted and restricted conversations skip public cards. The client respects server preview restrictions. Provider availability, region and rate limits can affect the details shown. Videos open on the original platform. Cards keep the same height as their data and images load.
 

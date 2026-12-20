@@ -20,6 +20,8 @@ pub(crate) struct Repo {
 pub(crate) enum Share {
     Maps(String),
     OldMap(String),
+    Spotify(String),
+    Reddit(String, String),
     TikTok(String),
     Mobile(String),
     Short(String),
@@ -32,6 +34,8 @@ impl Share {
     fn address(&self) -> String {
         match self {
             Self::Maps(code) => format!("https://maps.app.goo.gl/{code}"),
+            Self::Spotify(code) => format!("https://spotify.link/{code}"),
+            Self::Reddit(sub, code) => format!("https://www.reddit.com/r/{sub}/s/{code}/"),
             Self::OldMap(code) => format!("https://goo.gl/maps/{code}"),
             Self::TikTok(code) => format!("https://www.tiktok.com/t/{code}/"),
             Self::Mobile(code) => format!("https://vm.tiktok.com/{code}/"),
@@ -235,6 +239,12 @@ impl Target {
                     definition: field(&url, "defid").and_then(|s| s.parse().ok()),
                 }
             }
+            ("spotify.link", [code]) => Self::Share(Share::Spotify(share(code)?)),
+            ("reddit.com" | "old.reddit.com" | "m.reddit.com", ["r", sub, "s", code])
+                if string(sub, 40, "_") =>
+            {
+                Self::Share(Share::Reddit(sub.to_string(), share(code)?))
+            }
             ("maps.app.goo.gl", [code]) => Self::Share(Share::Maps(share(code)?)),
             ("goo.gl", ["maps", code]) => Self::Share(Share::OldMap(share(code)?)),
             _ if maps::is_maps(host, segments) => Self::Map(maps::Place::parse(&url, segments)?),
@@ -251,6 +261,7 @@ impl Target {
             Self::Github(repo) => Query::Repo(repo.clone()),
             Self::TikTok { author, id } => Query::TikTok(author.clone(), id.clone()),
             Self::Dictionary { term, .. } => Query::Word(term.clone()),
+            Self::Share(Share::Reddit(..)) => return None,
             Self::Share(link) => Query::Share(link.clone()),
             _ => return None,
         })
@@ -259,8 +270,18 @@ impl Target {
     pub fn resolved(&self, candidate: &str) -> Option<Self> {
         let Self::Share(link) = self else { return None };
         let item = Self::detect(candidate)?;
-        match (&item, link.is_map()) {
-            (Self::Map(_), true) | (Self::TikTok { .. }, false) => Some(item),
+        match (&item, link) {
+            (Self::Map(_), Share::Maps(_) | Share::OldMap(_))
+            | (Self::TikTok { .. }, Share::Mobile(_) | Share::Short(_) | Share::TikTok(_))
+            | (Self::Spotify(_), Share::Spotify(_)) => Some(item),
+            (Self::Reddit(post), Share::Reddit(sub, _))
+                if post
+                    .community
+                    .as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(sub)) =>
+            {
+                Some(item)
+            }
             _ => None,
         }
     }

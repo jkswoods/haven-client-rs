@@ -227,3 +227,109 @@ fn extra_services_accept_resources_and_exclude_reserved_routes() {
         "https://www.reddit.com/r/rust/comments/abc123/_/cd90/?sort=new"
     );
 }
+
+#[test]
+fn shortened_music_and_thread_links_keep_provider_and_community() {
+    let album = "https://open.spotify.com/embed/album/2noRn2Aes5aoNVsU6iWThc?utm_source=oembed";
+    let post = "https://www.reddit.com/r/rust/comments/abc123/thread/";
+    let music = Target::detect("https://spotify.link/ShortExample").unwrap();
+    let reddit =
+        Target::detect("https://www.reddit.com/r/rust/s/ShortExample?ref=ignored").unwrap();
+    let video = Target::detect("https://vm.tiktok.com/ShortExample").unwrap();
+    assert_eq!(music.resolved(album), Target::detect(album));
+    assert_eq!(reddit.resolved(post), Target::detect(post));
+    assert!(reddit.lookup().is_none());
+    assert!(music.resolved(post).is_none());
+    assert!(reddit.resolved(album).is_none());
+    assert!(reddit
+        .resolved("https://reddit.com/r/elsewhere/comments/abc123/thread/")
+        .is_none());
+    assert!(video.resolved(album).is_none());
+    assert!(music
+        .resolved("https://open.spotify.com.example.org/album/2noRn2Aes5aoNVsU6iWThc")
+        .is_none());
+    let search = Music::search("An artist / Track #4?");
+    let url = external(&search).unwrap();
+    assert_eq!(url.host_str(), Some("open.spotify.com"));
+    assert!(!search.contains('+'));
+    assert_eq!(url.path_segments().unwrap().count(), 2);
+    assert!(url.query().is_none() && url.fragment().is_none());
+}
+
+#[test]
+fn profiles_and_public_broadcasts_can_only_link_to_valid_twitch_videos() {
+    let channel = Twitch::Channel("example".into());
+    let data = json!({"@graph":[
+        {"@type":"ProfilePage","mainEntity":{"alternateName":"Example","name":"Example","image":"https://notjtvnw.net/icon.png","interactionStatistic":{"interactionType":{"@type":"https://schema.org/FollowAction"},"userInteractionCount":123}}},
+        {"@type":"ItemList","itemListElement":[
+            {"@type":"VideoObject","name":"VOD","url":"https://www.twitch.tv/videos/13536?ignored=q","duration":"PT1H3M7S","thumbnailUrl":["https://static-cdn.jtvnw.net/poster.jpg","https://static-cdn.jtvnw.net.example.org/no.jpg"]},
+            {"@type":"VideoObject","name":"Do not open","url":"https://example.org/no"}
+        ]},
+        {"@type":"VideoObject","description":"Live session","publication":{"isLiveBroadcast":true},"embedUrl":"https://example.org/wrong","thumbnailUrl":"https://static-cdn.jtvnw.net/live.jpg"}
+    ]});
+    let page = format!(r#"<script type="application/ld+json">{data}</script>"#);
+    let f = api::Broadcast::parse(&channel, &page).unwrap();
+    assert_eq!(f.fans, 123);
+    assert!(f.avatar.is_none());
+    assert_eq!(f.videos.len(), 2);
+    assert!(f.videos[0].live);
+    assert_eq!(f.videos[0].link, "https://www.twitch.tv/example");
+    assert!(!f.videos[1].live);
+    assert_eq!(f.videos[1].seconds, 3787);
+    assert_eq!(f.videos[1].link, "https://www.twitch.tv/videos/13536");
+    assert_eq!(
+        f.videos[1].picture.as_deref(),
+        Some("https://static-cdn.jtvnw.net/poster.jpg")
+    );
+    assert!(api::Broadcast::parse(&Twitch::Channel("other".into()), &page).is_none());
+}
+
+#[test]
+fn workshop_filters_files_and_reads_only_declared_requirements() {
+    let mut v = json!({"response":{"publishedfiledetails":[{"publishedfileid":"101","result":1,"banned":0,"visibility":0,"consumer_app_id":1234,"title":"Public map","file_size":"34567890","preview_url":"https://example.org/picture.png","description":"[b]Read this[/b]"}]}});
+    let mut mod_data = Workshop::parse(101, &v).unwrap();
+    assert!(Workshop::parse(111, &v).is_none());
+    assert_eq!(mod_data.description, "Read this");
+    assert_eq!(mod_data.size, 34567890);
+    assert!(mod_data.gallery.is_empty());
+    let html = r#"
+    <div class="apphub_AppName ellipsis">Roads &amp; Rivers</div>
+    { 'previewid' : '123', 'url': 'https://images.steamusercontent.com/ugc/111/AABB22/?other=value' }
+    { 'previewid' : '456', 'url': 'https://images.steamusercontent.com.example.com/ugc/111/AABB22/?' }
+    <a href="https://steamcommunity.com/workshop/filedetails/?id=77"><div class="requiredItem">Ignore</div></a>
+    <div id="RequiredItems">
+    <a href="https://steamcommunity.com/workshop/filedetails/?id=99" target="_blank"><div class="requiredItem"> Street asset </div></a>
+    <a href="https://example.org/workshop/filedetails/?id=1"><div class="requiredItem">Outside</div></a></div>
+    "#;
+    mod_data.extras(html);
+    assert_eq!(mod_data.app, "Roads & Rivers");
+    assert_eq!(mod_data.items, [(99, "Street asset".to_owned())]);
+    assert_eq!(
+        mod_data.gallery,
+        ["https://images.steamusercontent.com/ugc/111/AABB22/?imw=960&ima=fit"]
+    );
+    for field in ["banned", "visibility"] {
+        v["response"]["publishedfiledetails"][0][field] = 1.into();
+        assert!(Workshop::parse(101, &v).is_none());
+        v["response"]["publishedfiledetails"][0][field] = 0.into();
+    }
+}
+
+#[test]
+fn artist_and_playlist_links_never_turn_into_album_or_foreign_resources() {
+    let album = Music {
+        kind: "album",
+        id: "2noRn2Aes5aoNVsU6iWThc".into(),
+    };
+    let mut body = json!({"provider_name":"Spotify","title":"Album","thumbnail_url":"https://i.scdn.co/example","iframe_url":"https://open.spotify.com/embed/album/2noRn2Aes5aoNVsU6iWThc"});
+    assert!(api::Record::parse(&album, &body).unwrap().art.is_some());
+    body["iframe_url"] = "https://open.spotify.com/embed/track/2noRn2Aes5aoNVsU6iWThc".into();
+    assert!(api::Record::parse(&album, &body).is_none());
+    let mut v = json!({"resource":album.url(),"relations":[{"target-type":"release","release":{"id":"../../not-an-id"}}]});
+    assert!(Album::resolve(&album.url(), &v).is_none());
+    v["relations"][0]["release"]["id"] = "12345678-1234-1234-1234-123456789abc".into();
+    assert!(Album::resolve(&album.url(), &v).is_some());
+    assert!(Album::resolve("https://example.org/", &v).is_none());
+    v["relations"][0]["ended"] = true.into();
+    assert!(Album::resolve(&album.url(), &v).is_none());
+}

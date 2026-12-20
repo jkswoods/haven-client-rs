@@ -91,8 +91,8 @@ impl Preferences {
         w::dim(p).show(ui, |ui|{
             ui.set_width(ui.available_width());
             w::hand(ui.checkbox(&mut self.provider_previews,bold("Load extra details automatically",15.).color(p.text)));
-            help(ui,"Public cards can contact Steam, GitHub, TikTok, Urban Dictionary, Google Maps for short links and OpenStreetMap for map tiles. These services can see your IP address and the item requested. Tiles are cached on this device.");
-            help(ui,"Leave this off to choose on each card. Direct lookups are disabled in private conversations and Streamer Mode.");
+            help(ui,"Leave this off to choose on each public card. Extra details can contact Steam, GitHub, TikTok, Urban Dictionary, Twitch, Spotify and Google Maps. Each service can see your IP address and the item requested.");
+            help(ui,"Map tiles come from OpenStreetMap and are cached on this device. Only Browse tracks sends the album link to MusicBrainz. Direct lookups stay off in private conversations and Streamer Mode.");
         });
         ui.add_space(10.);
         w::caption(ui, p, "Screenshots");

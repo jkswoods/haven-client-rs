@@ -66,6 +66,8 @@ impl Brand {
             Target::Github(_) => Self::Github,
             Target::Youtube { .. } => Self::YouTube,
             Target::TikTok { .. } => Self::TikTok,
+            Target::Share(links::Share::Spotify(_)) => Self::Spotify,
+            Target::Share(links::Share::Reddit(..)) => Self::Reddit,
             Target::Share(link) if link.is_map() => Self::Maps,
             Target::Share(_) => Self::TikTok,
             Target::Dictionary { .. } => Self::Urban,
@@ -603,6 +605,10 @@ impl Panel<'_> {
                 let b = self.area();
                 let title = if !info.title.is_empty() {
                     &info.title
+                } else if matches!(share, links::Share::Spotify(_)) {
+                    "Shared music"
+                } else if matches!(share, links::Share::Reddit(..)) {
+                    "Shared discussion"
                 } else if share.is_map() {
                     "Shared place"
                 } else {
@@ -624,7 +630,22 @@ impl Panel<'_> {
                         8,
                     );
                 }
-                let action = if share.is_map() {
+                if matches!(share, links::Share::Reddit(..)) {
+                    if self.button(
+                        "discussion",
+                        rect(b.left(), b.bottom() - 32., b.width().min(164.), 32.),
+                        i::MESSAGES_SQUARE,
+                        "Open on Reddit",
+                        "Open the shared discussion on Reddit",
+                        true,
+                    ) {
+                        open(self.ui, self.url)
+                    }
+                    return None;
+                }
+                let action = if matches!(share, links::Share::Spotify(_)) {
+                    "Load Spotify details"
+                } else if share.is_map() {
                     "Locate on map"
                 } else {
                     "Show video details"
