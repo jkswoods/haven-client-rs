@@ -136,9 +136,15 @@ pub(super) fn adjust(ui: &mut eg::Ui, p: Palette, options: &mut Settings) {
         ui.label(if pitch.is_some() { "Pitch" } else { "Strength" });
         let reserve = if pitch.is_some() { 119. } else { 66. };
         ui.spacing_mut().slider_width = (ui.available_width() - reserve).clamp(58., 242.);
+        let accent = preset == Preset::NeuralScouser && options.pronunciation;
         let amount = options.amount_mut();
         let range = pitch.clone().unwrap_or(5..=100);
-        w::hand(ui.add(eg::Slider::new(amount, range).show_value(false)));
+        let slider = w::hand(ui.add(eg::Slider::new(amount, range).show_value(false)));
+        if accent {
+            slider.on_hover_text(
+                "Try 90% for everyday speech or 100% for a broader Liverpool accent.",
+            );
+        }
         let value = if pitch.is_some() {
             let sign = if preset.lower() { "−" } else { "+" };
             let unit = if *amount == 1 {

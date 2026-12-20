@@ -236,6 +236,40 @@ fn neural_voices_resynthesise_a_recognisable_phrase_with_similar_level() {
 }
 
 #[test]
+fn broad_scouser_keeps_the_phrase_recognisable_through_call_audio() {
+    use crate::voice::words::{self, Model, Sensitivity};
+    let mut effect = settings(Preset::NeuralScouser);
+    *effect.amount_mut() = 100;
+    assert!(effect.pronunciation);
+    let controls = Controls::default();
+    *controls.input.lock().unwrap() = Input {
+        effect,
+        push: true,
+        ..Default::default()
+    };
+    controls.hold(true);
+    let mut mic = Processor::default();
+    let mut encoder =
+        opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip).unwrap();
+    encoder.set_inband_fec(true).unwrap();
+    encoder.set_packet_loss_perc(8).unwrap();
+    encoder.set_bitrate(opus::Bitrate::Bits(48_000)).unwrap();
+    let mut decoder = opus::Decoder::new(RATE, opus::Channels::Mono).unwrap();
+    let original = words::tests::reference_sentence();
+    let mut received = Vec::with_capacity(original.len());
+    for mut block in original.as_chunks::<FRAME>().0.iter().copied() {
+        mic.render(&mut block, &controls, false);
+        let packet = encoder.encode_vec_float(&block, 1500).unwrap();
+        let len = decoder.decode_float(&packet, &mut block, false).unwrap();
+        assert_eq!(len, FRAME);
+        received.extend_from_slice(&block);
+    }
+    assert!(Model::default()
+        .test("Light up", Sensitivity::More, &received)
+        .unwrap());
+}
+
+#[test]
 fn presets_have_independent_controls_until_reset() {
     let mut active = Settings::default();
     for (index, &preset) in Preset::ALL.iter().enumerate() {

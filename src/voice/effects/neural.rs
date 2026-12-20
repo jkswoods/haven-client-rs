@@ -3,6 +3,7 @@
 //! The input waveform is never mixed into the result.
 mod phones;
 mod pronunciation;
+mod release;
 mod resample;
 mod vocoder;
 use super::{Block, Preset};
@@ -106,16 +107,17 @@ fn envelope(f: &mut Features, length: f32, colour: f32, shape: pronunciation::Sh
     let dct = basis();
     let energy: [f32; BANDS] =
         std::array::from_fn(|i| dct[i].iter().zip(f.iter()).map(|(x, y)| x * y).sum());
+    let mean = f[0] * dct[0][0];
     let mut cepstrum = [0.; BANDS];
     for (i, hz) in HZ.into_iter().enumerate() {
         let taper = (1. - (hz - 3000.).max(0.) / 5000.).max(0.);
         let target = hz * (1. + (length - 1.) * taper + shape.offset(hz));
         let b = HZ.partition_point(|v| *v < target).clamp(1, BANDS - 1);
         let mix = (target - HZ[b - 1]) / (HZ[b] - HZ[b - 1]);
-        let shaped = energy[b - 1]
+        let warped = energy[b - 1]
             + mix * (energy[b] - energy[b - 1])
-            + colour * ((hz - 1500.) / 1650.).tanh()
-            + shape.frication(hz);
+            + colour * ((hz - 1500.) / 1650.).tanh();
+        let shaped = warped + shape.frication(i, warped - mean) + shape.resonance(hz);
         for (x, w) in cepstrum.iter_mut().zip(dct[i]) {
             *x += w * shaped;
         }
@@ -134,6 +136,7 @@ pub(super) struct Speech {
     quiet: u8,
     lilt: Lilt,
     accent: Option<pronunciation::Accent>,
+    release: release::Release,
 }
 
 impl Speech {
@@ -147,6 +150,7 @@ impl Speech {
     pub(super) fn pronunciation(&self) -> bool {
         self.accent.is_some()
     }
+
     fn shape(&mut self, f: &mut Features, target: &Voice, amount: f32) {
         let pitch = f[BANDS].clamp(-1.49, 1.49);
         let certainty = ((f[BANDS + 1] + 0.32) * 2.).clamp(0., 1.);
@@ -157,12 +161,23 @@ impl Speech {
         let centre = self.reference.unwrap_or(pitch);
         let desired = (target.centre_hz / 62.5).log2() - 1.5;
         let mut shift = desired - centre;
-        if target.rising {
+        let mut contour = target.contour;
+        if let Some(accent) = &self.accent {
+            shift = 0.10 * shift + accent.pitch();
+            contour = 0.76;
+        } else if target.rising {
             shift = 0.28 * shift + self.lilt.observe(f[0], certainty);
         }
-        let delta = (shift + (pitch - centre) * (target.contour - 1.)).clamp(-1.1, 1.1);
+        let delta = (shift + (pitch - centre) * (contour - 1.)).clamp(-1.1, 1.1);
         let change = self.change.get_or_insert(delta * amount);
-        *change += (delta * amount - *change) * if self.reference.is_some() { 0.23 } else { 0.7 };
+        *change += (delta * amount - *change)
+            * if self.reference.is_none() {
+                0.7
+            } else if self.accent.is_some() {
+                0.49
+            } else {
+                0.23
+            };
         f[BANDS] = (pitch + *change).clamp(-1.47, 1.47);
         let warp = amount * (0.45 + 0.55 * certainty);
         let shape = self
@@ -170,17 +185,27 @@ impl Speech {
             .as_ref()
             .map(|accent| accent.shape)
             .unwrap_or_default();
+        // Preserve the speaker's timbre where the accent already shapes
+        // individual sounds. A full second warp makes sibilants harsh.
+        let global_warp = if self.accent.is_some() { 0.16 } else { 1. };
         envelope(
             f,
-            1. + (target.length - 1.) * warp,
-            target.colour * amount,
+            1. + (target.length - 1.) * warp * global_warp,
+            target.colour * amount * global_warp,
             shape,
         );
     }
 
     pub(super) fn apply(&mut self, block: &mut Block, preset: Preset, amount: f32) {
         let target = Voice::new(preset);
-        let gain = 10_f32.powf(target.trim_db * amount / 20.);
+        // Individual sound changes need less make-up gain than the
+        // full-length vocal tract shift on the plain neural voice.
+        let trim_db = if self.pronunciation() {
+            0.4
+        } else {
+            target.trim_db
+        };
+        let gain = 10_f32.powf(trim_db * amount / 20.);
         for hop in block.as_chunks_mut::<HOP>().0 {
             let mic = self.filter.down(hop);
             if mic.iter().all(|v| v.unsigned_abs() <= 1) {
@@ -209,6 +234,9 @@ impl Speech {
             }
             self.shape(&mut features, &target, amount);
             let mut out = self.model.render(features);
+            if let Some(accent) = &self.accent {
+                self.release.apply(accent.shape, &mut out);
+            }
             let silence = if self.pronunciation() {
                 5 + pronunciation::DELAY
             } else {

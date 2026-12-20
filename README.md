@@ -224,7 +224,9 @@ Right-click the mic beside your name to switch effects or choose **Off**. For a 
 | Space | **Chorus** doubles your voice, **Echo** adds two fading repeats, **Ghost** adds high reflections and **Underwater** muffles and wobbles your voice. |
 | Neural | **Ember** sounds warm and low, **Iris** higher and clearer, **Titan** deep and steady, and **Pixie** bright and animated. |
 
-**Scouser → Neural** adds a rising lilt. Its experimental **Change pronunciation** switch also shifts some vowels and softens some *t* and *k* sounds after vowels. Try recording “Turn back at the first bus stop.” Replay the same take with the switch on and off. It adds 30 ms of lookahead and can miss a sound or change a word you didn’t expect. The result depends on your voice and starting accent. Choose **Classic** for the original pitch effect.
+**Scouser → Neural** adds a rising lilt. Leave **Change pronunciation** on and try **100% Strength** for a broader Liverpool sound. Record “Turn back at the first bus stop” and replay it at the default **90%** and at **100%**. Listen for the vowels in *first* and *bus*, the end of *back* and the rise on stressed syllables.
+
+Pronunciation is experimental. It adds 30 ms of lookahead and can miss a sound or make two words sound alike. The result depends on your voice and starting accent. Turn the switch off to keep just the neural voice and lilt, or choose **Classic** for the original pitch effect.
 
 Choose **Hear myself · 2 s** to listen privately as you change effects. You’ll hear what you said two seconds ago. Use headphones to avoid feedback. For a direct comparison, choose **Record 4 s**, try an effect and choose **Original** to replay the same take unfiltered. Use the trash button or leave the tab to discard it. Both tests mute your mic in a call and leave it muted until you unmute.
 
