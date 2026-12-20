@@ -278,7 +278,7 @@ impl Repository {
 
 /// GitHub can mix multiline HTML, badges and Markdown, especially at the
 /// top of a README. Keep a bounded plain-text excerpt and fetch no links.
-pub(super) fn excerpt(md: &str) -> String {
+pub(in crate::media) fn excerpt(md: &str) -> String {
     use regex::Regex;
     use std::sync::LazyLock;
     static MARKUP: LazyLock<Regex> = LazyLock::new(|| {

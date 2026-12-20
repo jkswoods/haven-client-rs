@@ -524,8 +524,13 @@ impl App {
 }
 fn main() -> eframe::Result {
     #[cfg(feature = "preview-examples")]
-    if std::env::args().nth(1).as_deref() == Some("--preview-examples") {
-        return media::examples::capture();
+    match std::env::args().nth(1).as_deref() {
+        Some("--preview-examples") => return media::examples::capture(),
+        Some("--check-preview-sources") => {
+            media::examples::check_sources();
+            return Ok(());
+        }
+        _ => {}
     }
     if std::env::args().nth(1).as_deref() == Some("--update-health-check") {
         if std::env::args().nth(2).as_deref() != Some(env!("CARGO_PKG_VERSION")) {

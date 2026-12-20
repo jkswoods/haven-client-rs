@@ -406,3 +406,109 @@ fn provider_text_keeps_unicode_and_does_not_parse_remote_chat_markup() {
         );
     });
 }
+
+#[test]
+fn social_cards_open_only_the_selected_destination_and_preserve_the_body() {
+    let post = Example::new(X_POST);
+    let v = json!({"kind":"twitter","title":"Author on X","text":"A photo in chat","author":"Author","handle":"@author","stats":{"replies":11,"likes":500,"views":null},"image":"https://pbs.twimg.com/media/photo.jpg"});
+    post.put(
+        Key::Preview(X_POST.into()),
+        Cached::Info(Arc::new(Card::parse(X_POST, &v).unwrap())),
+    );
+    let y = post.show().y;
+    post.click("Read post");
+    post.show().at("A photo in chat");
+    post.click("Media");
+    assert_eq!(post.show().y, y);
+    assert_eq!(post.click("View on X").opens(), Some(X_POST));
+
+    let reddit = Example::new(REDDIT);
+    reddit.info();
+    for (label, value) in [("Top", "top"), ("New", "new"), ("Best", "best")] {
+        assert!(reddit.click(label).opens().is_none());
+        let result = reddit.click("Comments");
+        assert_eq!(
+            result.opens().unwrap(),
+            format!("https://www.reddit.com/r/rust/comments/abc345/?sort={value}")
+        );
+    }
+    assert_eq!(
+        reddit.click("r/rust").opens(),
+        Some("https://www.reddit.com/r/rust/")
+    );
+}
+
+#[test]
+fn album_track_selection_is_an_explicit_lookup() {
+    let mut item = Example::new(SPOTIFY);
+    item.info();
+    item.details();
+    let (tx, rx) = mpsc::sync_channel(10);
+    item.app.media.queued = Some(tx);
+    let y = item.show().y;
+    let is_tracks = |job: &Job| matches!(job.key, Key::Lookup(Query::Tracks(_)));
+    assert!(!rx.try_iter().any(|job| is_tracks(&job)));
+    assert!(item
+        .click("Copy Spotify URI")
+        .copies("spotify:album:2noRn2Aes5aoNVsU6iWThc"));
+    item.click("Browse tracks");
+    item.show();
+    assert_eq!(rx.try_iter().filter(is_tracks).count(), 1);
+    let id = "00000000-1000-2000-3000-400000000000";
+    let album=api::Album::parse(id,&json!({"id":id,"title":"Album","artist-credit":[{"name":"The Artists"}],"media":[{"tracks":[{"title":"First","length":121000},{"title":"Second","length":123000}]}]})).unwrap();
+    item.put(
+        Key::Lookup(Query::Tracks("2noRn2Aes5aoNVsU6iWThc".into())),
+        Cached::Lookup(Arc::new(Data::Tracks(album))),
+    );
+    item.show().at("First");
+    item.click(&crate::icons::CHEVRON_RIGHT.to_string());
+    item.show().at("Second");
+    assert_eq!(item.show().y, y);
+    item.click("Album");
+    assert_eq!(item.click("Open Spotify").opens(), Some(SPOTIFY));
+}
+
+#[test]
+fn twitch_and_workshop_keep_navigation_separate_from_install_or_play() {
+    let channel = Example::new(TWITCH);
+    channel.info();
+    channel.details();
+    assert_eq!(
+        channel.click("Schedule").opens(),
+        Some("https://www.twitch.tv/example/schedule")
+    );
+    assert_eq!(
+        channel.click("Open chat").opens(),
+        Some("https://www.twitch.tv/popout/example/chat")
+    );
+
+    let item = Example::new(WORKSHOP);
+    item.info();
+    item.details();
+    let y = item.show().y;
+    assert!(item.click("Details").opens().is_none());
+    item.show().at("A useful mod.");
+    item.click("Gallery");
+    assert_eq!(item.show().y, y);
+    assert_eq!(item.click("View item").opens(), Some(WORKSHOP));
+}
+
+#[test]
+fn full_size_gallery_requests_only_the_active_slide_and_uses_its_small_image_while_waiting() {
+    let mut item = Example::new(STEAM);
+    let (tx, rx) = mpsc::sync_channel(10);
+    item.app.media.queued = Some(tx);
+    let preview = "https://cdn.steamstatic.com/small.jpg";
+    let original = "https://cdn.steamstatic.com/large.jpg";
+    item.image(preview, 768);
+    let slide = Slide::Gallery {
+        preview: preview.into(),
+        original: Some(original.into()),
+    };
+    assert!(matches!(
+        slide.load(&item.app.media, &item.ctx),
+        Load::Ready(_)
+    ));
+    assert!(matches!(rx.try_recv().unwrap().key,Key::Image(src,None,1920) if src==original));
+    assert!(rx.try_recv().is_err());
+}

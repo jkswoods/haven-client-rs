@@ -1,6 +1,7 @@
 //! Optional desktop gallery used to capture the real message rows for docs.
-//! It runs entirely from a local set of public fixtures. No sign-in, server,
-//! or access to saved profiles, and no network worker is started.
+//! The capture runs entirely from local fixtures. No sign-in, server, saved
+//! profiles or network worker. A separate opt-in command can check the public
+//! sources of these examples independently of the offline rendering.
 use super::*;
 use crate::{
     extensions::catalog::Layout,
@@ -312,4 +313,73 @@ pub(crate) fn capture() -> eframe::Result {
             }))
         }),
     )
+}
+
+/// Invoked explicitly by a developer. Never run this in CI or on startup.
+/// Use the same HTTP calls as the opt-in cards. Only counts and availability
+/// are printed, never provider content or links from their responses.
+pub(crate) fn check_sources() {
+    let project = links::Repo {
+        slug: "rust-lang/rust".into(),
+        thread: None,
+    };
+    let album = links::Music {
+        kind: "album",
+        id: "2noRn2Aes5aoNVsU6iWThc".into(),
+    };
+    let cases = [
+        ("Steam", Query::Game(413150)),
+        ("GitHub", Query::Repo(project.clone())),
+        ("README", Query::Readme(project.slug)),
+        (
+            "TikTok",
+            Query::TikTok("scout2015".into(), "6718335390845095173".into()),
+        ),
+        ("Dictionary", Query::Word("GG".into())),
+        (
+            "Twitch",
+            Query::Twitch(links::Twitch::Channel("gamesdonequick".into())),
+        ),
+        ("Spotify", Query::Spotify(album.clone())),
+        ("MusicBrainz", Query::Tracks(album.id)),
+        ("Workshop", Query::Workshop(1752701943)),
+    ];
+    for (name, query) in cases {
+        let summary = match query.fetch() {
+            Ok(Data::Game(g)) => format!(
+                "price={} score={} images={} originals={}",
+                !g.price.is_empty(),
+                g.positive.is_some(),
+                g.gallery.len(),
+                g.originals.len()
+            ),
+            Ok(Data::Github(g)) => format!("topics={} stars={}", g.tags.len(), g.stars > 0),
+            Ok(Data::Readme(body)) => format!("characters={}", body.chars().count()),
+            Ok(Data::TikTok(v)) => format!(
+                "poster={} caption={}",
+                v.poster.is_some(),
+                !v.title.is_empty()
+            ),
+            Ok(Data::Word(defs)) => format!("entries={}", defs.len()),
+            Ok(Data::Twitch(stream)) => format!(
+                "channel={} videos={}",
+                !stream.name.is_empty(),
+                stream.videos.len()
+            ),
+            Ok(Data::Spotify(track)) => format!(
+                "title={} artwork={}",
+                !track.title.is_empty(),
+                track.art.is_some()
+            ),
+            Ok(Data::Tracks(album)) => format!("tracks={}", album.tracks.len()),
+            Ok(Data::Workshop(item)) => format!(
+                "images={} requirements={}",
+                item.gallery.len(),
+                item.items.len()
+            ),
+            Ok(Data::Resolved(_)) => unreachable!(),
+            Err(_) => "unavailable".into(),
+        };
+        println!("{name} {summary}");
+    }
 }
