@@ -96,6 +96,10 @@ impl Sink {
     pub fn current(&self) -> Option<i64> {
         self.0.lock().unwrap().as_ref().map(|w| w.author)
     }
+    #[cfg(test)]
+    pub(in crate::voice) fn decoded_frames(&self) -> u64 {
+        self.rendered().map_or(0, |frame| frame.count)
+    }
     pub(super) fn rendered(&self) -> Option<Rendered> {
         self.0
             .lock()

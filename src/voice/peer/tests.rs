@@ -1,0 +1,159 @@
+use super::*;
+#[test]
+fn must_respect_relay_policy() {
+    assert!(config(&json!({"iceServers":[],"iceTransportPolicy":"relay"})).is_err());
+    let cfg=config(&json!({"iceServers":[{"urls":"stun:example.invalid"},{"urls":["turn:example.invalid"],"username":"u","credential":"p"}],"iceTransportPolicy":"relay"})).unwrap();
+    assert_eq!(cfg.ice_transport_policy(), RTCIceTransportPolicy::Relay);
+    assert_eq!(cfg.ice_servers().len(), 1);
+}
+
+use crate::{eg, protocol::Command, voice::audio::FRAME};
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+struct Client {
+    room: Room,
+    commands: mpsc::Receiver<Command>,
+    encoder: opus::Encoder,
+    tone: [f32; FRAME],
+}
+
+impl Client {
+    fn new(id: i64) -> Self {
+        let (tx, commands) = mpsc::channel();
+        let wire = Wire {
+            local_id: id,
+            code: "test".into(),
+            tx,
+        };
+        let room = Room::new(
+            config(&json!({"iceServers":[]})).unwrap(),
+            wire,
+            Status::default(),
+            Arc::default(),
+            track(),
+            true,
+            screen::Sink::default(),
+        );
+        Self {
+            room,
+            commands,
+            encoder: opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip)
+                .unwrap(),
+            tone: std::array::from_fn(|n| {
+                (n as f32 * std::f32::consts::TAU * (5 + id) as f32 / FRAME as f32).sin() * 0.35
+            }),
+        }
+    }
+    fn audible(&self) -> u64 {
+        self.room.state.lock().unwrap().audible
+    }
+
+    fn transmit(&mut self) {
+        let data = self.encoder.encode_vec_float(&self.tone, 1500).unwrap();
+        let _ = self.room.local.send(Arc::new(Sample {
+            data: data.into(),
+            duration: Duration::from_millis(20),
+            ..Sample::new(Instant::now())
+        }));
+    }
+}
+
+async fn exchange(clients: &mut [Client], phase: &str, done: impl Fn(&[Client]) -> bool) {
+    let start = Instant::now();
+    loop {
+        for i in 0..clients.len() {
+            while let Ok((event, mut body)) = clients[i].commands.try_recv() {
+                let target = body["targetUserId"].as_u64().unwrap() as usize - 1;
+                body["from"] = json!({"id":clients[i].room.wire.local_id});
+                if event == "voice-ice-candidate" {
+                    assert!(body["candidate"]["candidate"]
+                        .as_str()
+                        .unwrap()
+                        .contains("127.0.0.1"));
+                }
+                clients[target]
+                    .room
+                    .signal(event, &body)
+                    .await
+                    .unwrap_or_else(|e| panic!("{phase} {event}: {e}"));
+            }
+            clients[i].transmit();
+        }
+        if done(clients) {
+            return;
+        }
+        if start.elapsed() > Duration::from_secs(12) {
+            for c in clients.iter() {
+                let status = c.room.state.lock().unwrap();
+                eprintln!(
+                    "links {:?} audible {} frames {}",
+                    status.links,
+                    status.audible,
+                    c.room.sink.decoded_frames()
+                );
+            }
+            panic!("No media during {phase}");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+// Real ICE, DTLS, RTP, Opus and VP8 on loopback. A single microphone feeds
+// two connections. Changing the set of video tracks must preserve both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn voice_and_screen_survive_join_share_restart_and_leave() {
+    let mut clients = [Client::new(1), Client::new(2), Client::new(3)];
+    clients[0].room.offer(2).await.unwrap();
+    exchange(&mut clients[..2], "initial audio", |all| {
+        all.iter().all(|c| c.audible() >= 4)
+    })
+    .await;
+    let first = clients[1].audible();
+    clients[2].room.offer(1).await.unwrap();
+    exchange(&mut clients, "second listener", |all| {
+        all[1].audible() >= first + 4
+            && all[2].audible() >= 4
+            && all[0].room.state.lock().unwrap().last_sound.len() == 2
+    })
+    .await;
+    for _ in 0..2 {
+        let source = screen::Source::synthetic();
+        source.start(false);
+        for client in &clients[1..] {
+            client
+                .room
+                .sink
+                .watch(1, source.id.clone(), eg::Context::default())
+                .unwrap();
+        }
+        clients[0].room.set_share(Some(source)).await.unwrap();
+        let before = clients[1].audible();
+        exchange(&mut clients, "video with audio", |all| {
+            all[1..].iter().all(|c| c.room.sink.decoded_frames() >= 2)
+                && all[1].audible() >= before + 3
+        })
+        .await;
+        clients[0].room.set_share(None).await.unwrap();
+        for client in &clients[1..] {
+            client.room.sink.stop();
+        }
+        exchange(&mut clients, "stop video", |all| {
+            all[0].room.offers.is_empty()
+        })
+        .await;
+    }
+    clients[2].room.close().await;
+    clients[0].room.remove(3).await;
+    let before = clients[1].audible();
+    exchange(&mut clients[..2], "remaining listener", |all| {
+        all[1].audible() >= before + 5
+    })
+    .await;
+    assert_eq!(clients[0].room.local.receiver_count(), 1);
+    for c in &mut clients[..2] {
+        c.room.close().await;
+    }
+}

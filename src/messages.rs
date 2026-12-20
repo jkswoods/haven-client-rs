@@ -778,7 +778,7 @@ impl App {
             if more.clicked() {
                 ui.data_mut(|d| d.remove::<eg::Pos2>(point));
                 eg::Popup::toggle_id(ui.ctx(), menu)
-            } else if !ui.ctx().is_context_menu_open()
+            } else if !ui.ctx().any_popup_open()
                 && ui.rect_contains_pointer(r.rect)
                 && ui.input(|s| s.pointer.secondary_clicked())
             {

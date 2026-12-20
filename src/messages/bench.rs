@@ -45,6 +45,7 @@ fn bench_feed() {
                     .events
                     .push(eg::Event::PointerMoved(eg::pos2(430., 324.)));
                 input.events.push(eg::Event::MouseWheel {
+                    phase: eg::TouchPhase::Move,
                     unit: eg::MouseWheelUnit::Point,
                     delta: eg::vec2(0., 63.),
                     modifiers: eg::Modifiers::NONE,

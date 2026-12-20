@@ -37,7 +37,7 @@ fn cursor(ctx: &eg::Context, id: eg::Id, draft: &str) -> Range<usize> {
     let [start, end] = eg::TextEdit::load_state(ctx, id)
         .and_then(|s| s.cursor.char_range())
         .unwrap_or_else(|| CCursorRange::one(CCursor::new(n)))
-        .sorted();
+        .sorted_cursors();
     start.index.min(n)..end.index.min(n)
 }
 fn insert(ctx: &eg::Context, id: eg::Id, draft: &mut String, range: Range<usize>, value: &str) {
@@ -376,24 +376,27 @@ impl App {
                                 .max_width(width)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
-                                    let mut layout = |ui: &eg::Ui, text: &str, width: f32| {
-                                        if let Some(galley) =
-                                            measured.take().filter(|_| (width - wrap).abs() < 0.25)
-                                        {
-                                            return galley;
-                                        }
-                                        let (g, d) = rich::layout(
-                                            ui,
-                                            &self.media,
-                                            text,
-                                            p,
-                                            15.,
-                                            width,
-                                            true,
-                                        );
-                                        decor = d;
-                                        g
-                                    };
+                                    let mut layout =
+                                        |ui: &eg::Ui, text: &dyn eg::TextBuffer, width: f32| {
+                                            let text = text.as_str();
+                                            if let Some(galley) = measured
+                                                .take()
+                                                .filter(|_| (width - wrap).abs() < 0.25)
+                                            {
+                                                return galley;
+                                            }
+                                            let (g, d) = rich::layout(
+                                                ui,
+                                                &self.media,
+                                                text,
+                                                p,
+                                                15.,
+                                                width,
+                                                true,
+                                            );
+                                            decor = d;
+                                            g
+                                        };
                                     let image = (available
                                         && self.can_upload()
                                         && self.files.pending.is_none()
@@ -404,7 +407,7 @@ impl App {
                                             .id(id)
                                             .desired_rows(1)
                                             .desired_width(width - 6.)
-                                            .frame(false)
+                                            .frame(eg::Frame::NONE)
                                             .font(eg::FontId::proportional(15.))
                                             .return_key(eg::KeyboardShortcut::new(
                                                 eg::Modifiers::SHIFT,
@@ -425,7 +428,7 @@ impl App {
                                             false,
                                         );
                                     }
-                                    edit.response
+                                    edit.response.response
                                 })
                                 .inner
                         };

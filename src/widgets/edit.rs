@@ -14,10 +14,10 @@ pub(crate) trait EditMenu {
 }
 impl EditMenu for Ui {
     fn edit(&mut self, editor: TextEdit<'_>) -> Response {
-        show(self, editor, false, None).response
+        show(self, editor, false, None).response.response
     }
     fn secret(&mut self, editor: TextEdit<'_>) -> Response {
-        show(self, editor, true, None).response
+        show(self, editor, true, None).response.response
     }
     fn composer_edit(
         &mut self,
@@ -58,7 +58,9 @@ impl Action {
             Self::Cut => ctx.send_viewport_cmd(ViewportCommand::RequestCut),
             Self::Copy => ctx.send_viewport_cmd(ViewportCommand::RequestCopy),
             Self::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
-            _ => ctx.data_mut(|d| d.insert_temp(command_id(), (field.id, self))),
+            _ => ctx.data_mut(|d| {
+                d.insert_temp(command_id(), (field.id, self));
+            }),
         }
         ctx.request_repaint();
     }
@@ -100,8 +102,8 @@ fn show(
     secret: bool,
     paste_image: Option<&mut bool>,
 ) -> TextEditOutput {
-    // egui 0.31 moves the caret on *any* mouse press. Preserve a selection
-    // when the secondary click is inside it, including a backwards selection.
+    // Preserve a selection when the secondary click is inside it, including
+    // a backwards selection, even if the editor moved its caret.
     let selection = if ui.input(|i| i.pointer.button_pressed(eg::PointerButton::Secondary)) {
         ui.memory(|m| m.focused()).and_then(|id| {
             let state = TextEdit::load_state(ui.ctx(), id)?;
@@ -119,7 +121,7 @@ fn show(
     if let Some((_, range, undo)) =
         selection.filter(|(id, _, _)| *id == field.id && field.hovered())
     {
-        let [a, b] = range.sorted();
+        let [a, b] = range.sorted_cursors();
         if out
             .state
             .cursor

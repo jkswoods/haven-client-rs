@@ -523,7 +523,7 @@ impl Timeline {
         }
         let wheel = ui.input(|i| i.smooth_scroll_delta.y);
         let mut forward = false;
-        if !ui.ctx().wants_keyboard_input()
+        if !ui.ctx().egui_wants_keyboard_input()
             && ui.memory(|m| m.top_modal_layer().is_none())
             && !app.nav.loading
         {

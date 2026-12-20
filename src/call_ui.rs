@@ -1005,7 +1005,7 @@ impl App {
         }
         let push = self.devices.devices.input.push;
         let key = eg::Key::from_name(&self.devices.key);
-        let typing = ctx.wants_keyboard_input()
+        let typing = ctx.egui_wants_keyboard_input()
             && key.is_some_and(|k| !k.name().starts_with('F') || k.name().len() == 1);
         let held = push
             && foreground

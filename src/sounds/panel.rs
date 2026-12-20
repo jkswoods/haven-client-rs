@@ -295,7 +295,7 @@ impl Board {
             theme: p,
         }
         .paint(ui, rect.center(), radius);
-        let hotkey = if ui.ctx().wants_keyboard_input() || ui.input(|i| i.modifiers.any()) {
+        let hotkey = if ui.ctx().egui_wants_keyboard_input() || ui.input(|i| i.modifiers.any()) {
             None
         } else {
             DIGITS
@@ -655,7 +655,7 @@ impl App {
             return;
         }
         if !self.addons.open
-            && !ctx.wants_keyboard_input()
+            && !ctx.egui_wants_keyboard_input()
             && ctx.input(|i| {
                 i.modifiers.alt
                     && i.modifiers.shift

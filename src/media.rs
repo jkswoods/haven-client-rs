@@ -833,7 +833,7 @@ mod stability {
     fn image(ctx: &eg::Context, dims: [usize; 2]) -> Cached {
         let tex = ctx.load_texture(
             "preview",
-            eg::ColorImage::new(dims, C::WHITE),
+            eg::ColorImage::filled(dims, C::WHITE),
             Default::default(),
         );
         Cached::Movie(Movie {

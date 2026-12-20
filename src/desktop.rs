@@ -562,7 +562,7 @@ impl Desktop {
             && !self.jump.open
             && !self.join.open
             && !self.active.picker.visible()
-            && (!ctx.wants_keyboard_input()
+            && (!ctx.egui_wants_keyboard_input()
                 || self.active.draft.is_empty()
                     && self.active.search.is_empty()
                     && !self.active.nav.find)
@@ -1420,7 +1420,7 @@ mod tests {
         let ctx = eg::Context::default();
         let image = ctx.load_texture(
             "test",
-            eg::ColorImage::new([2, 2], C::WHITE),
+            eg::ColorImage::filled([2, 2], C::WHITE),
             Default::default(),
         );
         let mut ui = Desktop::new(image.clone(), image);

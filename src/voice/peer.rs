@@ -426,13 +426,4 @@ impl Room {
     }
 }
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn must_respect_relay_policy() {
-        assert!(config(&json!({"iceServers":[],"iceTransportPolicy":"relay"})).is_err());
-        let cfg=config(&json!({"iceServers":[{"urls":"stun:example.invalid"},{"urls":["turn:example.invalid"],"username":"u","credential":"p"}],"iceTransportPolicy":"relay"})).unwrap();
-        assert_eq!(cfg.ice_transport_policy(), RTCIceTransportPolicy::Relay);
-        assert_eq!(cfg.ice_servers().len(), 1);
-    }
-}
+mod tests;

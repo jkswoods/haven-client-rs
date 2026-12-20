@@ -178,7 +178,8 @@ enum Overlay {
 }
 #[derive(Default)]
 pub struct Decor {
-    sections: Vec<Option<Overlay>>,
+    // Exclusive character end and decoration for each formatted span.
+    sections: Vec<(usize, Option<Overlay>)>,
     pub links: Vec<String>,
 }
 fn add_emoji(ui: &eg::Ui, job: &mut LayoutJob, decor: &mut Decor, code: &str, size: f32) {
@@ -194,13 +195,11 @@ fn add_emoji(ui: &eg::Ui, job: &mut LayoutJob, decor: &mut Decor, code: &str, si
         color: C::TRANSPARENT,
         ..Default::default()
     };
-    decor
-        .sections
-        .push(Some(Overlay::Emoji(code.to_string(), size)));
+    decor.append(&code[..n], Some(Overlay::Emoji(code.to_string(), size)));
     job.append(&code[..n], 0., fmt(font_size));
     if n < code.len() {
         job.append(&code[n..], 0., fmt(0.1));
-        decor.sections.push(None);
+        decor.append(&code[n..], None);
     }
 }
 pub fn layout(
@@ -302,7 +301,7 @@ pub fn layout(
             Span::Plain(s) => s,
         };
         job.append(value, 0., fmt);
-        decor.sections.push(overlay);
+        decor.append(value, overlay);
     }
     if job.sections.is_empty() {
         job.append("", 0., normal);
@@ -310,6 +309,17 @@ pub fn layout(
     (ui.fonts_mut(|f| f.layout_job(job)), decor)
 }
 impl Decor {
+    fn append(&mut self, text: &str, overlay: Option<Overlay>) {
+        let offset = self.sections.last().map_or(0, |s| s.0);
+        self.sections.push((offset + text.chars().count(), overlay));
+    }
+
+    // Use the same Unicode character offsets as egui's cursor. A formatted
+    // span can cross a soft wrap or an explicit paragraph boundary.
+    fn section(&self, offset: usize) -> usize {
+        self.sections.partition_point(|(end, _)| *end <= offset)
+    }
+
     pub fn paint(
         &self,
         ui: &eg::Ui,
@@ -319,30 +329,32 @@ impl Decor {
         clip: eg::Rect,
         active: bool,
     ) {
-        if self.sections.iter().all(Option::is_none) {
+        if self.sections.iter().all(|(_, overlay)| overlay.is_none()) {
             return;
         }
         let clip = clip.intersect(ui.clip_rect());
+        let mut offset = 0;
         for (n, row) in galley.rows.iter().enumerate() {
-            let bounds = row.rect.translate(pos.to_vec2());
+            let row_start = offset;
+            offset += row.char_count_including_newline();
+            let bounds = row.rect().translate(pos.to_vec2());
             if !clip.intersects(bounds) {
                 continue;
             }
             let mut start = 0;
             while start < row.glyphs.len() {
-                let first = &row.glyphs[start];
-                let section = first.section_index;
-                let mut end = start + 1;
-                while end < row.glyphs.len() && row.glyphs[end].section_index == section {
-                    end += 1
-                }
-                let x = pos.x + first.pos.x;
+                let section = self.section(row_start + start);
+                let Some((limit, overlay)) = self.sections.get(section) else {
+                    break;
+                };
+                let end = (*limit - row_start).min(row.glyphs.len());
+                let x = bounds.left() + row.glyphs[start].pos.x;
                 let region = eg::Rect::from_min_max(
                     eg::pos2(x, bounds.top()),
-                    eg::pos2(pos.x + row.glyphs[end - 1].max_x(), bounds.bottom()),
+                    eg::pos2(bounds.left() + row.glyphs[end - 1].max_x(), bounds.bottom()),
                 )
                 .intersect(clip);
-                if let Some(Some(v)) = self.sections.get(section as usize) {
+                if let Some(v) = overlay {
                     match v {
                         Overlay::Emoji(code, size) => {
                             let rect = eg::Rect::from_center_size(
@@ -427,6 +439,51 @@ mod tests {
         assert!(!result.contains(&Span::Link("https://example.org/a", true)));
     }
     #[test]
+    fn wrapped_links_and_emoji_keep_character_offsets_after_newlines() {
+        let ctx = eg::Context::default();
+        crate::theme::fonts(&ctx);
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            let url = "https://example.org/a/very/long/link/for/wrapping";
+            let text = format!("café 👋🏽\n\n{url} after");
+            let (galley, decor) = layout(
+                ui,
+                &Media::default(),
+                &text,
+                Palette::default(),
+                15.,
+                94.,
+                false,
+            );
+            let mut linked = String::new();
+            let mut lines = 0;
+            let mut emojis = 0;
+            let mut first = 0;
+            for row in &galley.rows {
+                let mut hit = false;
+                for (column, glyph) in row.glyphs.iter().enumerate() {
+                    let section = decor.section(first + column);
+                    match &decor.sections[section].1 {
+                        Some(Overlay::Link(link)) => {
+                            assert_eq!(link, url);
+                            linked.push(glyph.chr);
+                            hit = true;
+                        }
+                        Some(Overlay::Emoji(_, _)) => emojis += 1,
+                        _ => {}
+                    }
+                }
+                if hit {
+                    lines += 1;
+                }
+                first += row.char_count_including_newline();
+            }
+            assert_eq!(linked, url);
+            assert!(lines > 1);
+            assert_eq!(emojis, 1);
+        });
+    }
+
+    #[test]
     fn editor_offsets_and_coloured_emoji_wrap() {
         let ctx = eg::Context::default();
         crate::theme::fonts(&ctx);
@@ -445,7 +502,7 @@ mod tests {
                 assert_eq!(galley.job.text, text);
                 assert_eq!(galley.job.sections.len(), d.sections.len());
                 assert!(galley.rows.len() >= 2);
-                assert!(galley.rows.iter().all(|r| r.rect.height() < 30.));
+                assert!(galley.rows.iter().all(|r| r.rect().height() < 30.));
             });
         });
     }

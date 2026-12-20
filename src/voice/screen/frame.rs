@@ -122,7 +122,7 @@ pub(super) fn display(p: Picture<'_>) -> Result<eg::ColorImage> {
         width,
         height,
     };
-    let mut image = eg::ColorImage::new([width as usize, height as usize], eg::Color32::BLACK);
+    let mut image = eg::ColorImage::filled([width as usize, height as usize], eg::Color32::BLACK);
     yuv::yuv420_to_rgba(
         &planes,
         image.as_raw_mut(),

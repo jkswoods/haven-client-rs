@@ -306,3 +306,74 @@ impl TrayIcon {
         self.ready.load(Relaxed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tray::Call;
+    use std::time::{Duration, Instant};
+    use tokio::sync::mpsc as signals;
+
+    struct Panel(signals::UnboundedSender<(String, String)>);
+    #[interface(name = "org.kde.StatusNotifierWatcher")]
+    impl Panel {
+        fn register_status_notifier_item(
+            &self,
+            path: &str,
+            #[zbus(header)] header: zbus::message::Header<'_>,
+        ) {
+            let _ = self
+                .0
+                .send((header.sender().unwrap().to_string(), path.to_owned()));
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "runs inside dbus-run-session on Linux"]
+    async fn linux_tray_round_trip() -> zbus::Result<()> {
+        let (tx, mut registrations) = signals::unbounded_channel();
+        let bus = connection::Builder::session()
+            .name(WATCHER)
+            .serve_at("/StatusNotifierWatcher", Panel(tx))
+            .build()
+            .await?;
+        let (tx, events) = mpsc::channel();
+        let icon =
+            TrayIcon::new(eg::Context::default(), tx, crate::tray::artwork().unwrap()).unwrap();
+        let (name, path) = tokio::time::timeout(Duration::from_secs(8), registrations.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(path, ITEM);
+        let item = Proxy::new(&bus, name.as_str(), ITEM, SNI).await?;
+        let pixels: Pixmaps = item.get_property("IconPixmap").await?;
+        assert_eq!(pixels[0].2.len(), 32 * 32 * 4);
+        item.call::<_, _, ()>("Activate", &(0i32, 0i32)).await?;
+        assert_eq!(events.try_recv().unwrap(), "0/open");
+        let state = State {
+            call: Some(Call {
+                started: Instant::now(),
+                muted: false,
+                deaf: false,
+                private: false,
+                sharing: true,
+            }),
+            installing: false,
+        };
+        icon.update(state, 1);
+        let menu = Proxy::new(&bus, name.as_str(), MENU, DBUS_MENU).await?;
+        type Reply = (u32, (i32, HashMap<String, OwnedVariant>, Vec<OwnedVariant>));
+        let (revision, (_, _, items)): Reply = menu
+            .call("GetLayout", &(0i32, -1i32, Vec::<String>::new()))
+            .await?;
+        assert_eq!(revision, 1);
+        assert_eq!(items.len(), state.rows().len());
+        let click = (menu_id(1, 2), "clicked", Variant::from(0i32), 0u32);
+        menu.call::<_, _, ()>("Event", &click).await?;
+        assert_eq!(events.try_recv().unwrap(), "1/mute");
+        icon.update(State::default(), 2);
+        menu.call::<_, _, ()>("Event", &click).await?;
+        assert!(events.try_recv().is_err());
+        Ok(())
+    }
+}

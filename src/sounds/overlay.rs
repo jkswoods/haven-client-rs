@@ -445,7 +445,8 @@ impl Overlay {
         let conflict =
             app.devices.global_talk() && app.board.prefs.shortcut.conflicts(app.devices.global_key);
         let target = Route::new(app).filter(|r| {
-            !conflict && !(focused && (r.binding.ordinary_click() || ctx.wants_keyboard_input()))
+            !conflict
+                && !(focused && (r.binding.ordinary_click() || ctx.egui_wants_keyboard_input()))
         });
         let talk = talk::Target::new(app, current_call).filter(|_| !app.board.recorder.active());
         if target != self.route || talk != self.talk {
@@ -497,7 +498,7 @@ impl Overlay {
                     if self.hud.as_ref().is_some_and(|h| h.toast.is_none()) {
                         continue;
                     }
-                    if !private && ctx.input(|i| i.focused) && ctx.wants_keyboard_input() {
+                    if !private && ctx.input(|i| i.focused) && ctx.egui_wants_keyboard_input() {
                         continue;
                     }
                     let Some(screen) = crate::game::wheel_screen(&keys.pointer) else {

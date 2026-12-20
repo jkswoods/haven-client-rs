@@ -29,6 +29,14 @@ jobs:
           rustup default stable
       - name: Verify offline speech libraries
         run: python packaging/speech-libs.py
+      - name: List runtime dependencies for the desktop notices
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo tree --locked --prefix none --edges normal,no-proc-macro \
+            --target x86_64-pc-windows-msvc --target x86_64-unknown-linux-gnu \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin \
+            | awk '$1 != "haven-native" && $2 ~ /^v[0-9]/ {print "Runtime", $1, $2}' | sort -u
       - name: Check formatting, lints and tests
         run: |
           cargo fmt --check
@@ -45,6 +53,8 @@ jobs:
           echo "f52db132a8d81af3466e6de9fc527e9fdeeeea54cb4bcdd71bc843782f8d1fdc  $fixture/e2e.js" | sha256sum --check
           echo "498738d1501e6db3e8531ac03501775576f374f8c7b9ddd1684a324f47446c84  $fixture/e2e-group.js" | sha256sum --check
           HAVEN_E2E_JS="$fixture/e2e.js" cargo test --locked webcrypto_interop -- --ignored
+      - name: Check the tray menu on a private session bus
+        run: dbus-run-session -- cargo test --locked linux_tray_round_trip -- --ignored
       - name: Upgrade saved sign-in in an isolated Secret Service
         run: dbus-run-session -- bash tests/keyring.sh
       - name: Test game attenuation in an isolated audio server
