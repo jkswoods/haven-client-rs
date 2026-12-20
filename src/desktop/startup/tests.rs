@@ -12,6 +12,12 @@ struct Fixture {
     deny: bool,
 }
 impl Fixture {
+    fn new() -> Self {
+        let f = Self::default();
+        crate::theme::fonts(&f.ctx);
+        Palette::default().apply(&f.ctx);
+        f
+    }
     fn paint(&mut self, focused: bool, events: Vec<eg::Event>) -> eg::FullOutput {
         self.ctx.run_ui(
             eg::RawInput {
@@ -80,7 +86,7 @@ impl Fixture {
 
 #[test]
 fn opening_is_read_only_and_only_explicit_clicks_write() {
-    let mut f = Fixture::default();
+    let mut f = Fixture::new();
     f.current.set(Some(Status::Off));
     for _ in 0..8 {
         f.paint(true, vec![]);
@@ -101,7 +107,7 @@ fn opening_is_read_only_and_only_explicit_clicks_write() {
 
 #[test]
 fn errors_never_leave_the_toggle_looking_enabled() {
-    let mut f = Fixture::default();
+    let mut f = Fixture::new();
     f.click("Start at login");
     assert_eq!(f.writes.get(), 0);
     f.current.set(Some(Status::Off));
@@ -120,7 +126,7 @@ fn errors_never_leave_the_toggle_looking_enabled() {
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 #[test]
 fn replacing_or_removing_an_old_location_is_explicit() {
-    let mut f = Fixture::default();
+    let mut f = Fixture::new();
     f.current.set(Some(Status::OtherCopy));
     f.click("Stop starting the other copy");
     assert_eq!(f.current.get(), Some(Status::Off));
@@ -133,7 +139,7 @@ fn replacing_or_removing_an_old_location_is_explicit() {
 #[cfg(target_os = "macos")]
 #[test]
 fn pending_approval_cannot_register_twice() {
-    let mut f = Fixture::default();
+    let mut f = Fixture::new();
     f.current.set(Some(Status::NeedsApproval));
     f.click("Start at login");
     assert_eq!(f.writes.get(), 0);
