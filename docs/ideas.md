@@ -40,3 +40,11 @@ Help people who share a room keep other voices out of their microphone feed. Use
 - Offer a private **Hear what's being removed** test with sensitivity adjustment. Keep the preview out of calls, clips and soundboard triggers.
 - Respect mute and push-to-talk. Keep processing local with no server changes or cloud uploads.
 - Test overlapping speakers, similar voices, TV dialogue and speaker bleed. Measure missed words, unwanted activations, added delay and CPU use. Explain that the filter can make mistakes and cannot verify identity.
+
+## Haven Cutouts
+
+Turn a funny picture into a reusable sticker in a few seconds. Choose **Make sticker** on an eligible image or a selected video frame, remove the background on the device and preview the result. Offer an optional outline, shadow and caption.
+
+- Drag the result into a draft or save it to a personal library on this device. Support folders, shortcuts and sticker pack import and export.
+- Make the library available across servers. Send a transparent image through the normal attachment flow so standard Haven clients can display it. Respect upload permissions and size limits without requiring server sticker management rights.
+- Keep creation and storage local. Exclude disappearing media and let the user review the destination before sending.
