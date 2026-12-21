@@ -66,3 +66,20 @@ Design a theme directly on the running client. In **Design Mode**, click a panel
 - **Generate from wallpaper** creates a coordinated palette locally from a chosen image. Check text contrast against the resulting backgrounds and let the user adjust the accents.
 - Share a portable, data-only theme as a normal chat attachment. A native preview card lets the recipient hold to try it across their client. Releasing restores the previous appearance. Only an explicit **Install theme** keeps it.
 - Keep theme files separate from executable plugins. Support the existing Haven theme format where possible and require no server changes.
+
+## Haven Workspaces
+
+Let people drag a channel or control out of Haven into an independent native window. Snap panels together into a dashboard, move them between monitors and dock them back into the main window.
+
+- Start with a gaming layout for a second monitor that combines a watched stream, chat, callers, individual volume controls and soundboard buttons. Explore DMs, pinned messages, the music queue, activity, notifications and plugin widgets.
+- Save named layouts such as Gaming, Development, Streamer and Minimal. Restore each panel’s monitor, position, size and opacity. Bring panels back on-screen if a monitor is disconnected.
+- Keep the layout local and independent of the visual theme. Apply Haven Studio styling across panels and respect Streamer Mode in every window.
+
+## Stream Deck and other action button boards
+
+Control Haven from physical buttons and dials while another app has focus. Support Elgato Stream Deck and explore other programmable button boards, including devices that send keyboard shortcuts. Make this usable independently of Workspaces.
+
+- Map mute, deafen, push-to-talk, call volume, voice presets and workspace switching to controls. Support press, hold and release where available.
+- Map individual sounds and soundboard folders to keys. Include a dedicated stop button and soundboard volume control. Respect mute, permissions and the active server when a binding is used.
+- On devices with displays or lights, show actual call state, sound labels and playback activity. Keep these in sync when settings change in Haven.
+- Keep bindings local. Test reconnects and unplugging a board while holding push-to-talk so the microphone cannot get stuck open.
