@@ -31,3 +31,12 @@ Keep it optional and local. No recording, tracking, extra peer connections or se
 - Choose **Notify me when…** on a voice channel. Ask for a headcount, a particular friend joining, a stream starting or the first person entering an empty room. Allow combinations such as “After 7 pm, when at least three people are in Gaming and James is there.”
 - Set an expiry such as one hour or this evening. Send one alert with **Join call**, **Remind me in 15 min** and **Dismiss**. Never join automatically.
 - Respect channel access and notification privacy. Avoid keeping an activity history. Verify how alerts would reach a backgrounded phone before deciding whether server support is needed.
+
+## Haven Voice Lock
+
+Help people who share a room keep other voices out of their microphone feed. Use an optional on-device speaker isolation model to favour the person who set it up. Let them use the same profile to reduce accidental soundboard triggers from nearby speech.
+
+- Start with a short reading of about 15 seconds. Keep the profile on this device, offer a session-only profile that clears on exit and make deletion easy. Discard the setup recording after creating the profile.
+- Offer a private **Hear what's being removed** test with sensitivity adjustment. Keep the preview out of calls, clips and soundboard triggers.
+- Respect mute and push-to-talk. Keep processing local with no server changes or cloud uploads.
+- Test overlapping speakers, similar voices, TV dialogue and speaker bleed. Measure missed words, unwanted activations, added delay and CPU use. Explain that the filter can make mistakes and cannot verify identity.
