@@ -83,3 +83,12 @@ Control Haven from physical buttons and dials while another app has focus. Suppo
 - Map individual sounds and soundboard folders to keys. Include a dedicated stop button and soundboard volume control. Respect mute, permissions and the active server when a binding is used.
 - On devices with displays or lights, show actual call state, sound labels and playback activity. Keep these in sync when settings change in Haven.
 - Keep bindings local. Test reconnects and unplugging a board while holding push-to-talk so the microphone cannot get stuck open.
+
+## Haven Virtual Microphone
+
+Offer **Haven Virtual Microphone** as an optional input in compatible games, streaming tools and other desktop apps, even outside a Haven call. For example, friends in Haven could hear the normal microphone while in-game proximity chat gets Neural Scouser on Mouse 5.
+
+- Configure the Haven call and virtual output independently. Choose a voice effect, noise suppression, equalisation, local soundboard clips, voice triggers and push-to-talk for each destination.
+- Show which outputs are live and offer a master mute. Let Stream Deck and other button boards control each route explicitly. Keep incoming callers, private previews and desktop playback out of the virtual microphone.
+- Test simultaneous use, device changes, disconnects and restarts to prevent sending audio to an unintended output.
+- Investigate virtual audio device support on each operating system, including Windows driver requirements. Keep processing local without requiring changes to Haven servers.
