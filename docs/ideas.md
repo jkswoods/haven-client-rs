@@ -169,3 +169,11 @@ Join a friend’s game without switching away from the lobby. Recognise a clearl
 - Use large, unambiguous characters so players can type the code if the game blocks pasting. Copy only on request and never monitor the clipboard.
 - Offer **Join game** for recognised, supported invite links. Open the game only after an explicit choice. Expire old cards and hide them during screen sharing and in Streamer Mode.
 - Add **Share lobby code** to the composer. Send an ordinary readable message so friends on other Haven clients can use it without server changes.
+
+## Haven LogLens
+
+Find the cause of a crash together in chat. Open an attached log or crash report in a native viewer, jump to the first exception and share the relevant lines without copying the entire file into a message.
+
+- Colour-code errors, warnings and timestamps. Collapse repeated messages and stack traces, with an option to expand them. Let readers select lines and quote them in a reply to the original attachment.
+- Before upload, flag potentially sensitive details such as access tokens and personal file paths. Let the sender review, redact and preview the exact copy to send. Leave the original untouched and explain that detection can miss details.
+- Process files locally and send an ordinary attachment that other Haven clients can open. Extend the viewer to source code, configuration files and JSON.
