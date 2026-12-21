@@ -23,3 +23,11 @@ Make overlapping voices easier to follow on headphones. Give each caller a stabl
 - Compare the current mix, stereo seating and single-speaker focus using the same overlapping dialogue. Check that position changes are smooth, mute and volume controls still work and playback adds no extra buffering.
 
 Keep it optional and local. No recording, tracking, extra peer connections or server changes. Explore binaural rendering with head-related transfer functions (HRTFs) later.
+
+## Haven Rally
+
+**Park until Haven has a mobile app with reliable notifications.** The point is to hear when friends are ready while away from the computer. A desktop-only alert would miss that use case.
+
+- Choose **Notify me when…** on a voice channel. Ask for a headcount, a particular friend joining, a stream starting or the first person entering an empty room. Allow combinations such as “After 7 pm, when at least three people are in Gaming and James is there.”
+- Set an expiry such as one hour or this evening. Send one alert with **Join call**, **Remind me in 15 min** and **Dismiss**. Never join automatically.
+- Respect channel access and notification privacy. Avoid keeping an activity history. Verify how alerts would reach a backgrounded phone before deciding whether server support is needed.
