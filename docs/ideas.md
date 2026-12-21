@@ -145,3 +145,11 @@ Move a personalised Haven setup to a new PC or restore it after a reinstall. Exp
 - Flag missing microphones, headphones and unavailable shortcuts during import. Let the user remap them or skip those settings.
 - Offer automatic local snapshots before major configuration changes and a **Restore previous setup** action.
 - Exclude passwords, authentication tokens and private message keys from exports and snapshots. Only include plugin settings explicitly identified as safe to export. Keep everything local, with no cloud account or server changes.
+
+## Haven Dual Comms
+
+Stop friends hearing the same voice twice when a game has proximity chat. Bind the game’s push-to-talk key or mouse button in Haven and save a different binding for each game.
+
+- While held, pause outgoing microphone audio in Haven and show **Talking in-game** on the overlay. Optionally lower incoming call volume so game chat is easier to hear.
+- On release, remove only the temporary changes. Respect Haven’s current push-to-talk state, mute, deafen and any manual volume adjustments. A key release must never undo a manual mute.
+- Check that the game still receives the original input. Test lost key releases, focus changes and device disconnects. Keep this local without game injection, a virtual audio driver or server changes.
