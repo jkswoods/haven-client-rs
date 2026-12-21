@@ -126,3 +126,11 @@ Offer a short, guided microphone setup for each input device. Aim for about 30 s
 - Check for clipping, keyboard interference and quiet words getting cut off. Recommend input gain, noise suppression and voice activation sensitivity, with a short explanation of each change.
 - Let the user compare the same take with current and proposed settings through the call’s Opus codec. Keep the test private, process it locally and discard the recording afterwards.
 - Change settings only on **Apply**. Remember the approved profile for that microphone and restore it when the user switches back to the device.
+
+## Haven Game Mode
+
+Stay in voice while playing a game with a smaller CPU, memory and GPU footprint. Keep call quality, mute, push-to-talk, selected overlays, the soundboard wheel and active voice processing available. Keep controls accessible from the tray or a connected button board.
+
+- Suspend chat rendering, animated media, background rich previews and unused plugins. Release image caches and restore the interface on demand without dropping the call.
+- Investigate a separate voice process so a UI restart or crash need not disconnect a call. Keep the live mic state visible and give **Leave** and **Quit** unambiguous behaviour.
+- Benchmark against the normal client on representative gaming hardware. For a basic voice-only session, explore targets of under 50 MB total RAM, under 1% CPU and near-zero idle GPU use with overlays off. These are goals to test. Measure all Haven processes together and check audio quality, hotkeys and recovery under load.
