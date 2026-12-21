@@ -109,3 +109,12 @@ Browse, preview and install community creations from a catalogue inside Haven Na
 - Include themes, client plugins, soundboard and notification packs, voice presets, sticker collections, workspaces, automations and Stream Deck profiles.
 - Let creators publish collections that bring several components together. Show what will change, allow selective installation and let users restore their previous setup.
 - Keep executable plugins separate from passive assets. Review plugin code separately and require explicit approval before enabling a version, including when it comes in a collection. Never enable code by installing a theme or sound pack.
+
+## Haven Sampler
+
+Capture a short sound from a chosen game or application and turn it into a personal soundboard clip. Enable capture explicitly for that app, show a visible indicator and keep only a short rolling buffer in memory. A shortcut opens the recent audio in a compact editor.
+
+- Trim silence, preview privately and adjust speed, pitch, volume and effects. Explore optional speech isolation for clips with background music.
+- Save clips in a local library alongside server soundboards. Organise folders, export packs and assign clips directly to the soundboard wheel.
+- Allow playback in permitted calls without uploading the library to each server. Respect mute and soundboard permissions. Explore a separate route to Haven Virtual Microphone.
+- Clear the buffer when capture stops or the selected app closes. If the platform cannot isolate that app, never fall back to recording the whole desktop.
