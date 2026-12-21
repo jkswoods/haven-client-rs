@@ -57,3 +57,12 @@ Open a compact native composer over the current app with a configurable shortcut
 - Offer a desktop edge drop target for files and favourite conversations. Reuse the screenshot editor for region capture and annotation. Hold a shortcut to record a voice note, then release to preview.
 - Let the user confirm the recipient and attachment before sending. Respect Streamer Mode, channel permissions and the usual encrypted DM path.
 - Keep the overlay temporary and avoid clipboard monitoring. Use the existing Haven messaging protocol without server changes.
+
+## Haven Studio
+
+Design a theme directly on the running client. In **Design Mode**, click a panel or message to edit its appearance, drag panels to rearrange them and preview changes immediately. Allow undo and a full reset.
+
+- Customise colours, gradients, backgrounds, transparency, blur, shadows, corner radius, fonts, icons, spacing, sidebar position and message bubbles. Offer performance controls for animated backgrounds and optional per-server themes.
+- **Generate from wallpaper** creates a coordinated palette locally from a chosen image. Check text contrast against the resulting backgrounds and let the user adjust the accents.
+- Share a portable, data-only theme as a normal chat attachment. A native preview card lets the recipient hold to try it across their client. Releasing restores the previous appearance. Only an explicit **Install theme** keeps it.
+- Keep theme files separate from executable plugins. Support the existing Haven theme format where possible and require no server changes.
