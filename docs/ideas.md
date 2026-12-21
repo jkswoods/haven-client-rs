@@ -101,3 +101,11 @@ Build local rules with a visual **When → If → Then** editor. Pick an event, 
 - Explore headset changes, friends joining voice, keywords in incoming messages and Steam links as triggers. Useful actions include switching devices, playing a local cue, showing a notification and saving a message to a collection.
 - Include templates, import and export, and a local history explaining which rules ran and why. Let people review imported rules before enabling them.
 - Use predefined actions without arbitrary scripts, new network connections or Haven server changes. Keep message contents out of the rule history.
+
+## Haven Workshop
+
+Browse, preview and install community creations from a catalogue inside Haven Native. Start with a public GitHub-hosted catalogue and review submissions through pull requests. Keep it independent of individual Haven servers.
+
+- Include themes, client plugins, soundboard and notification packs, voice presets, sticker collections, workspaces, automations and Stream Deck profiles.
+- Let creators publish collections that bring several components together. Show what will change, allow selective installation and let users restore their previous setup.
+- Keep executable plugins separate from passive assets. Review plugin code separately and require explicit approval before enabling a version, including when it comes in a collection. Never enable code by installing a theme or sound pack.
