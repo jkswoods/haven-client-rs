@@ -136,3 +136,12 @@ Stay in voice while playing a game with a smaller CPU, memory and GPU footprint.
 - Suspend chat rendering, animated media, background rich previews and unused plugins. Release image caches and restore the interface on demand without dropping the call.
 - Investigate a separate voice process so a UI restart or crash need not disconnect a call. Keep the live mic state visible and give **Leave** and **Quit** unambiguous behaviour.
 - Benchmark against the normal client on representative gaming hardware. For a basic voice-only session, explore targets of under 50 MB total RAM, under 1% CPU and near-zero idle GPU use with overlays off. These are goals to test. Measure all Haven processes together and check audio quality, hotkeys and recovery under load.
+
+## Haven Passport
+
+Move a personalised Haven setup to a new PC or restore it after a reinstall. Export selected settings to a single portable `.haven` file and preview the changes before applying them.
+
+- Include themes, layouts, soundboard folders, favourites, wheel assignments, voice settings and effects, keybinds, notification preferences and supported plugin settings.
+- Flag missing microphones, headphones and unavailable shortcuts during import. Let the user remap them or skip those settings.
+- Offer automatic local snapshots before major configuration changes and a **Restore previous setup** action.
+- Exclude passwords, authentication tokens and private message keys from exports and snapshots. Only include plugin settings explicitly identified as safe to export. Keep everything local, with no cloud account or server changes.
