@@ -1,0 +1,174 @@
+use super::*;
+
+#[test]
+fn fresh_installs_skip_the_guide_and_upgrades_show_it_once() {
+    let root = configuration().join("new-install");
+    let launch = |v: &str| upgraded(&root, &Version::parse(v).unwrap()).unwrap();
+    assert!(!launch("0.0.2-alpha.9"));
+    fs::write(root.join("voice.json"), "{}").unwrap();
+    assert!(!launch("0.0.2-alpha.9"));
+    assert!(launch("0.0.2-alpha.10"));
+    assert!(!launch("0.0.2-alpha.10+rebuild"));
+    assert!(!launch("0.0.2-alpha.8"));
+    assert!(!launch("0.0.2-alpha.10"));
+    assert!(launch("0.0.2"));
+    assert!(!launch("0.0.2"));
+}
+
+#[test]
+fn upgrades_from_before_the_marker_do_not_read_server_data() {
+    for (n, file) in ["servers.json", "server", "voice.json", "updates.json"]
+        .iter()
+        .enumerate()
+    {
+        let root = configuration().join(format!("upgrade-install-{n}"));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(file), [0xff]).unwrap();
+        if n == 1 {
+            fs::write(root.join(MARKER), "bad marker").unwrap();
+        }
+        assert!(Guide::on_launch(&root).visible);
+        assert_eq!(fs::read_to_string(root.join(MARKER)).unwrap(), VERSION);
+        assert!(!Guide::on_launch(&root).visible);
+    }
+}
+
+#[test]
+fn every_highlight_has_a_valid_local_image_and_instructions() {
+    assert_eq!(
+        VERSION, "0.0.2-alpha.9",
+        "review the What's new stories for this release"
+    );
+    for story in STORIES {
+        assert!(!story.summary.is_empty() && !story.how.is_empty());
+        let [x, y, right, bottom] = story.focus;
+        assert!(0. <= x && x < right && right <= 1.);
+        assert!(0. <= y && y < bottom && bottom <= 1.);
+        let image = crate::media::decode(story.screenshot, 1400).unwrap();
+        assert_eq!(image.len(), 1);
+        assert!(image[0].0.width() > 320);
+    }
+}
+
+struct Window {
+    ctx: eg::Context,
+    guide: Guide,
+    size: eg::Vec2,
+    action: Option<Action>,
+    voice: bool,
+}
+impl Window {
+    fn new(size: eg::Vec2) -> Self {
+        let ctx = eg::Context::default();
+        crate::theme::fonts(&ctx);
+        Palette::default().apply(&ctx);
+        let mut guide = Guide::default();
+        guide.open();
+        Self {
+            ctx,
+            guide,
+            size,
+            action: None,
+            voice: true,
+        }
+    }
+    fn frame(&mut self, events: Vec<eg::Event>) -> eg::FullOutput {
+        self.ctx.run_ui(
+            eg::RawInput {
+                screen_rect: Some(eg::Rect::from_min_size(eg::Pos2::ZERO, self.size)),
+                focused: true,
+                events,
+                ..Default::default()
+            },
+            |root| {
+                if let Some(action) = self.guide.show(root.ctx(), Palette::default(), self.voice) {
+                    self.action = Some(action);
+                }
+            },
+        )
+    }
+    fn key(&mut self, key: eg::Key) {
+        for pressed in [true, false] {
+            self.frame(vec![eg::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            }]);
+        }
+    }
+    fn label(&mut self, name: &str) -> Option<eg::Pos2> {
+        self.frame(vec![]);
+        self.frame(vec![]).shapes.iter().find_map(|s| {
+            if let eg::Shape::Text(t) = &s.shape {
+                if t.galley.text() == name {
+                    let center = t.pos + t.galley.size() * 0.5;
+                    assert!(s.clip_rect.contains(center), "{name} was clipped");
+                    return Some(center);
+                }
+            }
+            None
+        })
+    }
+    fn click(&mut self, name: &str) {
+        let pos = self.label(name).unwrap_or_else(|| panic!("missing {name}"));
+        self.click_pos(pos);
+    }
+    fn click_pos(&mut self, pos: eg::Pos2) {
+        for pressed in [true, false] {
+            self.frame(vec![
+                eg::Event::PointerMoved(pos),
+                eg::Event::PointerButton {
+                    pos,
+                    button: eg::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+    }
+}
+
+#[test]
+fn navigate_zoom_and_dismiss_in_both_window_sizes() {
+    for (size, tab) in [
+        (eg::vec2(850., 626.), "Voice effects"),
+        (eg::vec2(520., 480.), "Effects"),
+    ] {
+        let mut f = Window::new(size);
+        assert!(f.label("What’s new").is_some());
+        let texture = f.guide.texture.as_ref().unwrap().id();
+        f.click_pos(eg::pos2(size.x * 0.61, size.y * 0.50));
+        assert!(f.guide.enlarged);
+        assert_eq!(f.guide.texture.as_ref().unwrap().id(), texture);
+        f.key(eg::Key::Escape);
+        assert!(f.guide.visible && !f.guide.enlarged);
+        f.click(tab);
+        assert_eq!(f.guide.index, 1, "could not select {tab} at {size:?}");
+        f.key(eg::Key::ArrowLeft);
+        assert_eq!(f.guide.index, 0);
+        f.key(eg::Key::ArrowRight);
+        f.click("Next");
+        assert_eq!(f.guide.index, 2);
+        f.click("Next");
+        f.click("Done");
+        assert!(!f.guide.visible && f.guide.texture.is_none());
+        assert_eq!(f.action, None);
+        f.guide.open();
+        f.click("Open Soundcheck");
+        assert_eq!(f.action, Some(Action::Soundcheck));
+        assert!(!f.guide.visible);
+    }
+}
+
+#[test]
+fn guide_respects_unavailable_settings_and_escape() {
+    let mut f = Window::new(eg::vec2(520., 480.));
+    f.voice = false;
+    assert!(f.label("Open Soundcheck").is_none());
+    f.click("Next");
+    assert!(f.label("Open effects").is_none());
+    f.key(eg::Key::Escape);
+    assert!(!f.guide.visible);
+}

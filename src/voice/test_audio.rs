@@ -51,6 +51,7 @@ enum Source {
     Compare,
     Monitor,
     Replay(Take),
+    Soundcheck(super::soundcheck::Preview),
 }
 
 pub struct Test {
@@ -111,6 +112,14 @@ impl Test {
     }
     pub fn monitor(devices: Devices, volume: u32, call: Option<&super::Voice>) -> Self {
         Self::begin(Source::Monitor, devices, volume, call)
+    }
+    pub fn soundcheck(
+        preview: super::soundcheck::Preview,
+        devices: Devices,
+        volume: u32,
+        call: Option<&super::Voice>,
+    ) -> Self {
+        Self::begin(Source::Soundcheck(preview), devices, volume, call)
     }
     fn begin(source: Source, devices: Devices, volume: u32, call: Option<&super::Voice>) -> Self {
         let controls = Arc::new(Controls::default());
@@ -283,6 +292,8 @@ fn run(
         recording.store(false, Relaxed);
     } else if let Source::Replay(take) = source {
         pcm = take.render(controls);
+    } else if let Source::Soundcheck(samples) = source {
+        pcm.extend_from_slice(&samples);
     } else {
         pcm = chime()
     }

@@ -1,6 +1,6 @@
 # Haven Native ideas
 
-These ideas are parked for later. They have no release date.
+Unless marked as shipped, these ideas are parked for later and have no release date.
 
 In Codex, use [`$haven-ideas`](../.agents/skills/haven-ideas/SKILL.md) in this repository for one pitch at a time. Say “next” to skip or “note that down, next idea” to save it and keep going.
 
@@ -122,6 +122,8 @@ Capture a short sound from a chosen game or application and turn it into a perso
 - Clear the buffer when capture stops or the selected app closes. If the platform cannot isolate that app, never fall back to recording the whole desktop.
 
 ## Haven Soundcheck
+
+**Shipped in alpha.9** · [Setup, privacy and screenshots](../README.md#soundcheck)
 
 Offer a short, guided microphone setup for each input device. Aim for about 30 seconds. Measure room noise during a quiet pause, then ask for normal speech, typing while speaking and a change from quiet to loud speech.
 

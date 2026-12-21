@@ -15,6 +15,12 @@ enum Page {
     Updates,
     Server(Section),
 }
+fn soundcheck_search(query: &str) -> bool {
+    matches!(
+        query,
+        "soundcheck" | "sound check" | "calibrate" | "calibration" | "mic setup"
+    )
+}
 fn mute_search(query: &str) -> bool {
     matches!(
         query,
@@ -110,7 +116,7 @@ impl Page {
                     && app.access_rights.permits(section)
                     && (section != Section::Sounds || app.addons.wheel())
             }
-            Self::Account | Self::Voice => app.connected,
+            Self::Account => app.connected,
             _ => true,
         }
     }
@@ -123,13 +129,13 @@ impl Page {
         }
         let (label, _, hint) = self.info();
         match self{
-            Self::Voice if effect_search(query) || mute_search(query) => true,
+            Self::Voice if effect_search(query) || mute_search(query) || soundcheck_search(query) => true,
             Self::Server(section)=>section.matches(query,&app.access_rights)||app.nav.server.to_lowercase().contains(query),
             _=>[label,hint,match self{
                 Self::Account=>"add server sign out profile status account appearance themes extensions privacy plugins security encryption keys passwords",
                 Self::Chat=>"privacy delay undo send message screenshot streamer mode collections reminders link preview cards steam youtube tiktok github maps dictionary twitch spotify x twitter reddit workshop",
-                Self::Updates=>"start at login login items start up startup autostart sign in launch automatically boot download install releases",
-                Self::Voice=>"device krisp suppression voice changer filter volume gain mic test sound output balance soundboard ducking deafen headset disconnect call health latency jitter packet loss connection ping",
+                Self::Updates=>"start at login login items start up startup autostart sign in launch automatically boot download install releases what's new what’s new whats new release notes changelog",
+                Self::Voice=>"device krisp suppression voice changer filter volume gain mic test soundcheck sound check calibrate calibration output balance soundboard ducking deafen headset disconnect call health latency jitter packet loss connection ping",
                 Self::Notifications=>"sounds mute volume cue preview elevenlabs tts speech aloud",
                 Self::Game=>"games game overlay people highlight speaker mini panel transparency window tray",
                 Self::Shortcuts=>"keybind binding record shortcut soundboard wheel mouse key combination",
@@ -158,6 +164,7 @@ enum Destination {
     Keys,
     Soundboard,
     Wheel,
+    News,
 }
 #[derive(Default)]
 pub(super) struct Dialog {
@@ -169,7 +176,7 @@ pub(super) struct Dialog {
     reset_scroll: bool,
     startup: super::startup::Startup,
 }
-fn region(ui: &mut eg::Ui, rect: eg::Rect, id: &str) -> eg::Ui {
+pub(super) fn region(ui: &mut eg::Ui, rect: eg::Rect, id: &str) -> eg::Ui {
     let mut child = ui.new_child(
         eg::UiBuilder::new()
             .id_salt(id)
@@ -578,7 +585,10 @@ impl Desktop {
             if page == self.options.page && self.options.live {
                 if page == Page::Voice {
                     let query = self.options.search.trim().to_lowercase();
-                    if effect_search(&query) {
+                    if soundcheck_search(&query) {
+                        self.active.open_soundcheck();
+                        self.options.reset_scroll = true;
+                    } else if effect_search(&query) {
                         self.active.open_voice_effects();
                         self.options.reset_scroll = true;
                     } else if mute_search(&query) {
@@ -615,6 +625,8 @@ impl Desktop {
                     )
                 {
                     self.active.open_call_health();
+                } else if soundcheck_search(&query) {
+                    self.active.open_soundcheck();
                 } else if mute_search(&query) {
                     self.active.open_input_mode();
                 } else if effect_search(&query) {
@@ -650,6 +662,7 @@ impl Desktop {
                 Destination::Add => self.open_join(),
                 Destination::Soundboard => self.active.board.open_list(),
                 Destination::Wheel => self.active.board.open_wheel_settings(),
+                Destination::News => self.news.open(),
                 _ => {}
             }
         }
@@ -677,6 +690,20 @@ impl Desktop {
             Page::Game => self.game.settings(ui, p, &self.active),
             Page::Shortcuts => return shortcuts(ui, p, &self.active),
             Page::Updates => {
+                if w::labeled(
+                    ui,
+                    p,
+                    i::SPARKLES,
+                    "What’s new",
+                    false,
+                    ui.available_width(),
+                    37.,
+                )
+                .clicked()
+                {
+                    return Some(Destination::News);
+                }
+                ui.add_space(6.);
                 self.options.startup.page(ui, p);
                 ui.add_space(12.);
                 w::caption(ui, p, "Updates");
@@ -839,7 +866,12 @@ impl Desktop {
                     content.disable();
                 }
                 let mut scroll = eg::ScrollArea::vertical()
-                    .id_salt(("settings-page", page, self.active.session_id))
+                    .id_salt((
+                        "settings-page",
+                        page,
+                        self.active.session_id,
+                        self.active.devices.in_soundcheck(),
+                    ))
                     .auto_shrink([false, false]);
                 if std::mem::take(&mut self.options.reset_scroll) {
                     scroll = scroll.vertical_scroll_offset(0.);
@@ -866,6 +898,18 @@ impl Desktop {
             self.destination(ctx, dest, confirmed);
         }
     }
+
+    pub(super) fn show_release_guide(&mut self, ctx: &eg::Context, p: Palette) {
+        if let Some(action) = self.news.show(ctx, p, Page::Voice.visible(&self.active)) {
+            self.options.search.clear();
+            match action {
+                news::Action::Soundcheck => self.active.open_soundcheck(),
+                news::Action::Effects => self.active.open_voice_effects(),
+                news::Action::Input => self.active.open_input_mode(),
+            }
+            self.destination(ctx, Destination::Page(Page::Voice), false);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -885,10 +929,92 @@ mod tests {
                 "startup",
                 "autostart",
                 "updates",
+                "what's new",
+                "what’s new",
+                "release notes",
             ] {
                 assert!(Page::Updates.matches(&app, search));
             }
         }
+    }
+    #[test]
+    fn soundcheck_search_is_available_before_sign_in() {
+        let app = App::default();
+        for search in ["soundcheck", "sound check", "calibration", "mic setup"] {
+            assert!(Page::Voice.matches(&app, search));
+            assert!(soundcheck_search(search));
+        }
+        assert!(!Page::Account.visible(&app));
+        assert!(!app.devices.in_soundcheck());
+    }
+    #[test]
+    fn release_shortcut_opens_the_intro_and_cancel_returns_to_devices() {
+        let ctx = eg::Context::default();
+        crate::theme::fonts(&ctx);
+        let p = Palette::default();
+        p.apply(&ctx);
+        let icon = ctx.load_texture(
+            "icon",
+            eg::ColorImage::filled([2, 2], C::WHITE),
+            Default::default(),
+        );
+        let mut desktop = Desktop::new(icon.clone(), icon);
+        desktop.active.connected = false;
+        let before = desktop.active.devices.devices.clone();
+        desktop.destination(&ctx, Destination::News, false);
+        let mut paint = |events| {
+            ctx.run_ui(
+                eg::RawInput {
+                    screen_rect: Some(eg::Rect::from_min_size(
+                        eg::Pos2::ZERO,
+                        eg::vec2(850., 626.),
+                    )),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |_| {
+                    desktop.show_options(&ctx, p);
+                    desktop.show_release_guide(&ctx, p);
+                },
+            )
+        };
+        for label in ["Open Soundcheck", "Cancel"] {
+            paint(vec![]);
+            paint(vec![]);
+            let output = paint(vec![]);
+            let find = |s: &str| {
+                output.shapes.iter().find_map(|shape| {
+                    if let eg::Shape::Text(t) = &shape.shape {
+                        if t.galley.text() == s {
+                            return Some(t.pos + t.galley.size() * 0.5);
+                        }
+                    }
+                    None
+                })
+            };
+            if label == "Cancel" {
+                assert!(
+                    find("Start Soundcheck").is_some(),
+                    "the guide must not start a recording"
+                );
+            }
+            let pos = find(label).unwrap_or_else(|| panic!("missing {label}"));
+            for pressed in [true, false] {
+                paint(vec![
+                    eg::Event::PointerMoved(pos),
+                    eg::Event::PointerButton {
+                        pos,
+                        button: eg::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]);
+            }
+        }
+        assert!(desktop.options.page == Page::Voice && desktop.settings);
+        assert!(!desktop.active.devices.in_soundcheck());
+        assert!(before == desktop.active.devices.devices);
     }
     #[test]
     fn streaming_hides_account_and_server_pages_even_for_owners() {

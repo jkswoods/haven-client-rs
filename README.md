@@ -2,11 +2,11 @@
 
 An independent desktop client for self-hosted Haven. Rust and egui draw the native interface. The client connects directly to Haven over HTTPS and Socket.IO. It uses WebRTC and Opus for voice. No Electron, browser or system WebView is required.
 
-**[Download Haven Native 0.0.2-alpha.8](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.8)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
+**[Download Haven Native 0.0.2-alpha.9](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.9)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
 
-**New in alpha.8** · Check [call health](#call-quality), browse [shared media](#browse-shared-media), organise [soundboard folders](#soundboard-in-calls-and-games) and explore [interactive previews for eleven sites](docs/link-previews.md). You can also [start Haven at login](#start-at-login). No server changes are needed.
+**New in alpha.9** · [Tune your microphone](#soundcheck) with a private recording, try [local neural voices](#voice-changer) and turn on a [reminder when you speak while muted](#call-quality). [Browser screen shares](#screen-sharing) now recover from a stalled picture and support separate game audio.
 
-**In development after alpha.8** · The source build includes [browser screen share fixes](#screen-sharing), [local neural voices and experimental Scouser pronunciation](#voice-changer) and an [optional reminder when you speak while muted](#call-quality).
+After an update, [What’s new](#whats-new) shows screenshots and shortcuts to the new controls. All these features work with your existing Haven server.
 
 ![Haven Native showing the server sidebar, a channel with a shared photo, emoji and the member list](docs/preview.png)
 
@@ -16,12 +16,12 @@ An independent desktop client for self-hosted Haven. Rust and egui draw the nati
 
 | System | Installer or disk image | Portable or unpacked build |
 | --- | --- | --- |
-| Windows x64 | [Setup](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-Windows-x64-Setup.exe) | [Portable EXE](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-Windows-x64.exe) |
-| Mac with Apple silicon | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-macOS-arm64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-macOS-arm64.zip) |
-| Mac with Intel | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-macOS-x86_64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-macOS-x86_64.zip) |
-| Linux x86-64 | [Debian package](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-Linux-x86_64.deb) | [Tarball](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/Haven-Native-Linux-x86_64.tar.gz) |
+| Windows x64 | [Setup](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.9/Haven-Native-Windows-x64-Setup.exe) | [Portable EXE](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.9/Haven-Native-Windows-x64.exe) |
+| Mac with Apple silicon | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.9/Haven-Native-macOS-arm64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.9/Haven-Native-macOS-arm64.zip) |
+| Mac with Intel | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.9/Haven-Native-macOS-x86_64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.9/Haven-Native-macOS-x86_64.zip) |
+| Linux x86-64 | [Debian package](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.9/Haven-Native-Linux-x86_64.deb) | [Tarball](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.9/Haven-Native-Linux-x86_64.tar.gz) |
 
-The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare the file’s SHA-256 digest with the [published checksums](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.8/SHA256SUMS.txt). Linux builds target Ubuntu 24.04 and compatible distributions.
+The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare the file’s SHA-256 digest with the [published checksums](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.9/SHA256SUMS.txt). Linux builds target Ubuntu 24.04 and compatible distributions.
 
 On Windows, run **Setup** to add Haven Native to the Start menu and create an optional desktop shortcut. The portable EXE runs directly from a writable folder. On macOS, drag the app out of the disk image before opening it.
 
@@ -43,6 +43,14 @@ Open the gear beside your name or press **Ctrl+,** (**⌘+,** on macOS). Search 
 - Review pending settings before saving. If your permissions change, the client clears the affected controls and reloads your access. Keep the stock Haven admin interface available for tasks outside the native controls.
 
 The Haven icon in the system tray, or menu bar on macOS, restores a minimised window. In a call, its menu also offers mute, deafen, stop sharing and leave. Linux needs a desktop that displays StatusNotifier items.
+
+### What’s new
+
+Haven opens **What’s new** once when you launch a newer version. Use **Next** or the left and right arrow keys to browse. Select a screenshot to enlarge it. **Esc** returns to the guide or closes it. The shortcuts open the relevant settings without starting a recording.
+
+On a fresh install, or to revisit the guide, choose **Settings → Startup & updates → What’s new**. The screenshots and instructions are built into the app and work offline.
+
+<img src="docs/whats-new.png" width="760" alt="What’s new in Haven Native with four highlights, an expandable Soundcheck screenshot, instructions and an Open Soundcheck button" />
 
 ### Start at login
 
@@ -210,6 +218,19 @@ Haven retries when a share starts without a picture. Choose **Retry video** to r
 
 The sender targets up to 720p at 15 frames per second. Select **High detail** for up to 1080p. Capture uses the Windows system picker, the macOS 14+ sharing picker or the Linux desktop portal with PipeWire. [See the viewer in a native call](docs/screen.png).
 
+## Soundcheck
+
+Open **Settings → Voice & audio → Devices**, select your microphone and choose **Soundcheck**. You can also search settings for **sound check**. Use headphones if you’re in a call. **Mute and start** keeps your call mic muted during the check and afterwards until you unmute.
+
+1. Choose **Start Soundcheck**. Over 27 seconds, pause for room noise, read a line, type a few words, speak while typing, then speak softly and a little louder. Skip the typing if you don’t use a keyboard.
+2. Check the room, voice and peak levels. If the mic clipped, lower its hardware gain or move back and choose **Try again**. The suggestions explain changes to input volume, noise suppression and the voice threshold. Push to talk keeps its key and threshold.
+3. Play **Current** and **Suggested**. Both use the same five short excerpts through the call’s Opus codec with voice effects off. Listen for key taps and the start of quiet words.
+4. Choose **Apply** to save the suggested settings for this microphone. With voice activity, this sets a measured, fixed threshold. **Cancel** leaves your tuning alone. **Forget** in Devices restores the settings you used before calibration.
+
+<img src="docs/soundcheck-start.png" width="48%" alt="The private Soundcheck setup and Start button" /> <img src="docs/soundcheck-results.png" width="48%" alt="A Soundcheck result with mic levels, three suggestions, two playback buttons and Apply" />
+
+The check runs locally. No recording is sent to a server or saved to disk. Closing Soundcheck or trying again discards the take. Haven recognises the microphone by the name your system reports, including when selected through **System default**. Two devices with the same name share a profile. If you only want a quick playback outside a call, choose **4 s mic test** in Devices.
+
 ## Voice changer
 
 Right-click the mic beside your name to switch effects or choose **Off**. For a private preview, choose **Adjust and test** or go to **Settings → Voice & audio → Effects**. You can also search settings for a preset by name or click the active effect in a call.
@@ -339,9 +360,9 @@ Private conversations use local search over loaded messages. Public links and re
 
 ## Updating
 
-Open **Settings → Startup & updates** in alpha.8, **Settings → Updates** in alpha.5 through alpha.7 or **Updates** in alpha.2 through alpha.4. Enable **Include pre-releases** and choose **Check for updates**. If automatic downloads are off, choose **Download update**. Automatic checks contact GitHub at startup and every six hours.
+Open **Settings → Startup & updates** in alpha.8 and later, **Settings → Updates** in alpha.5 through alpha.7 or **Updates** in alpha.2 through alpha.4. Enable **Include pre-releases** and choose **Check for updates**. If automatic downloads are off, choose **Download update**. Automatic checks contact GitHub at startup and every six hours.
 
-For older versions, [download the build for your system](#choose-a-build) and install it manually once. If you already have alpha.8 from GitHub Actions or a local build, download the release directly. The updater skips builds with the same version number.
+For older versions, [download the build for your system](#choose-a-build) and install it manually once. If you already have alpha.9 from GitHub Actions or a local build, download the release directly. The updater skips builds with the same version number.
 
 **Install and restart** verifies the signed manifest, version, platform, size and SHA-256 digest, then tests the new executable before replacing the old one. Finish any calls and save drafts before restarting. Use a writable app folder on macOS, the per-user installation or portable executable on Windows, or a writable binary on Linux. For managed Linux installations, download and install the new package from Releases.
 
@@ -398,6 +419,8 @@ The [live tests](src/loopback.rs) are opt-in. Use only a disposable loopback Hav
 See the [Rust checks](.github/workflows/checks.yml) for the separate Chrome media, Haven message, private session bus, credential store and audio mixer tests. For the message test, install Node.js, set `HAVEN_E2E_JS` to a trusted absolute path to Haven’s `public/js/e2e.js` beside `e2e-group.js` and run `cargo test --locked webcrypto_interop -- --ignored`. Chrome and Node.js are test tools only.
 
 ### Releasing
+
+Update the stories in `src/desktop/news.rs`, their local screenshots and the reviewed version in `src/desktop/news/tests.rs` alongside the package version. Check the guide at both window sizes and use only sample data in screenshots.
 
 Pushing a `v` tag matching the package version builds and tests four targets. The workflow publishes eight packages, checksums, third-party notices, `updates.json` and its Ed25519 signature together on GitHub Releases. Only the signing step receives the repository secret `HAVEN_RELEASE_SIGNING_KEY`. Forks need their own signing key and public key, and their own release URLs in `src/updates/release.rs`. Prerelease versions are marked as such. A manual workflow run only creates build artifacts.
 

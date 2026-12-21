@@ -1,6 +1,6 @@
 [package]
 name = "haven-native"
-version = "0.0.2-alpha.8"
+version = "0.0.2-alpha.9"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
@@ -100,6 +100,11 @@ debug-assertions = false
 opt-level = 3
 
 [profile.dev.package.fast_image_resize]
+opt-level = 3
+
+# Soundcheck runs up to several passes over a 27-second take. Keep the
+# microphone denoiser close to call speed in development builds too.
+[profile.dev.package.nnnoiseless]
 opt-level = 3
 
 [profile.release]

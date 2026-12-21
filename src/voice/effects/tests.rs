@@ -247,17 +247,16 @@ fn broad_scouser_keeps_the_phrase_recognisable_through_call_audio() {
         push: true,
         ..Default::default()
     };
-    controls.hold(true);
     let mut mic = Processor::default();
-    let mut encoder =
-        opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip).unwrap();
-    encoder.set_inband_fec(true).unwrap();
-    encoder.set_packet_loss_perc(8).unwrap();
+    let mut encoder = crate::voice::call_encoder().unwrap();
     encoder.set_bitrate(opus::Bitrate::Bits(48_000)).unwrap();
     let mut decoder = opus::Decoder::new(RATE, opus::Channels::Mono).unwrap();
     let original = words::tests::reference_sentence();
     let mut received = Vec::with_capacity(original.len());
     for mut block in original.as_chunks::<FRAME>().0.iter().copied() {
+        // The UI renews push-to-talk while the key is down. A single
+        // press expires after 280 ms on slower debug or CI builds.
+        controls.hold(true);
         mic.render(&mut block, &controls, false);
         let packet = encoder.encode_vec_float(&block, 1500).unwrap();
         let len = decoder.decode_float(&packet, &mut block, false).unwrap();

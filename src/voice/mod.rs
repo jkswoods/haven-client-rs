@@ -17,6 +17,7 @@ pub mod process;
 mod reception;
 pub mod recording;
 pub mod screen;
+pub mod soundcheck;
 pub mod test_audio;
 pub mod words;
 use crate::{
@@ -36,6 +37,13 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
+
+fn call_encoder() -> opus::Result<opus::Encoder> {
+    let mut encoder = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip)?;
+    let _ = encoder.set_inband_fec(true);
+    let _ = encoder.set_packet_loss_perc(8);
+    Ok(encoder)
+}
 
 #[derive(Clone)]
 struct Wire {
@@ -445,10 +453,7 @@ impl Worker {
             simulation,
             self.video.sink,
         );
-        let mut encoder = opus::Encoder::new(RATE, opus::Channels::Mono, opus::Application::Voip)
-            .map_err(|_| "Opus could not start.")?;
-        let _ = encoder.set_inband_fec(true);
-        let _ = encoder.set_packet_loss_perc(8);
+        let mut encoder = call_encoder().map_err(|_| "Opus could not start.")?;
         let mut joined = false;
         let mut muted = self.audio.reminder.detector();
         let (capture, mut frames) = mpsc::channel::<Block>(5);

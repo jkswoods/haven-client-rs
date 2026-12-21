@@ -3,6 +3,7 @@ mod health;
 #[cfg(feature = "preview-examples")]
 pub(crate) use health::example as example_health;
 mod more;
+mod soundcheck;
 use crate::{
     configuration, eg, flag, icons as i, s,
     theme::{bold, Palette},
@@ -11,12 +12,16 @@ use crate::{
 };
 pub(crate) use more::{CallAction, CallMenu};
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "preview-examples")]
+pub(crate) use soundcheck::example_capture as example_soundcheck;
 use std::{fs, sync::atomic::Ordering::Relaxed, time::Duration};
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(default)]
 struct Saved {
     devices: Devices,
+    #[serde(skip_serializing_if = "soundcheck::Profiles::empty")]
+    profiles: soundcheck::Profiles,
     volume: u32,
     key: String,
     global_key: Option<u8>,
@@ -25,6 +30,7 @@ impl Default for Saved {
     fn default() -> Self {
         Self {
             devices: Devices::default(),
+            profiles: Default::default(),
             volume: 100,
             key: "F8".into(),
             global_key: None,
@@ -50,6 +56,8 @@ impl Saved {
 }
 pub struct CallSettings {
     pub devices: Devices,
+    profiles: soundcheck::Profiles,
+    soundcheck: Option<soundcheck::Panel>,
     volume: u32,
     key: String,
     pub global_key: Option<u8>,
@@ -68,9 +76,12 @@ pub struct CallSettings {
 }
 impl Default for CallSettings {
     fn default() -> Self {
-        let v = Saved::load();
+        let mut v = Saved::load();
+        v.profiles.restore(&mut v.devices);
         Self {
             devices: v.devices,
+            profiles: v.profiles,
+            soundcheck: None,
             volume: v.volume,
             key: v.key,
             global_key: v.global_key,
@@ -235,6 +246,7 @@ impl CallSettings {
     fn value(&self) -> Saved {
         Saved {
             devices: self.devices.clone(),
+            profiles: self.profiles.clone(),
             volume: self.volume,
             key: self.key.clone(),
             global_key: self.global_key,
@@ -250,12 +262,13 @@ impl CallSettings {
     }
     pub fn save(&mut self) {
         self.dirty = false;
+        self.profiles.update(self.devices.input);
         if fs::create_dir_all(configuration())
             .and_then(|_| {
-                fs::write(
-                    configuration().join("voice.json"),
-                    serde_json::to_vec(&self.value())?,
-                )
+                let file = configuration().join("voice.json");
+                let temp = file.with_extension(format!("{}.tmp", std::process::id()));
+                fs::write(&temp, serde_json::to_vec(&self.value())?)?;
+                fs::rename(temp, file)
             })
             .is_err()
         {
@@ -263,6 +276,7 @@ impl CallSettings {
         }
     }
     fn clear_test(&mut self) {
+        self.soundcheck = None;
         self.test = None;
         self.take = None;
     }
@@ -397,31 +411,8 @@ impl CallSettings {
                     }
                 });
                 ui.ctx().request_repaint_after(Duration::from_millis(45));
-            } else if call.is_none() && !another_call {
-                if w::labeled(
-                    ui,
-                    p,
-                    i::AUDIO_LINES,
-                    "Record 4 seconds and play back",
-                    false,
-                    ui.available_width(),
-                    36.,
-                )
-                .clicked()
-                {
-                    self.note.clear();
-                    self.test = Some(test_audio::Test::start(
-                        true,
-                        self.devices.clone(),
-                        self.volume,
-                        call,
-                    ));
-                }
-                ui.label(
-                    R::new("The recording stays in memory and is discarded after playback.")
-                        .size(12.)
-                        .color(p.muted),
-                );
+            } else if !another_call {
+                self.mic_tests(ui, p, call);
             }
             w::hand(ui.checkbox(
                 &mut self.devices.join_muted,
@@ -1065,6 +1056,11 @@ impl App {
         let ctx = ui.ctx().clone();
         let prefs = &mut self.devices;
         let call = self.call.as_ref();
+        if prefs.soundcheck.is_some() {
+            let other_input = self.nav.other_voice || self.board.recording() || self.note.is_some();
+            prefs.soundcheck_page(ui, p, call, other_input);
+            return;
+        }
         let mut before = prefs.value();
         if let Some(take) = prefs.test.as_ref().and_then(|t| t.take.try_recv().ok()) {
             prefs.take = Some(take);
@@ -1161,6 +1157,9 @@ impl App {
             prefs.refresh();
             prefs.note.clear();
         }
+        if before.devices.mic != prefs.devices.mic || refresh {
+            prefs.profiles.restore(&mut prefs.devices);
+        }
         let after = prefs.value();
         if before != after || refresh {
             // Voice effects live only in memory. Dragging the pitch or
@@ -1213,9 +1212,15 @@ impl App {
         self.devices.tab = 2;
     }
     pub fn open_voice(&mut self) {
+        self.devices.soundcheck = None;
         self.devices.open = true;
         self.devices.refresh();
+        self.devices.profiles.restore(&mut self.devices.devices);
         self.devices.note.clear();
+    }
+    pub fn open_soundcheck(&mut self) {
+        self.open_audio_devices();
+        self.devices.begin_soundcheck();
     }
     pub fn join_voice(&mut self) {
         if self.call.is_some()
@@ -1231,6 +1236,7 @@ impl App {
         if let Some(tx) = self.tx.clone() {
             self.status.clear();
             self.devices.close();
+            self.devices.profiles.restore(&mut self.devices.devices);
             self.call = Some(Voice::start(
                 self.host.clone(),
                 self.token.clone(),

@@ -17,6 +17,7 @@ use std::{
 
 struct Gallery {
     app: App,
+    news: crate::desktop::Guide,
     page: usize,
     frame: usize,
     cases: Vec<Value>,
@@ -54,7 +55,20 @@ impl Gallery {
             return;
         }
         match s(&case, "screen") {
-            "health" | "startup" => return,
+            "whats-new" => {
+                self.news = crate::desktop::Guide::example(
+                    case["index"].as_u64().unwrap_or_default() as usize,
+                    case["zoom"] == true,
+                );
+                return;
+            }
+            "health" | "startup" | "mic-capture" => return,
+            "soundcheck" | "soundcheck-results" => {
+                self.app
+                    .devices
+                    .example_soundcheck(case["screen"] == "soundcheck-results");
+                return;
+            }
             "effects" | "input-mode" => {
                 self.app
                     .devices
@@ -254,6 +268,11 @@ impl eframe::App for Gallery {
         eg::CentralPanel::default()
             .frame(eg::Frame::new().fill(p.bg).inner_margin(20))
             .show_inside(root, |ui| {
+                if case["screen"] == "whats-new" {
+                    self.news.show(&ctx, p, true);
+                    self.bounds = ctx.content_rect().size();
+                    return;
+                }
                 if case["screen"] == "photos" {
                     self.app.lightbox(&ctx, p);
                     self.bounds = ctx.content_rect().size();
@@ -278,7 +297,10 @@ impl eframe::App for Gallery {
                 );
                 match s(case, "screen") {
                     "health" => crate::call_ui::example_health(&mut row, p, case["issue"] == true),
-                    "effects" | "input-mode" => self.app.voice_page(&mut row, p),
+                    "effects" | "input-mode" | "soundcheck" | "soundcheck-results" => {
+                        self.app.voice_page(&mut row, p)
+                    }
+                    "mic-capture" => crate::call_ui::example_soundcheck(&mut row, p),
                     "startup" => crate::desktop::example_startup(&mut row, p),
                     _ => {
                         self.app.row(
@@ -316,10 +338,22 @@ pub(crate) fn capture() -> eframe::Result {
     fs::create_dir_all(&output).unwrap();
     let cases: Vec<Value> =
         serde_json::from_slice(&fs::read(input.join("examples.json")).unwrap()).unwrap();
-    let viewport = if cases
+    let high_resolution = cases
         .first()
-        .is_some_and(|v| matches!(s(v, "screen"), "effects" | "input-mode"))
+        .is_some_and(|v| v["screen"] == "mic-capture" && v["large"] == true);
+    let viewport = if high_resolution {
+        [1120., 660.]
+    } else if cases
+        .first()
+        .is_some_and(|v| v["screen"] == "whats-new" && v["compact"] != true)
     {
+        [850., 626.]
+    } else if cases.first().is_some_and(|v| {
+        matches!(
+            s(v, "screen"),
+            "effects" | "input-mode" | "soundcheck" | "soundcheck-results" | "mic-capture"
+        )
+    }) {
         [672., 760.]
     } else if cases.first().is_some_and(|v| v["compact"] == true) {
         [520., 480.]
@@ -344,9 +378,13 @@ pub(crate) fn capture() -> eframe::Result {
         },
         Box::new(move |cc| {
             theme::fonts(&cc.egui_ctx);
+            if high_resolution {
+                cc.egui_ctx.set_zoom_factor(2.);
+            }
             crate::emoji::preload(&cc.egui_ctx);
             Ok(Box::new(Gallery {
                 app,
+                news: Default::default(),
                 cases,
                 input,
                 output,

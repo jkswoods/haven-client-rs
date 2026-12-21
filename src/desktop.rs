@@ -1,6 +1,7 @@
 //! Each server has its own App, including socket, encryption state, media,
 //! extension processes and drafts. The OS credential store handles saved sign-ins.
 use crate::widgets::EditMenu as _;
+mod news;
 mod settings;
 mod startup;
 use crate::{
@@ -13,6 +14,8 @@ use crate::{
     updates::Updater,
     widgets as w, App, C, R,
 };
+#[cfg(feature = "preview-examples")]
+pub(crate) use news::Guide;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview-examples")]
 pub(crate) use startup::example as example_startup;
@@ -185,12 +188,14 @@ pub struct Desktop {
     notifications: crate::notifications::Notifications,
     forget: Option<String>,
     updates: Updater,
+    news: news::Guide,
     overlay: crate::sounds::Overlay,
     tray: crate::tray::Tray,
     game: crate::game::Overlay,
 }
 impl Desktop {
     pub fn new(art: eg::TextureHandle, badge: eg::TextureHandle) -> Self {
+        let news = news::Guide::on_launch(&configuration());
         let saved = Bookmarks::load();
         let current = saved.current.clone();
         let mut active = App {
@@ -218,6 +223,7 @@ impl Desktop {
             notifications: Default::default(),
             forget: None,
             updates: Default::default(),
+            news,
             overlay: Default::default(),
             tray: Default::default(),
             game: Default::default(),
@@ -1387,6 +1393,7 @@ impl eframe::App for Desktop {
             self.server_dialog(ctx, p);
         }
         self.settings(ctx, p);
+        self.show_release_guide(ctx, p);
         if self.prefs != self.active.prefs {
             self.apply_preferences(ctx);
             ctx.request_repaint();
