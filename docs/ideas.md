@@ -161,3 +161,11 @@ Hear footsteps and other game cues during a tense round without leaving the call
 - Lower incoming call volume to 15% by default and temporarily stop Haven from lowering game audio. Let the user choose a teammate whose voice stays at its usual level.
 - Silence notification sounds and hide pop-ups. Fade the call overlay down to a small countdown while keeping essential microphone and screen-sharing indicators visible. Leave the microphone state unchanged.
 - Let the user adjust the duration and volume. Fade back to the previous mix when the timer ends, respecting any manual changes made in the meantime. Keep the effect local to the listener.
+
+## Haven Quick Join
+
+Join a friend’s game without switching away from the lobby. Recognise a clearly labelled lobby code in chat and show a temporary in-game card with the sender, code and a configurable copy shortcut.
+
+- Use large, unambiguous characters so players can type the code if the game blocks pasting. Copy only on request and never monitor the clipboard.
+- Offer **Join game** for recognised, supported invite links. Open the game only after an explicit choice. Expire old cards and hide them during screen sharing and in Streamer Mode.
+- Add **Share lobby code** to the composer. Send an ordinary readable message so friends on other Haven clients can use it without server changes.
