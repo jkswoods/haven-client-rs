@@ -363,6 +363,8 @@ Forums are read-only. Use another Haven client for creating and managing groups,
 
 Tests use a disposable Haven 4.32.0 server, native peers and headless Chrome. Browser cases include sharing in both directions, adding a share to a call, joining late, delaying Watch, a delayed stream ID, a lost offer and sharing a camera alongside a game. They check the decoded VP8 picture and distinguish Opus microphone audio from the game. The message tests also check compatibility with Haven 4.32.0’s direct and group message code. Hardware microphone quality, internet calls, TURN connectivity and overlay behaviour in individual games still need field testing.
 
+See [feature ideas saved for later](docs/ideas.md) or use `$haven-ideas` in Codex to brainstorm from this checkout.
+
 ## Build and test
 
 Use stable Rust, a C/C++ toolchain and CMake. On Ubuntu, install `libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev clang libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake build-essential`. See the [build workflow](.github/workflows/native.yml) for the platform matrix. To use the same verified speech libraries as CI, run `python3 packaging/speech-libs.py` and set `SHERPA_ONNX_ARCHIVE_DIR` to the directory it prints before building.

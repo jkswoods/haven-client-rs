@@ -1,0 +1,4 @@
+interface:
+  display_name: "Haven Ideas"
+  short_description: "Pitch and save Haven Native ideas one at a time"
+  default_prompt: "Use $haven-ideas to pitch one fresh Haven Native feature after checking the backlog."

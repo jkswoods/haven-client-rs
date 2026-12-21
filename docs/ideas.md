@@ -2,6 +2,8 @@
 
 These ideas are parked for later. They have no release date.
 
+In Codex, use [`$haven-ideas`](../.agents/skills/haven-ideas/SKILL.md) in this repository for one pitch at a time. Say “next” to skip or “note that down, next idea” to save it and keep going.
+
 ## Haven Peek
 
 See a teammate’s live perspective while playing on one monitor. Start from a screen share you’re already watching in Haven. Select the whole stream or draw a rectangle around something useful, such as a map, and show that area live in a small overlay.
