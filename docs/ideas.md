@@ -48,3 +48,12 @@ Turn a funny picture into a reusable sticker in a few seconds. Choose **Make sti
 - Drag the result into a draft or save it to a personal library on this device. Support folders, shortcuts and sticker pack import and export.
 - Make the library available across servers. Send a transparent image through the normal attachment flow so standard Haven clients can display it. Respect upload permissions and size limits without requiring server sticker management rights.
 - Keep creation and storage local. Exclude disappearing media and let the user review the destination before sending.
+
+## Haven Anywhere
+
+Open a compact native composer over the current app with a configurable shortcut. Search for a person or channel, see the destination and server clearly, then send or dismiss to return focus to the previous app.
+
+- Use the shortcut while a notification is visible to reply directly. Keep the normal Haven window and its drafts undisturbed.
+- Offer a desktop edge drop target for files and favourite conversations. Reuse the screenshot editor for region capture and annotation. Hold a shortcut to record a voice note, then release to preview.
+- Let the user confirm the recipient and attachment before sending. Respect Streamer Mode, channel permissions and the usual encrypted DM path.
+- Keep the overlay temporary and avoid clipboard monitoring. Use the existing Haven messaging protocol without server changes.
