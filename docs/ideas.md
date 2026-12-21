@@ -153,3 +153,11 @@ Stop friends hearing the same voice twice when a game has proximity chat. Bind t
 - While held, pause outgoing microphone audio in Haven and show **Talking in-game** on the overlay. Optionally lower incoming call volume so game chat is easier to hear.
 - On release, remove only the temporary changes. Respect Haven’s current push-to-talk state, mute, deafen and any manual volume adjustments. A key release must never undo a manual mute.
 - Check that the game still receives the original input. Test lost key releases, focus changes and device disconnects. Keep this local without game injection, a virtual audio driver or server changes.
+
+## Haven Clutch Mode
+
+Hear footsteps and other game cues during a tense round without leaving the call. Press a configurable shortcut to quiet Haven for 30 seconds. Press again to end it early.
+
+- Lower incoming call volume to 15% by default and temporarily stop Haven from lowering game audio. Let the user choose a teammate whose voice stays at its usual level.
+- Silence notification sounds and hide pop-ups. Fade the call overlay down to a small countdown while keeping essential microphone and screen-sharing indicators visible. Leave the microphone state unchanged.
+- Let the user adjust the duration and volume. Fade back to the previous mix when the timer ends, respecting any manual changes made in the meantime. Keep the effect local to the listener.
