@@ -177,3 +177,11 @@ Find the cause of a crash together in chat. Open an attached log or crash report
 - Colour-code errors, warnings and timestamps. Collapse repeated messages and stack traces, with an option to expand them. Let readers select lines and quote them in a reply to the original attachment.
 - Before upload, flag potentially sensitive details such as access tokens and personal file paths. Let the sender review, redact and preview the exact copy to send. Leave the original untouched and explain that detection can miss details.
 - Process files locally and send an ordinary attachment that other Haven clients can open. Extend the viewer to source code, configuration files and JSON.
+
+## Haven Last One Out
+
+Avoid leaving a live microphone or screen share in an empty voice channel. When the last other participant leaves, mute the microphone, stop screen sharing and play a quiet notification.
+
+- Offer a configurable delay before disconnecting from an empty call. Cancel the countdown if someone returns. Distinguish a confirmed departure from a temporary loss of connection.
+- If someone rejoins, offer **Resume conversation** and **Stay muted**. Never unmute automatically or override an earlier manual mute. Starting a new screen share always requires a separate action.
+- Offer an optional **Away mode** that mutes the microphone and stops sharing when the computer locks. Keep both off after unlocking until the user chooses to resume.
