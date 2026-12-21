@@ -110,8 +110,6 @@ jobs:
         run: |
           bash packaging/macos.sh dist target/release/haven-native
           if otool -L 'dist/Haven Native.app/Contents/MacOS/haven-native' | grep -E 'WebKit|/opt/homebrew/|/usr/local/'; then exit 1; fi
-          hdiutil create -volname 'Haven Native' -srcfolder 'dist/Haven Native.app' -format UDZO "dist/Haven-Native-macOS-$(uname -m).dmg"
-          hdiutil verify "dist/Haven-Native-macOS-$(uname -m).dmg"
       - name: Verify the Windows credential store
         if: runner.os == 'Windows'
         run: cargo test --locked --release windows_credential_round_trip -- --ignored

@@ -123,7 +123,7 @@ Capture a short sound from a chosen game or application and turn it into a perso
 
 ## Haven Soundcheck
 
-**Shipped in alpha.9** · [Setup, privacy and screenshots](../README.md#soundcheck)
+**Shipped in alpha.10** · [Setup, privacy and screenshots](../README.md#soundcheck)
 
 Offer a short, guided microphone setup for each input device. Aim for about 30 seconds. Measure room noise during a quiet pause, then ask for normal speech, typing while speaking and a change from quiet to loud speech.
 

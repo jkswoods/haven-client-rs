@@ -36,7 +36,7 @@ fn upgrades_from_before_the_marker_do_not_read_server_data() {
 #[test]
 fn every_highlight_has_a_valid_local_image_and_instructions() {
     assert_eq!(
-        VERSION, "0.0.2-alpha.9",
+        VERSION, "0.0.2-alpha.10",
         "review the What's new stories for this release"
     );
     for story in STORIES {
