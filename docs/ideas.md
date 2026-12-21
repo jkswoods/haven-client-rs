@@ -92,3 +92,12 @@ Offer **Haven Virtual Microphone** as an optional input in compatible games, str
 - Show which outputs are live and offer a master mute. Let Stream Deck and other button boards control each route explicitly. Keep incoming callers, private previews and desktop playback out of the virtual microphone.
 - Test simultaneous use, device changes, disconnects and restarts to prevent sending audio to an unintended output.
 - Investigate virtual audio device support on each operating system, including Windows driver requirements. Keep processing local without requiring changes to Haven servers.
+
+## Haven Automations
+
+Build local rules with a visual **When → If → Then** editor. Pick an event, add optional conditions and choose one or more built-in Haven actions. For example, joining a busy voice channel could turn on Soundstage, open the Gaming workspace and lower notification volume.
+
+- Offer temporary rules that restore previous settings when their conditions end. For example, enable Streamer Mode during a screen share. Respect manual changes made during the share and other rules that still need the same setting.
+- Explore headset changes, friends joining voice, keywords in incoming messages and Steam links as triggers. Useful actions include switching devices, playing a local cue, showing a notification and saving a message to a collection.
+- Include templates, import and export, and a local history explaining which rules ran and why. Let people review imported rules before enabling them.
+- Use predefined actions without arbitrary scripts, new network connections or Haven server changes. Keep message contents out of the rule history.
