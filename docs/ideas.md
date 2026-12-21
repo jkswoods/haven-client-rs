@@ -12,3 +12,14 @@ See a teammate’s live perspective while playing on one monitor. Start from a s
 - Test with a browser sender and a single-monitor, borderless game. Check that peeking leaves the game focused and that a change in stream resolution preserves the selected region.
 
 Explore a spectator grid for multiple streams after the single-stream interaction feels right.
+
+## Haven Soundstage
+
+Make overlapping voices easier to follow on headphones. Give each caller a stable place in a stereo mix on the listener’s device. Use the separate incoming voice streams before Haven mixes them together. Everyone else hears their own mix as usual.
+
+- Start with automatic seating. Let the listener drag avatars around a small seating diagram, optionally remember positions and reset to the centred mix.
+- Keep existing callers in place as people join or leave. Hold to focus on one caller, bringing them to the centre and gently lowering the others. Release to restore the mix.
+- Offer a narrower spread for games. Leave game audio, soundboard playback, shared media and outgoing audio alone. Keep mono output centred.
+- Compare the current mix, stereo seating and single-speaker focus using the same overlapping dialogue. Check that position changes are smooth, mute and volume controls still work and playback adds no extra buffering.
+
+Keep it optional and local. No recording, tracking, extra peer connections or server changes. Explore binaural rendering with head-related transfer functions (HRTFs) later.
