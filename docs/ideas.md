@@ -118,3 +118,11 @@ Capture a short sound from a chosen game or application and turn it into a perso
 - Save clips in a local library alongside server soundboards. Organise folders, export packs and assign clips directly to the soundboard wheel.
 - Allow playback in permitted calls without uploading the library to each server. Respect mute and soundboard permissions. Explore a separate route to Haven Virtual Microphone.
 - Clear the buffer when capture stops or the selected app closes. If the platform cannot isolate that app, never fall back to recording the whole desktop.
+
+## Haven Soundcheck
+
+Offer a short, guided microphone setup for each input device. Aim for about 30 seconds. Measure room noise during a quiet pause, then ask for normal speech, typing while speaking and a change from quiet to loud speech.
+
+- Check for clipping, keyboard interference and quiet words getting cut off. Recommend input gain, noise suppression and voice activation sensitivity, with a short explanation of each change.
+- Let the user compare the same take with current and proposed settings through the call’s Opus codec. Keep the test private, process it locally and discard the recording afterwards.
+- Change settings only on **Apply**. Remember the approved profile for that microphone and restore it when the user switches back to the device.
