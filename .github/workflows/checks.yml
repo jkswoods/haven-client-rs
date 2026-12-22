@@ -60,6 +60,6 @@ jobs:
       - name: Check the tray menu on a private session bus
         run: dbus-run-session -- cargo test --locked linux_tray_round_trip -- --ignored
       - name: Upgrade saved sign-in in an isolated Secret Service
-        run: dbus-run-session -- bash tests/keyring.sh
+        run: bash tests/keyring.sh
       - name: Test game attenuation in an isolated audio server
         run: bash tests/app-volume.sh
