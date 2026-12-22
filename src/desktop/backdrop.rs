@@ -5,8 +5,16 @@ use std::sync::{Arc, OnceLock};
 
 #[derive(Default)]
 pub(crate) struct Backdrop {
-    image: Option<Arc<OnceLock<Option<eg::TextureHandle>>>>,
+    image: Image,
     used: bool,
+}
+
+#[derive(Default)]
+enum Image {
+    #[default]
+    Hidden,
+    Loading(Arc<OnceLock<Option<eg::ImageData>>>),
+    Ready(Option<eg::TextureHandle>),
 }
 
 impl Backdrop {
@@ -15,36 +23,45 @@ impl Backdrop {
             return None;
         }
         self.used = true;
-        let image = self.image.get_or_insert_with(|| {
+        if matches!(self.image, Image::Hidden) {
             let image = Arc::new(OnceLock::new());
             let output = image.clone();
             let ctx = ui.ctx().clone();
             std::thread::spawn(move || {
-                let texture = image::load_from_memory(include_bytes!("../../assets/harbor.webp"))
+                let pixels = image::load_from_memory(include_bytes!("../../assets/harbor.webp"))
                     .ok()
                     .map(|img| {
                         let img = img.into_rgba8();
                         let size = [img.width() as usize, img.height() as usize];
-                        ctx.load_texture(
-                            "Harbor",
-                            eg::ColorImage::from_rgba_unmultiplied(size, &img),
-                            Default::default(),
-                        )
+                        eg::ColorImage::from_rgba_unmultiplied(size, &img).into()
                     });
-                let _ = output.set(texture);
+                let _ = output.set(pixels);
                 ctx.request_repaint();
             });
-            image
-        });
-        image.get()?.as_ref()
+            self.image = Image::Loading(image);
+            return None;
+        }
+        // Only a visible surface uploads the decoded pixels. The worker may
+        // still be waking the window, but it never owns the texture handle.
+        if let Image::Loading(image) = &self.image {
+            let pixels = image.get()?.clone();
+            self.image = Image::Ready(
+                pixels.map(|img| ui.ctx().load_texture("Harbor", img, Default::default())),
+            );
+        }
+        match &self.image {
+            Image::Ready(texture) => texture.as_ref(),
+            _ => None,
+        }
     }
 
     pub fn end_frame(&mut self) {
         // Keep an in-flight decode across rapid resize or tab changes. Its
         // completion wakes the window so even a now-hidden image is released.
-        if !std::mem::take(&mut self.used) && self.image.as_ref().is_some_and(|i| i.get().is_some())
+        if !std::mem::take(&mut self.used)
+            && !matches!(&self.image, Image::Loading(i) if i.get().is_none())
         {
-            self.image = None;
+            self.image = Image::Hidden;
         }
     }
 }
@@ -56,16 +73,47 @@ fn only_visible_surfaces_hold_the_backdrop() {
     let _ = ctx.run_ui(Default::default(), |ui| {
         let hidden = eg::Rect::from_min_size(eg::pos2(-80., -80.), eg::Vec2::splat(30.));
         assert!(art.texture(ui, hidden).is_none());
-        assert!(art.image.is_none());
-        art.texture(ui, ui.clip_rect());
+        assert!(matches!(art.image, Image::Hidden));
+        assert!(art.texture(ui, ui.clip_rect()).is_none());
     });
     art.end_frame();
-    let id = art.image.as_ref().unwrap().wait().as_ref().unwrap().id();
+    // Hold the producer's reference until after the last frame, exactly as
+    // if the worker paused between publishing its result and returning.
+    let Image::Loading(worker) = &art.image else {
+        panic!("first visible frame should begin decoding")
+    };
+    let worker = worker.clone();
+    assert!(worker.wait().is_some());
+    let mut id = None;
     let _ = ctx.run_ui(Default::default(), |ui| {
-        assert_eq!(art.texture(ui, ui.clip_rect()).unwrap().id(), id);
+        let rect = ui.clip_rect();
+        id = Some(art.texture(ui, rect).unwrap().id());
+        assert_eq!(Some(art.texture(ui, rect).unwrap().id()), id);
     });
     art.end_frame();
+    let id = id.unwrap();
     assert!(ctx.tex_manager().read().meta(id).is_some());
     art.end_frame();
     assert!(ctx.tex_manager().read().meta(id).is_none());
+    drop(worker);
+}
+
+#[test]
+fn hidden_surface_keeps_pending_work_and_drops_completed_pixels() {
+    let worker = Arc::new(OnceLock::new());
+    let mut art = Backdrop {
+        image: Image::Loading(worker.clone()),
+        used: false,
+    };
+    art.end_frame();
+    assert!(matches!(&art.image, Image::Loading(i) if Arc::ptr_eq(i, &worker)));
+
+    let pixels = Arc::new(eg::ColorImage::filled([2, 2], eg::Color32::BLACK));
+    let weak = Arc::downgrade(&pixels);
+    assert!(worker.set(Some(pixels.into())).is_ok());
+    drop(worker);
+    assert!(weak.upgrade().is_some());
+    art.end_frame();
+    assert!(matches!(art.image, Image::Hidden));
+    assert!(weak.upgrade().is_none());
 }

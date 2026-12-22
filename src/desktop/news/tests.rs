@@ -14,6 +14,8 @@ fn fresh_installs_skip_the_guide_and_upgrades_show_it_once() {
     assert!(launch("0.0.2-alpha.11"));
     assert!(!launch("0.0.2-alpha.10"));
     assert!(!launch("0.0.2-alpha.11"));
+    assert!(launch("0.0.2-alpha.12"));
+    assert!(!launch("0.0.2-alpha.12"));
     assert!(launch("0.0.2"));
     assert!(!launch("0.0.2"));
 }
@@ -39,7 +41,7 @@ fn upgrades_from_before_the_marker_do_not_read_server_data() {
 #[test]
 fn every_highlight_has_a_valid_local_image_and_instructions() {
     assert_eq!(
-        VERSION, "0.0.2-alpha.11",
+        VERSION, "0.0.2-alpha.12",
         "review the What's new stories for this release"
     );
     for story in STORIES {

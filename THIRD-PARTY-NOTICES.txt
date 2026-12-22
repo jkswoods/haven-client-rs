@@ -1,4 +1,4 @@
-Haven Native 0.0.2-alpha.11 · Third-party notices
+Haven Native 0.0.2-alpha.12 · Third-party notices
 
 Runtime dependencies for macOS, Linux and Windows are listed below.
 The versioned sources are available at https://crates.io/crates/<name>/<version>.
