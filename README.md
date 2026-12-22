@@ -378,7 +378,7 @@ For older versions, [download the build for your system](#choose-a-build) and in
 
 ## Themes and plugins
 
-**Plugin security update** · Alpha.11 upgrades the JavaScript engine to address [RUSTSEC-2026-0709](https://rustsec.org/advisories/RUSTSEC-2026-0709.html). [Update Haven Native](#updating) before enabling new scripts.
+**Plugin security update** · Alpha.12 includes the patched QuickJS bindings for [RUSTSEC-2026-0709](https://rustsec.org/advisories/RUSTSEC-2026-0709.html). [Update Haven Native](#updating) before enabling new scripts.
 
 Open **Themes & plugins** for the server catalogue and local imports. The client reads Haven colour and size variables from `.theme.css` files and provides native versions of selected layouts. Styles that depend on web page selectors or CSS animations will look different.
 
