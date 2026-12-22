@@ -55,6 +55,29 @@ fn every_highlight_has_a_valid_local_image_and_instructions() {
     }
 }
 
+#[test]
+fn bundled_fonts_cover_the_release_guide() {
+    let ctx = eg::Context::default();
+    crate::theme::fonts(&ctx);
+    let _ = ctx.run_ui(eg::RawInput::default(), |ui| {
+        ui.fonts_mut(|fonts| {
+            let regular = eg::FontId::proportional(14.);
+            let bold = eg::FontId::new(14., eg::FontFamily::Name("Semibold".into()));
+            for story in STORIES {
+                for text in [story.hint, story.tab, story.summary, story.how] {
+                    assert!(fonts.has_glyphs(&regular, text), "missing glyph in {text}");
+                }
+                for text in [story.name, story.heading]
+                    .into_iter()
+                    .chain(story.action.map(|(_, label)| label))
+                {
+                    assert!(fonts.has_glyphs(&bold, text), "missing glyph in {text}");
+                }
+            }
+        });
+    });
+}
+
 struct Window {
     ctx: eg::Context,
     guide: Guide,
