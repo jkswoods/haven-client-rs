@@ -11,7 +11,7 @@ Lucide icon font by Lucide Contributors and Cole Bemis    ISC/MIT    ee35498e668
 Twemoji artwork 16.0.1 by Twitter, Inc. and contributors, unmodified 32px emoji-datasource-twitter sheet (https://github.com/jdecked/twemoji)    CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)    81000285d1739a
 Emoji data by Cal Henderson, adapted for lookup    MIT    2a0579a721312e
 Opus    BSD-3-Clause    1cff0ac6c1aa5c
-QuickJS    MIT    0fabff0e4917db
+QuickJS    MIT    fbd26f438a5121
 AWS-LC and Fiat    See terms    49f5cc2a2e4db6, c86c0f590ac954
 sherpa-onnx and sherpa-onnx-sys 2.0.4, including native sherpa-onnx    Apache-2.0    4bf96504d6e83c
 English Zipformer GigaSpeech 3.3M keyword model, vocabulary and test sentence (2024-01-01)    Apache-2.0    4bf96504d6e83c
@@ -323,9 +323,9 @@ rgb 0.8.53    MIT    c7d50fa44b04ac
 ring 0.17.14    Apache-2.0 AND ISC    07414b6c33f30a, 473867fcf89f75, edb9c6dbff4676
 rkyv 0.8.18    MIT    a427dbea98ffc8
 roxmltree 0.21.3    MIT OR Apache-2.0    92f2a160c78f21, 954f335b8baf5e
-rquickjs 0.11.0    MIT    61b35e4154f9f3
-rquickjs-core 0.11.0    MIT    61b35e4154f9f3
-rquickjs-sys 0.11.0    MIT    61b35e4154f9f3
+rquickjs 0.15.0    MIT    225be4f22753c8
+rquickjs-core 0.15.0    MIT    225be4f22753c8
+rquickjs-sys 0.15.0    MIT    225be4f22753c8
 rtc 0.21.4    MIT/Apache-2.0    6c20917694e80c, 954f335b8baf5e
 rtc-crypto 0.21.4    MIT/Apache-2.0    954f335b8baf5e
 rtc-datachannel 0.21.4    MIT/Apache-2.0    954f335b8baf5e
@@ -1016,15 +1016,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-0fabff0e4917db
+fbd26f438a5121
 QuickJS
 
 The MIT License (MIT)
 
-Copyright (c) 2017-2024 Fabrice Bellard
+Copyright (c) 2017-2026 Fabrice Bellard
 Copyright (c) 2017-2024 Charlie Gordon
-Copyright (c) 2023-2025 Ben Noordhuis
-Copyright (c) 2023-2025 Saúl Ibarra Corretgé
+Copyright (c) 2023-2026 Ben Noordhuis
+Copyright (c) 2023-2026 Saúl Ibarra Corretgé
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -6783,12 +6783,13 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-61b35e4154f9f3
-rquickjs 0.11.0, rquickjs-core 0.11.0, rquickjs-sys 0.11.0
+225be4f22753c8
+rquickjs 0.15.0, rquickjs-core 0.15.0, rquickjs-sys 0.15.0
 
 MIT License
 
 Copyright (c) 2020 Mees Delzenne
+Copyright (c) 2025 Rquickjs Contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

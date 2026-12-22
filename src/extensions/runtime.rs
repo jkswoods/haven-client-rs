@@ -1,4 +1,4 @@
-use rquickjs::{Context, Runtime};
+use rquickjs::{qjs, Context, Ctx, Runtime};
 use serde_json::{json, Value};
 use std::{
     cell::Cell,
@@ -14,6 +14,31 @@ pub struct Engine {
     runtime: Runtime,
     deadline: Rc<Cell<Instant>>,
 }
+
+// rquickjs 0.15 exposes a full drain, but a plugin can keep adding jobs.
+// Step the queue one job at a time to retain the per-request bound.
+fn run_jobs(ctx: &Ctx<'_>) -> Result<(), ()> {
+    for _ in 0..32 {
+        let mut owner = std::ptr::null_mut();
+        // SAFETY: Context::with holds the runtime lock and keeps our sole
+        // context alive. QuickJS writes a borrowed context to the out pointer.
+        // Neither pointer escapes this call.
+        let result = unsafe {
+            qjs::JS_ExecutePendingJob(qjs::JS_GetRuntime(ctx.as_raw().as_ptr()), &mut owner)
+        };
+        match result {
+            0 => break,
+            1 => continue,
+            _ => {
+                // Consume the runtime exception before rejecting this request.
+                drop(ctx.catch());
+                return Err(());
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Engine {
     pub fn new() -> Option<Self> {
         let runtime = Runtime::new().ok()?;
@@ -41,11 +66,7 @@ impl Engine {
                 c.eval::<(), _>("__run(JSON.parse(__input))")
             })
             .map_err(|_| ())?;
-        for _ in 0..32 {
-            if !self.runtime.execute_pending_job().map_err(|_| ())? {
-                break;
-            }
-        }
+        self.context.with(|ctx| run_jobs(&ctx))?;
         if self.runtime.is_job_pending() {
             return Err(());
         }
@@ -195,6 +216,26 @@ impl Drop for Process {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn plugin_jobs_have_a_per_request_limit_even_when_chained() {
+        let engine = Engine::new().unwrap();
+        let start = |source| json!({"name":"Busy", "source":source}).to_string();
+        let allowed = start("function start(){ for(let n=1;n<=32;n++) queueMicrotask(()=>HavenApi.Native.setDraft(String(n))); }");
+        for _ in 0..2 {
+            assert_eq!(engine.evaluate(&allowed).unwrap()["draft"], "32");
+        }
+        let chained = start("function start(){ let n=33; function next(){ if(--n) Promise.resolve().then(next); } queueMicrotask(next); }");
+        assert!(engine.evaluate(&chained).is_err());
+    }
+    #[test]
+    fn a_failed_job_aborts_without_leaving_an_exception() {
+        let engine = Engine::new().unwrap();
+        let source = "function start(){ queueMicrotask(()=>HavenApi.socket.emit('message',{})); }";
+        assert!(engine
+            .evaluate(&json!({"name":"Denied","source":source}).to_string())
+            .is_err());
+        assert!(!engine.context.with(|ctx| ctx.has_exception()));
+    }
     #[test]
     fn limits_runaway_scripts() {
         let e = Engine::new().unwrap();
