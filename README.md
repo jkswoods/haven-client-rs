@@ -2,11 +2,11 @@
 
 An independent desktop client for self-hosted Haven. Rust and egui draw the native interface. The client connects directly to Haven over HTTPS and Socket.IO. It uses WebRTC and Opus for voice. No Electron, browser or system WebView is required.
 
-**[Download Haven Native 0.0.2-alpha.10](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.10)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
+**[Download Haven Native 0.0.2-alpha.11](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.11)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
 
-**New in alpha.10** · [Tune your microphone](#soundcheck) with a private recording, try [local neural voices](#voice-changer) and turn on a [reminder when you speak while muted](#call-quality). [Browser screen shares](#screen-sharing) now recover from a stalled picture and support separate game audio.
+**New in alpha.11** · [Reactions, photos and profiles](#interaction-animations) now animate in place. You can [stop a soundboard clip](#soundboard-in-calls-and-games) from the call controls. [Busy channels, screen sharing and voice calls](docs/performance.md) use less processing time.
 
-After an update, [What’s new](#whats-new) shows screenshots and shortcuts to the new controls. All these features work with your existing Haven server.
+After an update, [What’s new](#whats-new) shows you how to try the changes. All of them work with your existing Haven server.
 
 ![Haven Native showing the server sidebar, a channel with a shared photo, emoji and the member list](docs/preview.png)
 
@@ -16,12 +16,12 @@ After an update, [What’s new](#whats-new) shows screenshots and shortcuts to t
 
 | System | Installer or disk image | Portable or unpacked build |
 | --- | --- | --- |
-| Windows x64 | [Setup](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.10/Haven-Native-Windows-x64-Setup.exe) | [Portable EXE](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.10/Haven-Native-Windows-x64.exe) |
-| Mac with Apple silicon | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.10/Haven-Native-macOS-arm64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.10/Haven-Native-macOS-arm64.zip) |
-| Mac with Intel | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.10/Haven-Native-macOS-x86_64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.10/Haven-Native-macOS-x86_64.zip) |
-| Linux x86-64 | [Debian package](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.10/Haven-Native-Linux-x86_64.deb) | [Tarball](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.10/Haven-Native-Linux-x86_64.tar.gz) |
+| Windows x64 | [Setup](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.11/Haven-Native-Windows-x64-Setup.exe) | [Portable EXE](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.11/Haven-Native-Windows-x64.exe) |
+| Mac with Apple silicon | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.11/Haven-Native-macOS-arm64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.11/Haven-Native-macOS-arm64.zip) |
+| Mac with Intel | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.11/Haven-Native-macOS-x86_64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.11/Haven-Native-macOS-x86_64.zip) |
+| Linux x86-64 | [Debian package](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.11/Haven-Native-Linux-x86_64.deb) | [Tarball](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.11/Haven-Native-Linux-x86_64.tar.gz) |
 
-The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare the file’s SHA-256 digest with the [published checksums](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.10/SHA256SUMS.txt). Linux builds target Ubuntu 24.04 and compatible distributions.
+The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare the file’s SHA-256 digest with the [published checksums](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.11/SHA256SUMS.txt). Linux builds target Ubuntu 24.04 and compatible distributions.
 
 On Windows, run **Setup** to add Haven Native to the Start menu and create an optional desktop shortcut. The portable EXE runs directly from a writable folder. On macOS, drag the app out of the disk image before opening it.
 
@@ -44,13 +44,19 @@ Open the gear beside your name or press **Ctrl+,** (**⌘+,** on macOS). Search 
 
 The Haven icon in the system tray, or menu bar on macOS, restores a minimised window. In a call, its menu also offers mute, deafen, stop sharing and leave. Linux needs a desktop that displays StatusNotifier items.
 
+### Interaction animations
+
+Reactions animate when Haven confirms your change. Try a laughing face, a heart or a flame. Pinning a message sends a small pin to the channel header. Profiles open from the avatar you clicked, and photos expand from their thumbnails and return there on close. The microphone slash follows your mute state.
+
+Choose **Settings → Chat & privacy → Reduce motion** to skip these transitions on this device. Haven also follows your desktop’s reduced motion preference when available. The controls still work immediately.
+
 ### What’s new
 
-Haven opens **What’s new** once when you launch a newer version. Use **Next** or the left and right arrow keys to browse. Select a screenshot to enlarge it. **Esc** returns to the guide or closes it. The shortcuts open the relevant settings without starting a recording.
+Haven opens **What’s new** once when you launch a newer version. Use **Next** or the left and right arrow keys to browse. Select a screenshot to enlarge it. **Esc** returns to the guide or closes it. Use **Open chat settings** to find Reduce motion or **Open effects** to try a voice.
 
 On a fresh install, or to revisit the guide, choose **Settings → Startup & updates → What’s new**. The screenshots and instructions are built into the app and work offline.
 
-<img src="docs/whats-new.png" width="760" alt="What’s new in Haven Native with four highlights, an expandable Soundcheck screenshot, instructions and an Open Soundcheck button" />
+<img src="docs/whats-new.png" width="760" alt="What’s new in alpha.11 with a photo, animated reactions and a shortcut to Chat &amp; privacy" />
 
 ### Start at login
 
@@ -171,7 +177,7 @@ Scroll up to load earlier messages. Haven Native keeps your place while images l
 
 Use **Alt+↑/↓** to change conversations in sidebar order or **Alt+Shift+↑/↓** to visit unread ones. On macOS use **Option**. When you aren’t typing, **Page Up**, **Page Down**, **Home** and **End** navigate the loaded history.
 
-Haven draws the visible part of long member lists and trims the image cache on inactive servers. See [performance measurements](docs/performance.md) for the test method and results.
+Haven draws only the visible rows in long channel, voice and member lists. Nearby GIFs can load ahead of scrolling and animate when they come into view. Inactive servers trim their image caches. See [performance measurements](docs/performance.md) for the test method and results.
 
 ## When a connection drops
 
@@ -213,6 +219,8 @@ Screen sharing works in direct WebRTC calls on servers that allow streams.
 3. Choose **Watch** or click **LIVE** next to the caller’s name to view their screen alongside chat. Haven adds your name to the viewer list. Double-click to expand the video and press **Esc** to return to chat. Closing the viewer takes you off the list and keeps you in voice.
 
 If a browser shares game sound as a separate track, you hear it while watching. The caller’s local volume and mute apply to both tracks. Closing the viewer stops the game sound. The separate track stays out of voice clips and speaking indicators.
+
+When you share a still desktop, Haven sends a refresh once a second. Movement resumes at the usual frame rate, and new viewers can request a fresh picture immediately. See [screen sharing measurements](docs/performance.md#sharing-a-desktop).
 
 Haven retries when a share starts without a picture. Choose **Retry video** to request a fresh connection to the share without leaving the call. If someone is sharing a camera too, Haven waits for the screen’s stream ID before displaying an ambiguous feed.
 
@@ -308,6 +316,8 @@ Pin a folder to any free or occupied slot and open it from **My wheel**. In a ga
 
 Each sound has a **Play** button. Check the destination above the list. While you’re unmuted in a call that allows sounds, Play sends to the call and the headphones button previews privately. Outside a call or while muted, Play is private. WebM and Ogg recordings with Opus audio are supported. Only the first 30 seconds of longer recordings play.
 
+On **My wheel**, **Play to voice** folds the wheel back into the soundboard button once playback starts. During playback, click the stop square in the call controls to cut the sound short, or right-click it to reopen the library. The ring shows how much time is left. With **Reduce motion** enabled, the stop square stays still.
+
 Choose **Edit** (the pencil in a narrow window) to trim a sound and adjust its volume on **This device**. Reset and save to restore playback. With Manage Soundboard permission, **Server** changes the name or volume for everyone. To replace uploaded audio, trim it or choose another file, then confirm **Replace**. **New copy** preserves the original. Built-in recordings can be copied or adjusted in volume.
 
 Choose **Add sound → Record mic** to record a new clip. In a call, choose **Mute & record**. The recording uses your input settings and active voice effect. It captures up to 30 seconds from your microphone, with a live waveform. Choose **Stop & trim** or **Cancel**. Your mic stays muted in the call until you unmute.
@@ -362,11 +372,13 @@ Private conversations use local search over loaded messages. Public links and re
 
 Open **Settings → Startup & updates** in alpha.8 and later, **Settings → Updates** in alpha.5 through alpha.7 or **Updates** in alpha.2 through alpha.4. Enable **Include pre-releases** and choose **Check for updates**. If automatic downloads are off, choose **Download update**. Automatic checks contact GitHub at startup and every six hours.
 
-For older versions, [download the build for your system](#choose-a-build) and install it manually once. If you already have alpha.10 from GitHub Actions or a local build, download the release directly. The updater skips builds with the same version number.
+For older versions, [download the build for your system](#choose-a-build) and install it manually once. The updater skips builds with the same version number. If you have a development build of alpha.11, download the release directly.
 
 **Install and restart** verifies the signed manifest, version, platform, size and SHA-256 digest, then tests the new executable before replacing the old one. Finish any calls and save drafts before restarting. Use a writable app folder on macOS, the per-user installation or portable executable on Windows, or a writable binary on Linux. For managed Linux installations, download and install the new package from Releases.
 
 ## Themes and plugins
+
+**Plugin security update** · Alpha.11 upgrades the JavaScript engine to address [RUSTSEC-2026-0709](https://rustsec.org/advisories/RUSTSEC-2026-0709.html). [Update Haven Native](#updating) before enabling new scripts.
 
 Open **Themes & plugins** for the server catalogue and local imports. The client reads Haven colour and size variables from `.theme.css` files and provides native versions of selected layouts. Styles that depend on web page selectors or CSS animations will look different.
 
@@ -396,6 +408,8 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
 cargo run --locked
 ```
+
+For new interactions, invoke [`$haven-animations`](.agents/skills/haven-animations/SKILL.md) in Codex. The skill covers the shared native timings, accessibility and checks for stable message positions and idle rendering.
 
 ### Dependency checks
 
