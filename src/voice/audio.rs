@@ -2,6 +2,7 @@
 //! The callbacks never wait on the network. Overflow drops old playback data.
 #[cfg(test)]
 mod bench;
+mod discovery;
 mod shared;
 use super::{
     devices::{Pulse, Recovery, Side},
@@ -9,9 +10,11 @@ use super::{
     mix::{Balance, Playback, Sound, Speech},
 };
 use cpal::{
-    traits::{DeviceTrait, HostTrait, StreamTrait},
+    traits::{DeviceTrait, StreamTrait},
     Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
 };
+pub use discovery::names;
+pub(super) use discovery::{device, resolve};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -590,39 +593,6 @@ fn play<T: SizedSample + FromSample<f32>>(
         None,
     )
     .map_err(|_| "Cannot open speaker output.".into())
-}
-pub(super) fn device(input: bool, name: &str) -> Option<Device> {
-    let host = cpal::default_host();
-    if !name.is_empty() {
-        let devices = if input {
-            host.input_devices()
-        } else {
-            host.output_devices()
-        }
-        .ok()?;
-        return devices
-            .into_iter()
-            .find(|d| d.name().as_deref() == Ok(name));
-    }
-    if input {
-        host.default_input_device()
-    } else {
-        host.default_output_device()
-    }
-}
-pub fn names(input: bool) -> Vec<String> {
-    let host = cpal::default_host();
-    let devices = if input {
-        host.input_devices()
-    } else {
-        host.output_devices()
-    };
-    devices
-        .into_iter()
-        .flatten()
-        .filter_map(|d| d.name().ok())
-        .filter(|s| !s.is_empty())
-        .collect()
 }
 macro_rules! stream {
     ($method:ident,$dev:ident,$cfg:ident,$($arg:expr),*)=>{

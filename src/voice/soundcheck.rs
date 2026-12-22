@@ -7,7 +7,6 @@ use super::{
     audio::{self, Block, Controls, PrivateInput, FRAME, RATE},
     Devices, Voice,
 };
-use cpal::traits::DeviceTrait;
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering::Relaxed},
@@ -74,10 +73,7 @@ pub const STEPS: [Step; 7] = [
 
 pub fn input_name(selected: &str) -> Option<String> {
     if selected.is_empty() {
-        audio::device(true, "")?
-            .name()
-            .ok()
-            .filter(|n| !n.is_empty())
+        Some(audio::resolve(true, "")?.0)
     } else {
         Some(selected.to_owned())
     }
@@ -139,13 +135,8 @@ impl Drop for Run {
 fn capture(devices: &Devices, state: &Progress) -> Result<Report, String> {
     let controls = &state.controls;
     let (tx, rx) = tokio::sync::mpsc::channel(12);
-    let dev =
-        audio::device(true, &devices.mic).ok_or("Choose an available microphone and try again.")?;
-    let name = dev
-        .name()
-        .ok()
-        .filter(|s| !s.is_empty())
-        .ok_or("Couldn’t identify this microphone.")?;
+    let (name, _) = audio::resolve(true, &devices.mic)
+        .ok_or("Choose an available microphone and try again.")?;
     // Pin the physical endpoint so changing the system default mid-test
     // cannot mix readings from two devices in a single profile.
     if controls.stop.load(Relaxed) {

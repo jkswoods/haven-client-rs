@@ -4,6 +4,7 @@ use super::{
     audio::{self, Block, Controls},
     Devices,
 };
+#[cfg(target_os = "macos")]
 use cpal::traits::DeviceTrait;
 use std::{
     sync::{
@@ -152,9 +153,7 @@ impl Backend for Native {
     #[cfg(target_os = "macos")]
     type Stream = OutputStream;
     fn resolve(&mut self, side: Side, chosen: &str) -> Option<(String, Self::Device)> {
-        let dev = audio::device(side == Side::Mic, chosen)?;
-        let name = dev.name().ok().filter(|name| !name.is_empty())?;
-        Some((name, dev))
+        audio::resolve(side == Side::Mic, chosen)
     }
     fn open(&mut self, side: Side, dev: Self::Device, pulse: Arc<Pulse>) -> Option<Self::Stream> {
         // CoreAudio's default output can silently reroute and skips CPAL's
