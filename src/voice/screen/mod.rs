@@ -341,10 +341,9 @@ impl Drop for Screens {
 mod tests {
     use super::*;
     use crate::s;
-    use std::sync::mpsc;
 
-    fn viewer() -> (Screens, mpsc::Receiver<crate::protocol::Command>) {
-        let (tx, rx) = mpsc::channel();
+    fn viewer() -> (Screens, crate::protocol::CommandReceiver) {
+        let (tx, rx) = crate::protocol::commands();
         let (s, _) = Screens::new(
             Wire {
                 local_id: 1,
@@ -359,7 +358,7 @@ mod tests {
 
     #[test]
     fn partial_rosters_can_identify_but_never_replace_a_selected_screen() {
-        let (mut s, rx) = viewer();
+        let (mut s, mut rx) = viewer();
         let ctx = eg::Context::default();
         let roster = json!({"streams":[
             {"userId":1,"username":"Self","type":"screen"},
@@ -408,7 +407,7 @@ mod tests {
 
     #[test]
     fn only_the_selected_share_appears_in_the_viewer_list() {
-        let (mut s, rx) = viewer();
+        let (mut s, mut rx) = viewer();
         let ctx = eg::Context::default();
         s.receive(
             "active-screen-sharers",
@@ -422,8 +421,7 @@ mod tests {
         s.watch(3, &ctx);
         s.unwatch();
         s.unwatch();
-        let watching: Vec<_> = rx
-            .try_iter()
+        let watching: Vec<_> = crate::protocol::drain(&mut rx)
             .filter(|(name, _)| name.starts_with("stream-"))
             .collect();
         assert_eq!(
@@ -439,7 +437,7 @@ mod tests {
 
     #[test]
     fn recovery_is_bounded_and_user_retry_resets_the_budget_without_leaving_voice() {
-        let (mut s, rx) = viewer();
+        let (mut s, mut rx) = viewer();
         let ctx = eg::Context::default();
         s.receive(
             "screen-share-started",
@@ -483,7 +481,7 @@ mod tests {
 
     #[test]
     fn static_desktop_requests_one_keyframe_until_new_packets_arrive() {
-        let (mut s, rx) = viewer();
+        let (mut s, mut rx) = viewer();
         let ctx = eg::Context::default();
         s.receive(
             "screen-share-started",
@@ -504,7 +502,9 @@ mod tests {
             s.check_video(&ctx, start + Duration::from_secs(secs));
         }
         assert_eq!(
-            rx.try_iter().map(|v| v.0).collect::<Vec<_>>(),
+            crate::protocol::drain(&mut rx)
+                .map(|v| v.0)
+                .collect::<Vec<_>>(),
             [
                 "request-video-keyframe",
                 "request-screen-renegotiate",
@@ -517,7 +517,7 @@ mod tests {
     }
     #[test]
     fn stale_ack_denial_timeout_and_switch_never_start_or_resume_capture() {
-        let (tx, rx) = mpsc::channel();
+        let (tx, mut rx) = crate::protocol::commands();
         let (mut share, media) = Screens::new(
             Wire {
                 local_id: 1,
@@ -528,7 +528,7 @@ mod tests {
             Arc::default(),
         );
         let ctx = eg::Context::default();
-        let ready = |share: &mut Screens| {
+        let ready = |share: &mut Screens, rx: &mut crate::protocol::CommandReceiver| {
             share.synthetic();
             let timeout = Instant::now();
             while share.preview().is_none() {
@@ -537,7 +537,7 @@ mod tests {
             }
             share.confirm();
             share.confirm();
-            let (event, data) = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            let (event, data) = rx.try_recv().unwrap();
             assert_eq!(event, "screen-share-started");
             assert_eq!(data["hasAudio"], false);
             assert!(rx.try_recv().is_err());
@@ -548,33 +548,33 @@ mod tests {
                 decision: Ok(()),
             }
         };
-        let stale = ready(&mut share);
+        let stale = ready(&mut share, &mut rx);
         share.stop();
-        assert_eq!(rx.recv().unwrap().0, "screen-share-stopped");
-        let mut reject = ready(&mut share);
+        assert_eq!(rx.try_recv().unwrap().0, "screen-share-stopped");
+        let mut reject = ready(&mut share, &mut rx);
         share.acknowledge(stale);
         assert!(media.source.borrow().is_none());
         reject.decision = Err("denied");
         share.acknowledge(reject);
         assert!(!share.live() && !share.choosing());
-        let ack = ready(&mut share);
+        let ack = ready(&mut share, &mut rx);
         share.requested = Some(Instant::now() - Duration::from_secs(9));
         share.poll(&ctx, true);
-        assert_eq!(rx.recv().unwrap().0, "screen-share-stopped");
+        assert_eq!(rx.try_recv().unwrap().0, "screen-share-stopped");
         share.acknowledge(ack);
         assert!(media.source.borrow().is_none());
-        let ack = ready(&mut share);
+        let ack = ready(&mut share, &mut rx);
         share.acknowledge(ack);
         assert!(share.live());
         let previous = media.source.borrow().clone().unwrap();
         share.poll(&ctx, false);
         assert!(previous.closed());
         assert!(media.source.borrow().is_none());
-        assert_eq!(rx.recv().unwrap().0, "screen-share-stopped");
+        assert_eq!(rx.try_recv().unwrap().0, "screen-share-stopped");
     }
     #[test]
     fn snapshots_and_stops_close_only_the_selected_stream() {
-        let (tx, _) = mpsc::channel();
+        let (tx, _) = crate::protocol::commands();
         let (mut share, _) = Screens::new(
             Wire {
                 local_id: 1,

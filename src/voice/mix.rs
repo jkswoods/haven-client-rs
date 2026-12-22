@@ -117,9 +117,9 @@ impl Speech {
         }
         self.ducked.store(*hold != 0, Relaxed);
     }
-    pub fn sound(&self, samples: Vec<f32>) -> Sound {
+    pub fn sound(&self, clip: impl Into<ClipAudio>) -> Sound {
         Sound {
-            pcm: Arc::new(samples),
+            clip: clip.into(),
             position: 0,
             ducked: self.ducked.clone(),
             gain: if self.ducked.load(Relaxed) { LOW } else { 1. },
@@ -127,11 +127,57 @@ impl Speech {
     }
 }
 
+/// Immutable decoded samples and a snapshot of the local edits at Play.
+/// A cursor can outlive the cache entry without keeping the board alive.
+#[derive(Clone)]
+pub struct ClipAudio {
+    samples: Arc<Vec<f32>>,
+    range: std::ops::Range<usize>,
+    gain: f32,
+    fade: usize,
+}
+
+impl From<Vec<f32>> for ClipAudio {
+    fn from(samples: Vec<f32>) -> Self {
+        Self::new(Arc::new(samples), 1.)
+    }
+}
+
+impl ClipAudio {
+    pub fn new(samples: Arc<Vec<f32>>, gain: f32) -> Self {
+        Self {
+            range: 0..samples.len(),
+            samples,
+            gain,
+            fade: 0,
+        }
+    }
+    pub fn select(mut self, trim: std::ops::Range<usize>, fade: bool) -> Option<Self> {
+        self.range = trim.start..trim.end.min(self.samples.len());
+        if self.range.is_empty() {
+            return None;
+        }
+        // Personal trims fade the first and last 3 ms.
+        self.fade = if fade {
+            (self.range.len() / 2).min(144)
+        } else {
+            0
+        };
+        Some(self)
+    }
+    pub fn len(&self) -> usize {
+        self.range.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.range.is_empty()
+    }
+}
+
 /// Cloning a cursor shares the PCM between send and monitor. The audio callback
 /// advances only its own cursor and never waits for the encoder.
 #[derive(Clone)]
 pub(super) struct Sound {
-    pcm: Arc<Vec<f32>>,
+    clip: ClipAudio,
     position: usize,
     ducked: Arc<AtomicBool>,
     gain: f32,
@@ -146,15 +192,30 @@ impl Sound {
         } else {
             (1. - LOW) / (RATE as f32 * 0.32)
         };
-        let remaining = &sound.pcm[sound.position..];
-        for (x, clip) in out.iter_mut().zip(remaining) {
-            if sound.gain != target {
-                sound.gain += (target - sound.gain).clamp(-step, step);
+        let clip = &sound.clip;
+        let samples = &clip.samples[clip.range.clone()];
+        let end = (sound.position + out.len()).min(samples.len());
+        let input = &samples[sound.position..end];
+        if sound.gain == target && sound.position >= clip.fade && end <= samples.len() - clip.fade {
+            for (x, sample) in out.iter_mut().zip(input) {
+                *x = (*x + sample * clip.gain * target).clamp(-1., 1.);
             }
-            *x = (*x + clip * sound.gain).clamp(-1., 1.);
+        } else {
+            for (i, (x, sample)) in out.iter_mut().zip(input).enumerate() {
+                if sound.gain != target {
+                    sound.gain += (target - sound.gain).clamp(-step, step);
+                }
+                let at = sound.position + i;
+                let edge = at.min(samples.len() - 1 - at);
+                let mut value = sample * clip.gain;
+                if edge < clip.fade {
+                    value *= edge as f32 / clip.fade as f32;
+                }
+                *x = (*x + value * sound.gain).clamp(-1., 1.);
+            }
         }
-        sound.position += out.len().min(remaining.len());
-        if sound.position == sound.pcm.len() {
+        sound.position = end;
+        if end == samples.len() {
             *slot = None;
         }
         true
@@ -165,14 +226,63 @@ impl Sound {
 mod tests {
     use super::*;
     #[test]
+    fn shared_edits_match_prepared_audio_across_ducking_and_partial_callbacks() {
+        let samples = Arc::new(
+            (0..FRAME * 36)
+                .map(|i| (i as f32 * 0.031).sin())
+                .collect::<Vec<_>>(),
+        );
+        let gain = 0.76 * 0.91 * 0.52;
+        let speech = Speech::default();
+        for (start, end) in [(301, 302), (480, 665), (144, FRAME * 35), (21, FRAME * 37)] {
+            let input = &samples[start..end.min(samples.len())];
+            let fade = (input.len() / 2).min(144);
+            let prepared: Vec<_> = input
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let d = i.min(input.len() - 1 - i);
+                    let factor = if d < fade { d as f32 / fade as f32 } else { 1. };
+                    v * gain * factor
+                })
+                .collect();
+            let clip = ClipAudio::new(samples.clone(), gain)
+                .select(start..end, true)
+                .unwrap();
+            assert!(Arc::ptr_eq(&clip.samples, &samples));
+            let mut shared = Some(speech.sound(clip));
+            let mut eager = Some(speech.sound(prepared));
+            let mut hold = 0;
+            for n in 0..120 {
+                speech.tick(if n == 3 { 0.1 } else { 0. }, &mut hold);
+                let count = [1, 131, 17, 511, 960][n % 5];
+                let mut actual = vec![0.74; count];
+                let mut expected = actual.clone();
+                assert_eq!(
+                    Sound::mix(&mut shared, &mut actual),
+                    Sound::mix(&mut eager, &mut expected)
+                );
+                assert_eq!(actual, expected);
+            }
+            assert!(shared.is_none() && eager.is_none());
+        }
+        assert!(ClipAudio::new(samples.clone(), gain)
+            .select(0..0, true)
+            .is_none());
+        assert!(ClipAudio::new(samples.clone(), gain)
+            .select(samples.len()..usize::MAX, true)
+            .is_none());
+    }
+
+    #[test]
     fn speech_lowers_only_the_clip_and_both_cursors_recover_smoothly() {
         let speech = Speech::default();
         let mut hold = 0;
         let mut send = Some(speech.sound(vec![0.4; FRAME * 44]));
         let mut local = send.clone();
         assert!(Arc::ptr_eq(
-            &send.as_ref().unwrap().pcm,
-            &local.as_ref().unwrap().pcm
+            &send.as_ref().unwrap().clip.samples,
+            &local.as_ref().unwrap().clip.samples
         ));
         for index in 0..44 {
             let mut net = [if index == 4 { 0.1 } else { 0. }; FRAME];

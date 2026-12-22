@@ -9,6 +9,7 @@ use index::{Index, Item, Section};
 
 #[derive(Default)]
 pub(crate) struct Browser {
+    pub(crate) motion: crate::motion::Photo,
     room: String,
     index: Index,
     section: Section,
@@ -121,6 +122,7 @@ impl Browser {
     }
     fn open(&mut self, index: usize) {
         if self.section == Section::Photos && index < self.results.len() {
+            self.motion = Default::default();
             self.selected = Some(index);
             self.zoom = 1.;
             self.pan = eg::Vec2::ZERO;
@@ -177,28 +179,54 @@ impl App {
             return;
         }
         browser.sync(self);
+        if browser.selected.is_none() {
+            browser.motion = Default::default();
+        }
+        let from_grid = browser.motion.in_grid();
+        let mut transition = browser.motion.frame(ctx);
+        if transition.done() {
+            if !from_grid {
+                return;
+            }
+            browser.scroll_to = browser.selected.take();
+            browser.motion = Default::default();
+            transition = browser.motion.frame(ctx);
+        }
         let grid = browser.selected.is_none();
+        // Going from the grid into its viewer should never flash the chat
+        // underneath. Only the photo and controls move inside this surface.
+        let backdrop = if from_grid { 1. } else { transition.amount };
         let margin = if grid { 16. } else { 10. };
         let size = (ctx.content_rect().size() - eg::Vec2::splat(2. * margin + 32.)).min(if grid {
             eg::vec2(920., 710.)
         } else {
             eg::Vec2::INFINITY
         });
-        let modal = eg::Modal::new("shared-media".into())
-            .backdrop_color(C::from_black_alpha(212))
+        let id = eg::Id::new("shared-media");
+        let modal = eg::Modal::new(id)
+            .area(eg::Modal::default_area(id).fade_in(false))
+            .backdrop_color(C::from_black_alpha(212).gamma_multiply(backdrop))
             .frame(
                 eg::Frame::new()
-                    .fill(if grid { p.bg } else { p.rail })
+                    .fill(if grid {
+                        p.bg
+                    } else {
+                        p.rail.gamma_multiply(backdrop)
+                    })
                     .corner_radius(14)
                     .inner_margin(margin as i8),
             )
             .show(ctx, |ui| {
+                ui.multiply_opacity(transition.amount);
+                if transition.closing {
+                    ui.disable();
+                }
                 ui.set_width(size.x);
                 ui.set_height(size.y);
                 let event = if grid {
                     browser.grid(ui, p, self, size)
                 } else {
-                    browser.photo(ui, p, self, size)
+                    browser.photo(ui, p, self, size, transition)
                 };
                 if browser.saving && !self.files.note.is_empty() {
                     browser.transfer_status(ui, p, &self.files.note, self.files.busy());
@@ -206,6 +234,9 @@ impl App {
                 event
             });
         if modal.should_close() || matches!(modal.inner, Event::Close) {
+            if !from_grid && browser.motion.reverse(ctx, transition) {
+                self.media.browser = Some(browser);
+            }
             return;
         }
         match modal.inner {
@@ -244,11 +275,11 @@ impl Browser {
         n: usize,
         size: eg::Vec2,
         strip: bool,
-    ) -> bool {
+    ) -> Option<eg::Rect> {
         let photo = &self.index.photos[self.results[n]];
         let (area, r) = ui.allocate_exact_size(size, eg::Sense::click());
         if !ui.is_rect_visible(area) {
-            return false;
+            return None;
         }
         let name = photo.name();
         let description = format!("{} · {}\n{name}", photo.who, photo.when);
@@ -316,11 +347,11 @@ impl Browser {
         if w::hand(r).on_hover_text(tip).clicked() {
             if retry {
                 app.media.retry(photo.url());
-                return false;
+                return None;
             }
-            return true;
+            return Some(image);
         }
-        false
+        None
     }
 
     fn grid(&mut self, ui: &mut eg::Ui, p: Palette, app: &App, size: eg::Vec2) -> Event {
@@ -438,8 +469,10 @@ impl Browser {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for n in row * cols..((row + 1) * cols).min(self.results.len()) {
-                        if self.tile(ui, p, app, n, eg::vec2(cell, height), false) {
+                        if let Some(tile) = self.tile(ui, p, app, n, eg::vec2(cell, height), false)
+                        {
                             self.open(n);
+                            self.motion = crate::motion::Photo::from_tile(ui, tile, None);
                         }
                     }
                 });
@@ -450,12 +483,27 @@ impl Browser {
 }
 
 impl Browser {
-    fn photo(&mut self, ui: &mut eg::Ui, p: Palette, app: &App, size: eg::Vec2) -> Event {
-        if ui.input_mut(|s| s.consume_key(eg::Modifiers::NONE, eg::Key::ArrowLeft)) {
+    fn photo(
+        &mut self,
+        ui: &mut eg::Ui,
+        p: Palette,
+        app: &App,
+        size: eg::Vec2,
+        mut transition: crate::motion::PhotoFrame,
+    ) -> Event {
+        let original = self.selected;
+        if !transition.closing
+            && ui.input_mut(|s| s.consume_key(eg::Modifiers::NONE, eg::Key::ArrowLeft))
+        {
             self.step(-1);
         }
-        if ui.input_mut(|s| s.consume_key(eg::Modifiers::NONE, eg::Key::ArrowRight)) {
+        if !transition.closing
+            && ui.input_mut(|s| s.consume_key(eg::Modifiers::NONE, eg::Key::ArrowRight))
+        {
             self.step(1);
+        }
+        if self.selected != original {
+            transition = self.motion.frame(ui.ctx());
         }
         let Some(n) = self.selected else {
             return Event::None;
@@ -534,17 +582,17 @@ impl Browser {
         );
         let image = item.load(app, ui.ctx(), false);
         match image {
-            Load::Ready(tex) => canvas(ui, area, &tex, &mut self.zoom, &mut self.pan),
+            Load::Ready(tex) => canvas(ui, area, &tex, &mut self.zoom, &mut self.pan, transition),
             Load::Waiting => {
                 let (rect, _) = ui.allocate_exact_size(area, eg::Sense::hover());
                 if let Load::Ready(tex) = item.load(app, ui.ctx(), true) {
                     let full = tex.size_vec2();
                     let fitted = full * (area.x / full.x).min(area.y / full.y);
-                    w::picture(
-                        ui.painter(),
+                    transition.paint(
+                        ui,
+                        rect,
                         eg::Rect::from_center_size(rect.center(), fitted),
                         &tex,
-                        0,
                     );
                 }
                 ui.put(
@@ -566,7 +614,7 @@ impl Browser {
         if strip {
             self.strip(ui, p, app, n);
         }
-        if grid {
+        if grid && !(self.motion.in_grid() && self.motion.reverse(ui.ctx(), transition)) {
             self.scroll_to = self.selected.take();
         }
         event
@@ -592,7 +640,10 @@ impl Browser {
                 chosen = n.checked_sub(1);
             }
             for index in first..first + cells {
-                if self.tile(ui, p, app, index, eg::vec2(56., 50.), true) {
+                if self
+                    .tile(ui, p, app, index, eg::vec2(56., 50.), true)
+                    .is_some()
+                {
                     chosen = Some(index);
                 }
             }

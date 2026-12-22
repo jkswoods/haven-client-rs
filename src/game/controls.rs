@@ -97,17 +97,13 @@ fn button(
     } else {
         (p.input, p.text)
     };
-    let highlighted = r.hovered() || r.has_focus();
-    ui.painter().rect_filled(
-        rect,
-        11,
-        if highlighted {
-            fill.lerp_to_gamma(if leave { C::WHITE } else { p.text }, 0.13)
-        } else {
-            fill
-        },
-    );
-    w::icon(ui.painter(), rect.center(), icon, 19., tint);
+    let fill = if r.hovered() || r.has_focus() {
+        fill.lerp_to_gamma(if leave { C::WHITE } else { p.text }, 0.13)
+    } else {
+        fill
+    };
+    ui.painter().rect_filled(rect, 11, fill);
+    w::control_icon(ui, r.id, rect, icon, 19., tint);
     w::hand(r).on_hover_text(label).clicked()
 }
 
@@ -398,7 +394,12 @@ impl Panel {
                                 call.deafen(!deaf);
                             }
                             if sounds
-                                && button(ui, p, i::AUDIO_LINES, "Soundboard", false, false, width)
+                                && app.board.control(
+                                    ui,
+                                    p,
+                                    crate::sounds::Surface::Floating(width),
+                                    Some(call),
+                                )
                             {
                                 reply = Some(Return::Sounds);
                             }

@@ -6,7 +6,7 @@ use crate::{
 };
 use serde_json::json;
 impl Overlay {
-    pub fn settings(&mut self, ui: &mut eg::Ui, p: Palette, app: &App) {
+    pub fn settings(&mut self, ui: &mut eg::Ui, p: Palette, app: &mut App) {
         let prefs = self.prefs.get_or_insert_with(Prefs::load);
         let before = *prefs;
         let available = !cfg!(target_os = "linux")
@@ -42,7 +42,7 @@ impl Overlay {
         let width = ui.available_width();
         let height = (width * 0.43).clamp(164., 226.);
         let (rect, _) = ui.allocate_exact_size(eg::vec2(width, height), eg::Sense::hover());
-        if let Some(texture) = &app.art {
+        if let Some(texture) = app.art.texture(ui, rect) {
             w::picture(ui.painter(), rect, texture, p.radius);
             ui.painter()
                 .rect_filled(rect, p.radius, C::from_black_alpha(38));

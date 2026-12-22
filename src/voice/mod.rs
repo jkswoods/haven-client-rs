@@ -2,12 +2,14 @@
 //! travels on the authenticated Haven connection, outside the plugin runtime.
 mod attenuation;
 pub mod audio;
+#[cfg(test)]
+mod bench;
 mod devices;
 pub mod effects;
 mod levels;
 mod mix;
 mod muted;
-pub use mix::Playback;
+pub use mix::{ClipAudio, Playback};
 mod replay;
 pub use levels::Level;
 mod peer;
@@ -21,7 +23,7 @@ pub mod soundcheck;
 pub mod test_audio;
 pub mod words;
 use crate::{
-    protocol::{get_json, Command},
+    protocol::{get_json, CommandSender},
     s,
 };
 use audio::{Block, Controls, FRAME, RATE};
@@ -31,7 +33,6 @@ use std::{
     collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
-        mpsc::Sender,
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -45,11 +46,82 @@ fn call_encoder() -> opus::Result<opus::Encoder> {
     Ok(encoder)
 }
 
+struct OutgoingVoice {
+    encoder: opus::Encoder,
+    sending: bool,
+}
+
+impl OutgoingVoice {
+    fn new() -> opus::Result<Self> {
+        Ok(Self {
+            encoder: call_encoder()?,
+            sending: false,
+        })
+    }
+    fn send(&mut self, track: &peer::Samples, frame: &Block, audio: &Controls) -> opus::Result<()> {
+        // Keep the input meter, soundboard and trigger processing running
+        // when alone. Discard codec history before a new listener can join.
+        if track.receiver_count() == 0 || audio.stop.load(Relaxed) {
+            if self.sending {
+                self.encoder.reset_state()?;
+                self.sending = false;
+            }
+            return Ok(());
+        }
+        self.sending = true;
+        let mut packet = [0; 1500];
+        let n = self.encoder.encode_float(frame, &mut packet)?;
+        let sample = Sample {
+            data: bytes::Bytes::copy_from_slice(&packet[..n]),
+            duration: Duration::from_millis(20),
+            ..Sample::new(Instant::now())
+        };
+        if !audio.stop.load(Relaxed) {
+            let _ = track.send(Arc::new(sample));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn voice_only_encodes_for_subscribers_and_restarts_with_clean_history() {
+    let audio = Controls::default();
+    let track = peer::track();
+    let mut voice = OutgoingVoice::new().unwrap();
+    let bitrate = opus::Bitrate::Bits(48_000);
+    voice.encoder.set_bitrate(bitrate).unwrap();
+    let tone = std::array::from_fn(|i| 0.1 * (i as f32 * 0.17).sin());
+    voice.send(&track, &tone, &audio).unwrap();
+    assert!(!voice.sending);
+    let mut one = track.subscribe();
+    let mut two = track.subscribe();
+    voice.send(&track, &tone, &audio).unwrap();
+    assert!(voice.sending);
+    let packet = one.try_recv().unwrap();
+    let mut reference = call_encoder().unwrap();
+    reference.set_bitrate(bitrate).unwrap();
+    assert_eq!(
+        packet.data,
+        reference.encode_vec_float(&tone, 1500).unwrap()
+    );
+    assert_eq!(packet.duration, Duration::from_millis(20));
+    assert!(Arc::ptr_eq(&packet, &two.try_recv().unwrap()));
+    drop((one, two));
+    voice.send(&track, &tone, &audio).unwrap();
+    assert!(!voice.sending);
+    let mut next = track.subscribe();
+    voice.send(&track, &tone, &audio).unwrap();
+    assert_eq!(next.try_recv().unwrap().data, packet.data);
+    audio.stop.store(true, Relaxed);
+    voice.send(&track, &tone, &audio).unwrap();
+    assert!(next.try_recv().is_err());
+}
+
 #[derive(Clone)]
 struct Wire {
     local_id: i64,
     code: String,
-    tx: Sender<Command>,
+    tx: CommandSender,
 }
 impl Wire {
     fn send(&self, event: &'static str, mut body: Value) {
@@ -147,7 +219,7 @@ impl Voice {
         token: String,
         channel: &Value,
         local_id: i64,
-        tx: Sender<Command>,
+        tx: CommandSender,
         devices: Devices,
         volume: u32,
     ) -> Self {
@@ -334,7 +406,7 @@ impl Voice {
         mixer.board = None;
         mixer.preview.clear()
     }
-    pub fn play(&self, pcm: Vec<f32>) -> bool {
+    pub fn play(&self, pcm: ClipAudio) -> bool {
         if self.audio.silent() || !self.joined() {
             return false;
         }
@@ -453,7 +525,7 @@ impl Worker {
             simulation,
             self.video.sink,
         );
-        let mut encoder = call_encoder().map_err(|_| "Opus could not start.")?;
+        let mut outgoing = OutgoingVoice::new().map_err(|_| "Opus could not start.")?;
         let mut joined = false;
         let mut muted = self.audio.reminder.detector();
         let (capture, mut frames) = mpsc::channel::<Block>(5);
@@ -483,7 +555,7 @@ impl Worker {
                     match name.as_str(){
                         "voice-existing-users"=>{
                             let rate=data["voiceBitrate"].as_i64().filter(|v|*v>0).unwrap_or(48).clamp(6,256);
-                            let _=encoder.set_bitrate(opus::Bitrate::Bits(rate as i32*1000));
+                            let _=outgoing.encoder.set_bitrate(opus::Bitrate::Bits(rate as i32*1000));
                             if !simulation&&!joined{
                                 devices::start(self.audio.clone(),&self.devices,capture.clone())?;
                             }
@@ -572,9 +644,7 @@ impl Worker {
                         self.audio.speaking.store(now, Relaxed);
                         self.wire.send("voice-speaking",json!({"speaking":now}));
                     }
-                    let encoded=encoder.encode_vec_float(&frame,1500).map_err(|_|"Opus could not encode audio.")?;
-                    let sample=Sample{data:bytes::Bytes::from(encoded),duration:Duration::from_millis(20),..Sample::new(Instant::now())};
-                    if !self.audio.stop.load(Relaxed){let _=track.send(Arc::new(sample));}
+                    outgoing.send(&track, &frame, &self.audio).map_err(|_|"Opus could not encode audio.")?;
                 }
             }
         }

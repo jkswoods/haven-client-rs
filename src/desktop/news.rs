@@ -12,9 +12,8 @@ mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
-    Soundcheck,
+    Chat,
     Effects,
-    Input,
 }
 
 struct Story {
@@ -34,52 +33,56 @@ struct Story {
 }
 const STORIES: &[Story] = &[
     Story {
-        name: "Soundcheck",
-        tab: "Mic setup",
-        compact_y: [0.235, 0.699],
-        hint: "Guided mic setup", icon: i::AUDIO_WAVEFORM,
-        heading: "Tune your microphone",
-        summary: "In 27 seconds, check room noise, typing and quiet speech. Compare the same take before saving settings for this mic.",
-        how: "In Voice & audio, choose Devices and open Soundcheck. Follow the prompts, compare both versions and choose Apply.",
-        screenshot: include_bytes!("../../docs/soundcheck.png"),
-        focus: [0.03,0.05,0.97,0.88],
-        action: Some((Action::Soundcheck,"Open Soundcheck")),
+        name: "Chat",
+        tab: "Chat",
+        hint: "Reactions and photos",
+        icon: i::SMILE_PLUS,
+        heading: "See your reactions land",
+        summary: "Reactions animate when the server confirms them. Photos open from their thumbnails and return there when you close them.",
+        how: "React with a heart, a flame or a laugh. To skip animations, turn on Reduce motion in Chat & privacy.",
+        screenshot: include_bytes!("../../docs/chat-reactions.png"),
+        focus: [0.08, 0.24, 0.71, 0.67],
+        compact_y: [0.42, 0.67],
+        action: Some((Action::Chat, "Open chat settings")),
     },
     Story {
-        name: "Voice effects",
-        tab: "Effects",
-        compact_y: [0.418, 0.641],
-        hint: "Local neural voices", icon: i::WAND_SPARKLES,
-        heading: "Try a new voice",
-        summary: "Ember, Iris, Titan and Pixie run on your device. Neural Scouser adds an experimental pronunciation control.",
-        how: "Open Effects in Voice & audio and pick a voice. Use headphones with Hear myself or record four seconds for a private comparison.",
-        screenshot: include_bytes!("../../docs/effects.png"),
-        focus: [0.03,0.416,0.97,0.85],
-        action: Some((Action::Effects,"Open effects")),
-    },
-    Story {
-        name: "Muted speech",
-        tab: "Mute alert",
-        compact_y: [0.433, 0.548],
-        hint: "Optional reminder", icon: i::MIC_OFF,
-        heading: "Catch a missed callout",
-        summary: "Get a private reminder if you speak while muted. This keeps your mic open for local detection. Muted audio stays out of the call.",
-        how: "Under Input mode in Voice & audio, choose Voice activity and turn on Warn me when I speak while muted. It starts off.",
-        screenshot: include_bytes!("../../docs/input-mode.png"),
-        focus: [0.03,0.14,0.97,0.55],
-        action: Some((Action::Input,"Open input mode")),
+        name: "Soundboard",
+        tab: "Sounds",
+        hint: "Playback controls",
+        icon: i::AUDIO_WAVEFORM,
+        heading: "Stop a sound in one click",
+        summary: "When you play a clip from the wheel, it folds back into the call controls. The ring around Stop shows how much time is left.",
+        how: "In a call, choose My wheel, select a clip and use Play to voice. Click the square to stop or right-click to reopen the library.",
+        screenshot: include_bytes!("../../docs/folder-wheel.png"),
+        focus: [0.05, 0.105, 0.95, 0.96],
+        compact_y: [0.20, 0.77],
+        action: None,
     },
     Story {
         name: "Screen sharing",
         tab: "Sharing",
-        compact_y: [0.104, 0.54],
-        hint: "Browser streams", icon: i::MONITOR,
-        heading: "Watch a friend’s game",
-        summary: "Haven retries stalled browser shares and plays game sound when the browser sends it separately.",
-        how: "In a direct call, select Watch or the LIVE badge. If the picture stays blank, choose Retry video without leaving voice.",
-        screenshot: include_bytes!("../../docs/screen.png"),
-        focus: [0.245,0.104,0.82,0.54],
+        hint: "Less work on stills",
+        icon: i::MONITOR,
+        heading: "Use less CPU on still screens",
+        summary: "Haven skips duplicate video frames while your screen is still. When the picture changes, sharing resumes at up to 15 frames per second.",
+        how: "In a call, choose ⋯ → Share screen. Pick a window or display, check the preview and choose Start sharing.",
+        screenshot: include_bytes!("../../docs/call-compact.png"),
+        focus: [0.105, 0.065, 0.983, 0.49],
+        compact_y: [0.075, 0.32],
         action: None,
+    },
+    Story {
+        name: "Voice calls",
+        tab: "Voice",
+        hint: "Lighter solo calls",
+        icon: i::HEADPHONES,
+        heading: "Try a voice while you wait",
+        summary: "When you’re alone in a call, Haven skips encoding audio for other people. Your mic meter and local voice effects still work.",
+        how: "Put on headphones, open Effects and pick a voice. Choose Hear myself to listen with a two-second delay.",
+        screenshot: include_bytes!("../../docs/effects.png"),
+        focus: [0.03, 0.416, 0.97, 0.85],
+        compact_y: [0.657, 0.85],
+        action: Some((Action::Effects, "Open effects")),
     },
 ];
 
@@ -372,7 +375,10 @@ impl Guide {
                 let mut controls = region(ui, footer, "release-actions");
                 controls.horizontal(|ui| {
                     let story = &STORIES[self.index];
-                    if let Some((dest, label)) = story.action.filter(|_| can_open_voice) {
+                    if let Some((dest, label)) = story
+                        .action
+                        .filter(|(action, _)| *action != Action::Effects || can_open_voice)
+                    {
                         if w::labeled(ui, p, story.icon, label, false, 177., 36.).clicked() {
                             action = Some(dest);
                             close = true;

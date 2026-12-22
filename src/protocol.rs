@@ -1,10 +1,21 @@
 use serde_json::{json, Value};
-use std::{
-    sync::mpsc::{Receiver, Sender, TryRecvError},
-    time::Duration,
-};
-use tungstenite::{stream::MaybeTlsStream, Message};
+use std::{sync::mpsc::Sender, time::Duration};
+use tungstenite::Message;
 pub type Command = (&'static str, Value);
+pub type CommandSender = tokio::sync::mpsc::UnboundedSender<Command>;
+pub type CommandReceiver = tokio::sync::mpsc::UnboundedReceiver<Command>;
+#[cfg(test)]
+mod bench;
+mod socket;
+
+pub fn commands() -> (CommandSender, CommandReceiver) {
+    tokio::sync::mpsc::unbounded_channel()
+}
+
+#[cfg(test)]
+pub fn drain(rx: &mut CommandReceiver) -> impl Iterator<Item = Command> + '_ {
+    std::iter::from_fn(move || rx.try_recv().ok())
+}
 pub enum Event {
     Login(Value),
     Packet(Value),
@@ -200,7 +211,7 @@ pub fn session(
     host: &str,
     token: String,
     tx: Sender<Event>,
-    rx: Receiver<Command>,
+    rx: CommandReceiver,
 ) -> Result<(), String> {
     session_ui(host, token, tx, rx, &crate::connection::Wake::default())
 }
@@ -220,68 +231,64 @@ pub fn session_ui(
     host: &str,
     token: String,
     tx: Sender<Event>,
-    rx: Receiver<Command>,
+    rx: CommandReceiver,
     wake: &crate::connection::Wake,
 ) -> Result<(), String> {
     let endpoint = format!(
         "{}/socket.io/?EIO=4&transport=websocket",
         host.replacen("http", "ws", 1)
     );
-    let (mut sock, _) = tungstenite::client::connect_with_config(endpoint.as_str(), None, 0)
+    let (ws, _) = tungstenite::client::connect_with_config(endpoint.as_str(), None, 0)
         .map_err(|_| "Cannot open the Haven WebSocket.")?;
-    let timeout = Some(Duration::from_millis(90));
-    match sock.get_mut() {
-        MaybeTlsStream::Plain(s) => s.set_read_timeout(timeout),
-        MaybeTlsStream::NativeTls(s) => s.get_mut().set_read_timeout(timeout),
-        _ => return Err("Unsupported transport.".into()),
-    }
-    .map_err(|_| "Socket configuration failed.")?;
-    let fail = |_| "Connection lost. Please reconnect.".to_string();
-    let mut active = std::time::Instant::now();
+    // Drive both directions on this existing server worker. A command or
+    // the final sender dropping wakes it as promptly as an inbound frame.
+    tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|_| "Socket configuration failed.")?
+        .block_on(async { serve(socket::Socket::new(ws)?, token, tx, rx, wake).await })
+}
+
+async fn serve(
+    mut sock: socket::Socket,
+    token: String,
+    tx: Sender<Event>,
+    mut rx: CommandReceiver,
+    wake: &crate::connection::Wake,
+) -> Result<(), String> {
+    use tokio::time::Instant;
+    let mut active = Instant::now();
     let mut acks = Acknowledgements::default();
     let mut liveness = Duration::from_secs(22);
     loop {
-        if active.elapsed() > liveness {
-            return Err("The server stopped responding. Please sign in again.".into());
-        }
-        loop {
-            match rx.try_recv() {
-                Ok((event, data)) => sock
-                    .send(Message::Text(acks.encode(event, data).into()))
-                    .map_err(fail)?,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    let _ = sock.close(None);
+        let message = tokio::select! {
+            _ = tokio::time::sleep_until(active + liveness) => {
+                return Err("The server stopped responding. Please sign in again.".into());
+            }
+            command = rx.recv() => {
+                let Some((event, data)) = command else {
+                    sock.close();
                     return Ok(());
-                }
+                };
+                sock.send(acks.encode(event, data)).await?;
+                continue;
             }
-        }
-        let s = match sock.read() {
-            Ok(Message::Text(s)) => s,
-            Ok(Message::Close(_)) => return Err("Server closed the connection.".into()),
-            Ok(_) => continue,
-            Err(tungstenite::Error::Io(e))
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                continue
-            }
-            Err(e) => return Err(fail(e)),
+            incoming = sock.read() => incoming?,
         };
-        active = std::time::Instant::now();
+        let s = match message {
+            Message::Text(s) => s,
+            Message::Close(_) => return Err("Server closed the connection.".into()),
+            _ => continue,
+        };
+        active = Instant::now();
         if s.starts_with('0') {
-            sock.send(Message::Text(
-                format!("40{}", json!({"token":token})).into(),
-            ))
-            .map_err(fail)?
+            sock.send(format!("40{}", json!({"token":token}))).await?
         } else if s == "2" {
-            sock.send(Message::Text("3".into())).map_err(fail)?
+            sock.send("3").await?
         } else if s.starts_with("40") {
             liveness = Duration::from_secs(90);
-            sock.send(Message::Text("42[\"get-channels\"]".into()))
-                .map_err(fail)?
+            sock.send("42[\"get-channels\"]").await?
         } else if s.starts_with("44") || s.starts_with("41") {
             if temporary_refusal(&s) {
                 return Err("The server is busy. Try again in a moment.".into());

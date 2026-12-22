@@ -271,6 +271,7 @@ impl Board {
         let (rect, r) =
             ui.allocate_exact_size(eg::vec2(ui.available_width(), height), eg::Sense::click());
         let radius = (rect.width().min(rect.height()) * 0.5 - 12.).max(90.);
+        self.wheel_bounds = Some((rect.center(), radius));
         let hovered = r
             .hover_pos()
             .and_then(|pos| radial::hit(pos - rect.center(), radius));
@@ -592,8 +593,9 @@ impl Board {
                         .clicked()
                     {
                         if let Some(id) = ready {
-                            if let Err(e) = self.play(id, call, output, false) {
-                                self.hint = e
+                            match self.play(id, call, output, false) {
+                                Ok(()) => self.fold_wheel(ui.ctx()),
+                                Err(e) => self.hint = e,
                             }
                         }
                     }
@@ -697,7 +699,10 @@ impl App {
             )
         };
         let before = controls(&b.prefs);
-        let response = eg::Modal::new("wheel".into())
+        b.wheel_bounds = None;
+        let id = eg::Id::new("wheel");
+        let response = eg::Modal::new(id)
+            .area(eg::Modal::default_area(id).fade_in(!crate::motion::reduced(ctx)))
             .backdrop_color(p.rail.linear_multiply(0.42))
             .frame(w::panel(p))
             .show(ctx, |ui| {

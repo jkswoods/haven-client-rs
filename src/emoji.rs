@@ -8,7 +8,10 @@ use crate::{
     widgets as w, C,
 };
 use serde_json::Value;
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
 const SHEET: f32 = 2108.;
 const TILE: f32 = SHEET / 2.;
@@ -154,30 +157,45 @@ fn description(s: &str) -> String {
 fn tex_id(tile: usize) -> eg::Id {
     eg::Id::new(("emoji-atlas-16", tile))
 }
-pub fn preload(ctx: &eg::Context) {
+// Convert straight from the decoded sheet into each texture's final pixels.
+// A 2,108 pixel atlas exceeds the default 2,048 texture limit.
+fn atlas_tile(sheet: &image::RgbaImage, tile: usize) -> eg::ColorImage {
+    let side = TILE as usize;
+    let x = (tile % 2) * side;
+    let y = (tile / 2) * side;
+    let mut pixels = Vec::with_capacity(side * side);
+    for row in sheet.rows().skip(y).take(side) {
+        pixels.extend(row.skip(x).take(side).map(|pixel| {
+            let [r, g, b, a] = pixel.0;
+            C::from_rgba_unmultiplied(r, g, b, a)
+        }));
+    }
+    eg::ColorImage::new([side; 2], pixels)
+}
+pub fn preload(ctx: &eg::Context) -> std::thread::JoinHandle<()> {
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         atlas();
         let img = image::load_from_memory(include_bytes!("../assets/twemoji.png"))
             .unwrap()
-            .to_rgba8();
-        // A 2,108 pixel atlas exceeds the default 2,048 texture limit.
-        let size = TILE as u32;
+            .into_rgba8();
         for tile in 0..4 {
-            let x = (tile as u32 % 2) * size;
-            let y = (tile as u32 / 2) * size;
-            let page = image::imageops::crop_imm(&img, x, y, size, size).to_image();
             let tex = ctx.load_texture(
                 "Colour emoji",
-                eg::ColorImage::from_rgba_unmultiplied([size as usize; 2], page.as_raw()),
+                atlas_tile(&img, tile),
                 eg::TextureOptions::LINEAR,
             );
-            ctx.data_mut(|d| d.insert_temp(tex_id(tile), tex));
+            // egui clones temporary data on lookup. Sharing the handle avoids
+            // locking the texture manager twice for each emoji in each frame.
+            ctx.data_mut(|d| d.insert_temp(tex_id(tile), Arc::new(tex)));
         }
         ctx.request_repaint();
-    });
+    })
 }
 pub fn paint(ui: &eg::Ui, media: &Media, code: &str, rect: eg::Rect) {
+    paint_rotated(ui, media, code, rect, 0.);
+}
+pub fn paint_rotated(ui: &eg::Ui, media: &Media, code: &str, rect: eg::Rect, angle: f32) {
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -203,9 +221,16 @@ pub fn paint(ui: &eg::Ui, media: &Media, code: &str, rect: eg::Rect) {
     if let Some(v) = item(code) {
         if let Some(tex) = ui
             .ctx()
-            .data(|d| d.get_temp::<eg::TextureHandle>(tex_id(v.tile)))
+            .data(|d| d.get_temp::<Arc<eg::TextureHandle>>(tex_id(v.tile)))
         {
-            p.image(tex.id(), rect, v.uv, C::WHITE);
+            if angle == 0. {
+                p.image(tex.id(), rect, v.uv, C::WHITE);
+            } else {
+                let mut mesh = eg::Mesh::with_texture(tex.id());
+                mesh.add_rect_with_uv(rect, v.uv, C::WHITE);
+                mesh.rotate(eg::emath::Rot2::from_angle(angle), rect.center());
+                p.add(mesh);
+            }
             return;
         }
         p.circle_filled(rect.center(), rect.width() * 0.4, C::from_rgb(255, 207, 85));
@@ -467,12 +492,18 @@ mod tests {
             .items
             .iter()
             .all(|v| v.tile < 4 && v.uv.min.x >= 0. && v.uv.max.x <= 1. && v.uv.max.y <= 1.));
-        assert_eq!(
-            image::load_from_memory(include_bytes!("../assets/twemoji.png"))
-                .unwrap()
-                .width(),
-            SHEET as u32
-        );
+        let img = image::load_from_memory(include_bytes!("../assets/twemoji.png"))
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(img.dimensions(), (SHEET as u32, SHEET as u32));
+        let side = TILE as u32;
+        for tile in 0..4 {
+            let x = (tile % 2) * side;
+            let y = (tile / 2) * side;
+            let page = image::imageops::crop_imm(&img, x, y, side, side).to_image();
+            let expected = eg::ColorImage::from_rgba_unmultiplied([side as usize; 2], &page);
+            assert!(atlas_tile(&img, tile as usize).pixels == expected.pixels);
+        }
     }
     #[test]
     fn custom_search_stays_in_its_session() {

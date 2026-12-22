@@ -15,42 +15,71 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn room_groups<'a>(
-    channels: &'a [Value],
-    query: &str,
-    only: Option<bool>,
-) -> Vec<(bool, String, Vec<&'a Value>)> {
-    let mut groups = Vec::<(bool, String, Vec<&Value>)>::new();
-    for dm in [false, true] {
-        if only.is_some_and(|v| v != dm) {
-            continue;
-        }
-        for ch in channels.iter().filter(|v| flag(v, "is_dm") == dm) {
-            if !query.is_empty() && !title(ch).to_lowercase().contains(query) {
-                continue;
-            }
-            let cat = if dm {
-                "Direct messages"
-            } else {
-                ch["category"]
-                    .as_str()
-                    .filter(|c| !c.is_empty())
-                    .unwrap_or("Channels")
-            };
-            if let Some(group) = groups
-                .iter_mut()
-                .find(|(is_dm, name, _)| *is_dm == dm && name == cat)
-            {
-                group.2.push(ch);
-            } else {
-                groups.push((dm, cat.to_owned(), vec![ch]));
-            }
-        }
-        if dm && query.is_empty() && !groups.iter().any(|(is_dm, _, _)| *is_dm) {
-            groups.push((true, "Direct messages".into(), vec![]))
+const VOICE_HEIGHT: f32 = 27.;
+
+#[cfg(test)]
+mod tests;
+
+// Only keep the order and headings for the current filter and channel list.
+// Read unread counts, voice rosters and permissions from the current channel.
+#[derive(Default)]
+pub(crate) struct RoomIndex {
+    query: Option<String>,
+    groups: Vec<RoomGroup>,
+}
+
+impl RoomIndex {
+    fn update(&mut self, channels: &[Value], query: &str) {
+        if self.query.as_deref() != Some(query) {
+            self.groups = room_groups(channels, &query.to_lowercase());
+            self.query = Some(query.to_owned());
         }
     }
+}
 
+struct RoomGroup {
+    dm: bool,
+    key: String,
+    label: String,
+    channels: Vec<usize>,
+}
+
+impl RoomGroup {
+    fn new(dm: bool, name: &str) -> Self {
+        Self {
+            dm,
+            key: format!("{dm}:{name}"),
+            label: name.to_uppercase(),
+            channels: Vec::new(),
+        }
+    }
+}
+
+fn room_groups(channels: &[Value], query: &str) -> Vec<RoomGroup> {
+    let mut groups = Vec::new();
+    let mut categories = std::collections::HashMap::new();
+    let mut direct = RoomGroup::new(true, "Direct messages");
+    for (index, ch) in channels.iter().enumerate() {
+        if !query.is_empty() && !title(ch).to_lowercase().contains(query) {
+            continue;
+        }
+        if flag(ch, "is_dm") {
+            direct.channels.push(index);
+            continue;
+        }
+        let name = ch["category"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Channels");
+        let group = *categories.entry(name).or_insert_with(|| {
+            groups.push(RoomGroup::new(false, name));
+            groups.len() - 1
+        });
+        groups[group].channels.push(index);
+    }
+    if !direct.channels.is_empty() || query.is_empty() {
+        groups.push(direct);
+    }
     groups
 }
 
@@ -108,9 +137,14 @@ pub fn counter(ui: &eg::Ui, at: eg::Pos2, count: u64, fg: C, bg: C) -> f32 {
 }
 impl App {
     pub fn cycle_room(&mut self, forward: bool, unread_only: bool) {
-        let list = room_groups(&self.channels, "", None)
-            .into_iter()
-            .flat_map(|(_, _, rows)| rows)
+        self.nav.rooms.update(&self.channels, "");
+        let list = self
+            .nav
+            .rooms
+            .groups
+            .iter()
+            .flat_map(|group| &group.channels)
+            .map(|&i| &self.channels[i])
             .filter(|c| c["code"].is_string())
             .collect::<Vec<_>>();
         if list.len() < 2 {
@@ -137,29 +171,28 @@ impl App {
         }
     }
 
-    fn room_button(&self, ui: &mut eg::Ui, p: Palette, ch: &Value, compact: bool) -> bool {
-        let dm = flag(ch, "is_dm");
-        let selected = self.active["code"] == ch["code"];
-        let count = ch["unreadCount"].as_u64().unwrap_or_default();
-        let (rect, r) = ui.allocate_exact_size(
-            eg::vec2(
-                ui.available_width(),
-                if compact {
-                    29.
-                } else if dm {
-                    39.
-                } else {
-                    34.
-                },
-            ),
-            eg::Sense::click(),
-        );
-        if self.nav.reveal_room && selected {
-            r.scroll_to_me(None);
+    fn room_button(
+        &self,
+        ui: &mut eg::Ui,
+        p: Palette,
+        ch: &Value,
+        compact: bool,
+        rect: eg::Rect,
+    ) -> bool {
+        if self.nav.reveal_room && self.active["code"] == ch["code"] {
+            ui.scroll_to_rect(rect, None);
         }
         if !ui.is_rect_visible(rect) {
             return false;
         }
+        let dm = flag(ch, "is_dm");
+        let selected = self.active["code"] == ch["code"];
+        let count = ch["unreadCount"].as_u64().unwrap_or_default();
+        let r = ui.interact(
+            rect,
+            ui.id().with(("room", s(ch, "code"))),
+            eg::Sense::click(),
+        );
         let back = if selected {
             p.active
         } else if r.hovered() || r.has_focus() {
@@ -257,7 +290,9 @@ impl App {
         let r = if tip.is_empty() {
             r
         } else {
-            r.on_hover_text(preview(tip, 180))
+            r.on_hover_ui(|ui| {
+                ui.label(preview(tip, 180));
+            })
         };
         r.clicked() || open
     }
@@ -266,18 +301,30 @@ impl App {
         ui: &mut eg::Ui,
         p: Palette,
         ch: &Value,
+        room: eg::Rect,
         watch: &mut Option<i64>,
     ) -> Option<(i64, eg::Rect)> {
         let list = ch["voiceUsers"].as_array().filter(|a| !a.is_empty())?;
         let call = self.call.as_ref().filter(|v| ch["code"] == v.code);
         let mut chosen = None;
-        for user in list {
-            let (rect, r) =
-                ui.allocate_exact_size(eg::vec2(ui.available_width(), 27.), eg::Sense::click());
+        let gap = ui.spacing().item_spacing.y;
+        let step = VOICE_HEIGHT + gap;
+        let top = room.bottom() + gap;
+        let first = ((ui.clip_rect().top() - top) / step).floor() as usize;
+        let end = ((ui.clip_rect().bottom() - top) / step).ceil() as usize;
+        for (n, user) in list.iter().enumerate().take(end).skip(first) {
+            let rect = eg::Rect::from_min_size(
+                eg::pos2(room.left(), top + n as f32 * step),
+                eg::vec2(room.width(), VOICE_HEIGHT),
+            );
             if !ui.is_rect_visible(rect) {
                 continue;
             }
             let id = user["id"].as_i64();
+            let key = ui
+                .id()
+                .with(("roster", s(ch, "code"), id.unwrap_or(-(n as i64))));
+            let r = ui.interact(rect, key, eg::Sense::click());
             let peer = call.zip(id.filter(|uid| self.identity["id"] != *uid));
             let muted =
                 peer.is_some_and(|(c, id)| c.audio.mixer.lock().unwrap().level(id).silent());
@@ -468,7 +515,9 @@ impl App {
         let mut pick = None;
         let mut profile = None;
         let mut watch = None;
-        let query = self.search.trim().to_lowercase();
+        let query = self.search.trim();
+        self.nav.rooms.update(&self.channels, query);
+        let filtering = !query.is_empty();
         let width = ui.available_width();
         eg::ScrollArea::vertical()
             .id_salt(("rooms", self.session_id))
@@ -477,59 +526,74 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 2.;
                 ui.set_width(ui.available_width().min(width));
                 let mut any = false;
-                let groups = room_groups(
-                    &self.channels,
-                    &query,
-                    split.then_some(self.nav.selected == 1),
-                );
-                for (dm, name, channels) in groups {
-                    let key = format!("{dm}:{name}");
-                    let folded = self.nav.collapsed.contains(&key) && query.is_empty();
+                let compact = layout == Layout::Compact;
+                let gap = ui.spacing().item_spacing.y;
+                let mut header = None;
+                for group in &self.nav.rooms.groups {
+                    let dm = group.dm;
+                    if split && dm != (self.nav.selected == 1) {
+                        continue;
+                    }
+                    let key = &group.key;
+                    let folded = self.nav.collapsed.contains(key) && !filtering;
                     ui.add_space(9.);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 1.;
-                        let (rect, r) = ui.allocate_exact_size(
-                            eg::vec2(ui.available_width() - if dm { 27. } else { 0. }, 25.),
-                            eg::Sense::click(),
-                        );
-                        let fg = if r.hovered() { p.secondary } else { p.muted };
-                        w::icon(
-                            ui.painter(),
-                            rect.left_center() + eg::vec2(8., 0.),
-                            if folded {
-                                i::CHEVRON_RIGHT
-                            } else {
-                                i::CHEVRON_DOWN
-                            },
-                            13.,
-                            fg,
-                        );
-                        let mut area = rect;
-                        area.min.x += 20.;
-                        room_label(ui, area, &name.to_uppercase(), 11., fg, true);
-                        if w::hand(r).clicked() && !self.nav.collapsed.remove(&key) {
-                            self.nav.collapsed.insert(key.clone());
-                        }
-                        if dm
-                            && w::tool_at(
-                                ui,
-                                p,
-                                i::PLUS,
-                                "New direct message",
-                                false,
-                                25.,
-                                16.,
-                                p.muted,
-                            )
-                            .clicked()
-                        {
-                            self.profiles.new_dm = true;
-                            self.profiles.find.clear();
-                            self.nav.narrow = false;
-                        }
-                    });
+                    // Measure the first category with the current theme. All
+                    // subsequent categories have the same one-line header.
+                    let start = ui.next_widget_position();
+                    if let Some(size) = header.filter(|&size| {
+                        !dm && !ui.is_rect_visible(eg::Rect::from_min_size(start, size))
+                    }) {
+                        ui.allocate_space(size);
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 1.;
+                            let (rect, r) = ui.allocate_exact_size(
+                                eg::vec2(ui.available_width() - if dm { 27. } else { 0. }, 25.),
+                                eg::Sense::click(),
+                            );
+                            let fg = if r.hovered() { p.secondary } else { p.muted };
+                            w::icon(
+                                ui.painter(),
+                                rect.left_center() + eg::vec2(8., 0.),
+                                if folded {
+                                    i::CHEVRON_RIGHT
+                                } else {
+                                    i::CHEVRON_DOWN
+                                },
+                                13.,
+                                fg,
+                            );
+                            let mut area = rect;
+                            area.min.x += 20.;
+                            room_label(ui, area, &group.label, 11., fg, true);
+                            if w::hand(r).clicked() && !self.nav.collapsed.remove(key) {
+                                self.nav.collapsed.insert(key.clone());
+                            }
+                            if dm
+                                && w::tool_at(
+                                    ui,
+                                    p,
+                                    i::PLUS,
+                                    "New direct message",
+                                    false,
+                                    25.,
+                                    16.,
+                                    p.muted,
+                                )
+                                .clicked()
+                            {
+                                self.profiles.new_dm = true;
+                                self.profiles.find.clear();
+                                self.nav.narrow = false;
+                            }
+                        });
+                        header = Some(eg::vec2(
+                            ui.available_width(),
+                            ui.next_widget_position().y - start.y - gap,
+                        ));
+                    }
                     if dm
-                        && channels.is_empty()
+                        && group.channels.is_empty()
                         && !folded
                         && w::hand(
                             ui.add(
@@ -545,7 +609,19 @@ impl App {
                         self.profiles.find.clear();
                         self.nav.narrow = false;
                     }
-                    for ch in channels {
+                    let height = if compact {
+                        29.
+                    } else if dm {
+                        39.
+                    } else {
+                        34.
+                    };
+                    // Reserve the category once. Room and participant hit
+                    // targets use stable IDs independent of the clipped rows.
+                    let area = ui.available_rect_before_wrap();
+                    let mut y = area.top();
+                    for &index in &group.channels {
+                        let ch = &self.channels[index];
                         any = true;
                         if folded
                             && self.active["code"] != ch["code"]
@@ -553,15 +629,31 @@ impl App {
                         {
                             continue;
                         }
-                        if self.room_button(ui, p, ch, layout == Layout::Compact) {
+                        let count = ch["voiceUsers"].as_array().map_or(0, Vec::len);
+                        let top = y;
+                        y += height + gap + (VOICE_HEIGHT + gap) * count as f32;
+                        // A keyboard jump still needs the offscreen room's rect.
+                        if !self.nav.reveal_room
+                            && (top > ui.clip_rect().bottom() || y < ui.clip_rect().top())
+                        {
+                            continue;
+                        }
+                        let room = eg::Rect::from_min_size(
+                            eg::pos2(area.left(), top),
+                            eg::vec2(area.width(), height),
+                        );
+                        if self.room_button(ui, p, ch, compact, room) {
                             pick = Some(ch.clone())
                         }
-                        if let Some(id) = self.room_voice(ui, p, ch, &mut watch) {
+                        if let Some(id) = self.room_voice(ui, p, ch, room, &mut watch) {
                             profile = Some(id)
                         }
                     }
+                    if y > area.top() {
+                        ui.allocate_space(eg::vec2(area.width(), y - area.top() - gap));
+                    }
                 }
-                if !any && !query.is_empty() {
+                if !any && filtering {
                     ui.colored_label(p.muted, "No matching channels");
                 }
             });
@@ -1186,7 +1278,9 @@ impl App {
                     }
                     self.nav.pins = None;
                 }
-                if w::tool(ui, p, i::PIN, "Pinned messages", self.nav.pins.is_some()).clicked() {
+                let pin = w::tool(ui, p, i::PIN, "Pinned messages", self.nav.pins.is_some());
+                self.nav.motion.paint_pin(ui.ctx(), pin.rect.center(), p);
+                if pin.clicked() {
                     self.nav.member_drawer = false;
                     if self.nav.pins.is_some() {
                         self.nav.pins = None
@@ -1211,14 +1305,9 @@ impl App {
                     self.header_call_menu(ui, p, menu);
                 }
                 if show_sounds
-                    && w::tool(
-                        ui,
-                        p,
-                        i::AUDIO_LINES,
-                        "Soundboard   Alt + Shift + S",
-                        self.board.open,
-                    )
-                    .clicked()
+                    && self
+                        .board
+                        .control(ui, p, crate::sounds::Surface::Header, self.call.as_ref())
                 {
                     self.board.open_list()
                 }

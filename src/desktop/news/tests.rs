@@ -11,6 +11,9 @@ fn fresh_installs_skip_the_guide_and_upgrades_show_it_once() {
     assert!(!launch("0.0.2-alpha.10+rebuild"));
     assert!(!launch("0.0.2-alpha.8"));
     assert!(!launch("0.0.2-alpha.10"));
+    assert!(launch("0.0.2-alpha.11"));
+    assert!(!launch("0.0.2-alpha.10"));
+    assert!(!launch("0.0.2-alpha.11"));
     assert!(launch("0.0.2"));
     assert!(!launch("0.0.2"));
 }
@@ -36,7 +39,7 @@ fn upgrades_from_before_the_marker_do_not_read_server_data() {
 #[test]
 fn every_highlight_has_a_valid_local_image_and_instructions() {
     assert_eq!(
-        VERSION, "0.0.2-alpha.10",
+        VERSION, "0.0.2-alpha.11",
         "review the What's new stories for this release"
     );
     for story in STORIES {
@@ -44,6 +47,8 @@ fn every_highlight_has_a_valid_local_image_and_instructions() {
         let [x, y, right, bottom] = story.focus;
         assert!(0. <= x && x < right && right <= 1.);
         assert!(0. <= y && y < bottom && bottom <= 1.);
+        let [top, end] = story.compact_y;
+        assert!(y <= top && top < end && end <= bottom);
         let image = crate::media::decode(story.screenshot, 1400).unwrap();
         assert_eq!(image.len(), 1);
         assert!(image[0].0.width() > 320);
@@ -133,8 +138,8 @@ impl Window {
 #[test]
 fn navigate_zoom_and_dismiss_in_both_window_sizes() {
     for (size, tab) in [
-        (eg::vec2(850., 626.), "Voice effects"),
-        (eg::vec2(520., 480.), "Effects"),
+        (eg::vec2(850., 626.), "Soundboard"),
+        (eg::vec2(520., 480.), "Sounds"),
     ] {
         let mut f = Window::new(size);
         assert!(f.label("What’s new").is_some());
@@ -156,8 +161,15 @@ fn navigate_zoom_and_dismiss_in_both_window_sizes() {
         assert!(!f.guide.visible && f.guide.texture.is_none());
         assert_eq!(f.action, None);
         f.guide.open();
-        f.click("Open Soundcheck");
-        assert_eq!(f.action, Some(Action::Soundcheck));
+        f.click("Open chat settings");
+        assert_eq!(f.action, Some(Action::Chat));
+        assert!(!f.guide.visible);
+        f.guide.open();
+        for _ in 1..STORIES.len() {
+            f.click("Next");
+        }
+        f.click("Open effects");
+        assert_eq!(f.action, Some(Action::Effects));
         assert!(!f.guide.visible);
     }
 }
@@ -166,8 +178,8 @@ fn navigate_zoom_and_dismiss_in_both_window_sizes() {
 fn guide_respects_unavailable_settings_and_escape() {
     let mut f = Window::new(eg::vec2(520., 480.));
     f.voice = false;
-    assert!(f.label("Open Soundcheck").is_none());
-    f.click("Next");
+    assert!(f.label("Open chat settings").is_some());
+    f.click("Voice");
     assert!(f.label("Open effects").is_none());
     f.key(eg::Key::Escape);
     assert!(!f.guide.visible);

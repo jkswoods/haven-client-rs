@@ -99,7 +99,6 @@ impl App {
                 })
                 .inner;
         }
-        let allow = public_links(&self.active, m, &self.channels);
         let mut action = None;
         let mut files = vec![];
         let mut pics = vec![];
@@ -184,7 +183,7 @@ impl App {
                 action = Some(Action::File(file))
             }
         }
-        if allow {
+        if !links.is_empty() && public_links(&self.active, m, &self.channels) {
             for url in links {
                 let a = ui
                     .push_id(&url, |ui| {
@@ -241,19 +240,7 @@ impl App {
                     } else {
                         eg::vec2(w, height)
                     };
-                    let visible = near(ui);
-                    let locked = pic.file.as_ref().is_some_and(|f| f.encrypted) && cipher.is_none();
-                    let state = if locked {
-                        Load::Waiting
-                    } else {
-                        self.media.image(
-                            ui.ctx(),
-                            &pic.url,
-                            cipher,
-                            if sticker { files::STICKER_SIZE } else { 1536 },
-                            visible,
-                        )
-                    };
+                    let request = near(ui);
                     // Haven sends attachments without dimensions. Reserve the same
                     // tile before, during and after download, even on retries.
                     let extent = if multi {
@@ -264,6 +251,19 @@ impl App {
                         eg::vec2(max.x, (max.x * 0.5).min(max.y))
                     };
                     let (rect, response) = ui.allocate_exact_size(extent, eg::Sense::click());
+                    let locked = pic.file.as_ref().is_some_and(|f| f.encrypted) && cipher.is_none();
+                    let state = if locked {
+                        Load::Waiting
+                    } else {
+                        self.media.image_in(
+                            ui,
+                            rect,
+                            &pic.url,
+                            cipher,
+                            if sticker { files::STICKER_SIZE } else { 1536 },
+                            request,
+                        )
+                    };
                     match state {
                         Load::Ready(tex) => {
                             let picture = if multi {
@@ -293,13 +293,17 @@ impl App {
                                 w::icon(ui.painter(), at, i::MAXIMIZE_2, 14., C::WHITE);
                             }
                             if r.clicked() {
-                                index = Some((slides.len(), pic.url.clone()))
+                                index = Some((
+                                    slides.len(),
+                                    pic.url.clone(),
+                                    crate::motion::Photo::from_tile(ui, picture, Some(r.id)),
+                                ))
                             }
                             slides.push(media::Slide::Ready(tex, pic.file.clone()));
                         }
                         Load::Waiting => {
                             ui.painter().rect_filled(rect, p.radius, p.input);
-                            if visible && ui.is_rect_visible(rect) {
+                            if request && ui.is_rect_visible(rect) {
                                 w::icon(
                                     ui.painter(),
                                     rect.center(),
@@ -336,10 +340,11 @@ impl App {
                 }
             });
         }
-        index.map(|(current, url)| {
+        index.map(|(current, url, motion)| {
             Action::Photo(
                 url,
                 Viewer {
+                    motion,
                     slides,
                     current,
                     zoom: 1.,
@@ -536,7 +541,7 @@ impl App {
                 };
                 let r = ui.interact(bounds, id.with(("thumb", n)), eg::Sense::click());
                 draw.rect_filled(bounds, 6, p.input);
-                match self.media.image(ui.ctx(), src, None, 1536, request) {
+                match self.media.image_in(ui, bounds, src, None, 1536, request) {
                     Load::Ready(tex) => {
                         w::picture(&draw, bounds, &tex, 6);
                         let r = r.on_hover_cursor(eg::CursorIcon::ZoomIn);
@@ -545,7 +550,10 @@ impl App {
                             w::icon(&draw, bounds.center(), i::MAXIMIZE_2, 14., C::WHITE);
                         }
                         if r.clicked() {
-                            selected = Some(slides.len());
+                            selected = Some((
+                                slides.len(),
+                                crate::motion::Photo::from_tile(ui, bounds, Some(r.id)),
+                            ));
                         }
                         slides.push(media::Slide::Ready(tex, None));
                     }
@@ -558,8 +566,9 @@ impl App {
                     }
                 }
             }
-            action = selected.map(|current| {
+            action = selected.map(|(current, motion)| {
                 Action::View(Viewer {
+                    motion,
                     slides,
                     current,
                     zoom: 1.,
@@ -612,17 +621,27 @@ impl App {
         let Some(mut v) = self.media.viewer.take() else {
             return;
         };
+        let mut transition = v.motion.frame(ctx);
+        if transition.done() {
+            return;
+        }
         let mut close = false;
         let mut save = None;
-        let modal = eg::Modal::new("lightbox".into())
-            .backdrop_color(C::from_black_alpha(218))
+        let id = eg::Id::new("lightbox");
+        let modal = eg::Modal::new(id)
+            .area(eg::Modal::default_area(id).fade_in(false))
+            .backdrop_color(C::from_black_alpha(218).gamma_multiply(transition.amount))
             .frame(
                 eg::Frame::new()
                     .inner_margin(10)
                     .corner_radius(12)
-                    .fill(p.rail),
+                    .fill(p.rail.gamma_multiply(transition.amount)),
             )
             .show(ctx, |ui| {
+                ui.multiply_opacity(transition.amount);
+                if transition.closing {
+                    ui.disable();
+                }
                 let size = ctx.content_rect().size() - eg::vec2(64., 116.);
                 ui.set_width(size.x);
                 let mut prev = ctx.input(|s| s.key_pressed(eg::Key::ArrowLeft));
@@ -662,7 +681,9 @@ impl App {
                         }
                     });
                 });
-                if v.slides.len() > 1 && (prev || next) {
+                if !transition.closing && v.slides.len() > 1 && (prev || next) {
+                    v.motion = Default::default();
+                    transition = v.motion.frame(ctx);
                     v.current =
                         (v.current + if next { 1 } else { v.slides.len() - 1 }) % v.slides.len();
                     v.zoom = 1.;
@@ -696,9 +717,9 @@ impl App {
                         return;
                     }
                 };
-                canvas(ui, size, &tex, &mut v.zoom, &mut v.pan);
+                canvas(ui, size, &tex, &mut v.zoom, &mut v.pan, transition);
             });
-        if !modal.should_close() && !close {
+        if (!modal.should_close() && !close) || v.motion.reverse(ctx, transition) {
             self.media.viewer = Some(v);
         }
         if let Some(file) = save {
@@ -713,6 +734,7 @@ fn canvas(
     tex: &eg::TextureHandle,
     zoom: &mut f32,
     pan: &mut eg::Vec2,
+    transition: crate::motion::PhotoFrame,
 ) {
     let ctx = ui.ctx().clone();
     let (rect, r) = ui.allocate_exact_size(size, eg::Sense::click_and_drag());
@@ -729,11 +751,11 @@ fn canvas(
     let shown = full * (size.x / full.x).min(size.y / full.y).min(1.) * *zoom;
     let bounds = (shown - size).max(eg::Vec2::ZERO) * 0.5;
     *pan = (*pan).clamp(-bounds, bounds);
-    ui.painter_at(rect).image(
-        tex.id(),
+    transition.paint(
+        ui,
+        rect,
         eg::Rect::from_center_size(rect.center() + *pan, shown),
-        eg::Rect::from_min_max(eg::Pos2::ZERO, eg::pos2(1., 1.)),
-        C::WHITE,
+        tex,
     );
     if r.dragged() {
         ui.ctx().set_cursor_icon(eg::CursorIcon::Grabbing)

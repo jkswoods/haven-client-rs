@@ -2,7 +2,6 @@ use super::*;
 use serde_json::json;
 use std::{
     collections::HashMap,
-    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -70,7 +69,7 @@ fn record_trim_preview_attach_and_remove_in_a_small_window_without_sending() {
     let ctx = eg::Context::default();
     crate::theme::fonts(&ctx);
     Palette::default().apply(&ctx);
-    let (tx, rx) = mpsc::channel();
+    let (tx, mut rx) = crate::protocol::commands();
     let mut app = App {
         active: json!({"code":"one","name":"general"}),
         tx: Some(tx),

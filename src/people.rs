@@ -5,7 +5,7 @@ use crate::{
     chat::preview,
     eg, files, flag, icons as i,
     media::{Load, Viewer},
-    rich, s,
+    motion, rich, s,
     theme::{self, bold, Palette},
     widgets as w, App, C, R,
 };
@@ -19,6 +19,7 @@ pub struct Profiles {
     dm: HashMap<String, Value>,
     pub card: Option<Value>,
     anchor: Option<eg::Rect>,
+    reveal: Option<motion::Reveal>,
     content_height: Option<f32>,
     requested: Option<Instant>,
     pub new_dm: bool,
@@ -462,6 +463,7 @@ impl App {
             return;
         }
         self.profiles.anchor = None;
+        self.profiles.reveal = None;
         self.profiles.content_height = None;
         if id <= 0 {
             return;
@@ -474,6 +476,7 @@ impl App {
             card = self.identity.clone();
         }
         self.profiles.card = Some(card);
+        self.profiles.reveal = Some(motion::Reveal::open());
         self.profiles.requested = Some(Instant::now());
         self.profiles.note.clear();
         self.profiles.editing = false;
@@ -739,6 +742,7 @@ impl App {
         let own = u["id"] == self.identity["id"];
         let Some(id) = u["id"].as_i64() else { return };
         let mut close = false;
+        let mut show_keys = false;
         let mut message = false;
         let mut zoom = None;
         let screen = ctx.content_rect().shrink(10.);
@@ -765,8 +769,24 @@ impl App {
         );
         let width = (rect.width() - margin.x).max(1.);
         let area_id = eg::Id::new(("profile", self.session_id, id));
+        let closing = self
+            .profiles
+            .reveal
+            .as_ref()
+            .is_some_and(motion::Reveal::closing);
+        let reveal = self
+            .profiles
+            .reveal
+            .as_ref()
+            .map_or(1., |r| r.amount(ctx, motion::PANEL, motion::TAP));
+        if closing && reveal <= 0. {
+            self.profiles.card = None;
+            self.profiles.reveal = None;
+            return;
+        }
         let area = eg::Area::new(area_id)
             .kind(eg::UiKind::Popup)
+            .fade_in(false)
             .order(eg::Order::Foreground)
             .sense(eg::Sense::hover())
             .movable(false)
@@ -776,8 +796,12 @@ impl App {
         let modal = eg::Modal::new(area_id)
             .backdrop_color(C::TRANSPARENT)
             .area(area)
-            .frame(frame)
+            .frame(frame.multiply_with_opacity(reveal))
             .show(ctx, |ui| {
+                ui.multiply_opacity(reveal);
+                if closing {
+                    ui.disable();
+                }
                 ui.set_width(width);
                 let mut content = |ui: &mut eg::Ui| {
                     ui.set_width(width);
@@ -814,12 +838,11 @@ impl App {
                     ui.painter().circle_filled(face.center(), 43., p.bg);
                     self.avatar_at(ui, p, &u, face, p.bg, true);
                     if let Some(tex) = self.profile_picture(ctx, s(&u, "avatar"), 384) {
-                        if ui
+                        let r = ui
                             .interact(face, ui.id().with("photo"), eg::Sense::click())
-                            .on_hover_cursor(eg::CursorIcon::ZoomIn)
-                            .clicked()
-                        {
-                            zoom = Some(tex)
+                            .on_hover_cursor(eg::CursorIcon::ZoomIn);
+                        if r.clicked() {
+                            zoom = Some((tex, motion::Photo::from_tile(ui, face, Some(r.id))))
                         }
                     }
                     ui.add_space(33.);
@@ -838,8 +861,8 @@ impl App {
                         .is_some_and(|t| t.elapsed().as_secs() > 6)
                         && ui.button("Retry profile").clicked()
                     {
-                        self.open_profile(id);
-                        self.profiles.anchor = anchor;
+                        self.profiles.requested = Some(Instant::now());
+                        self.emit("get-user-profile", json!({"userId":id}));
                     }
                     if own && self.profiles.editing {
                         self.edit_profile(ui, p);
@@ -906,8 +929,7 @@ impl App {
                             )
                             .clicked()
                             {
-                                close = true;
-                                self.dm.show(&self.active);
+                                show_keys = true;
                             }
                         }
                         if w::labeled(
@@ -943,18 +965,39 @@ impl App {
                 }
             });
         let height = modal.inner;
+        if reveal < 1. {
+            // Paint towards the side nearest the avatar. Keep measurement,
+            // scroll limits and all interactions in their final coordinates.
+            let card = modal.response.rect;
+            let pivot = anchor.map_or(card.center(), |a| card.clamp(a.center()));
+            ctx.transform_layer_shapes(
+                modal.response.layer_id,
+                motion::around(pivot, 0.92 + 0.08 * reveal),
+            );
+        }
         self.profiles.content_height = Some(height);
         if (height - previous).abs() > 0.5 {
             ctx.request_discard("Place the complete profile beside its source");
         }
-        if modal.should_close() || close {
+        if show_keys {
             self.profiles.card = None;
+            self.dm.show(&self.active);
+        } else if (modal.should_close() || close)
+            && !self
+                .profiles
+                .reveal
+                .as_mut()
+                .is_some_and(|r| r.reverse(ctx, reveal))
+        {
+            self.profiles.card = None;
+            self.profiles.reveal = None;
         }
         if message {
             self.start_dm(id)
         }
-        if let Some(tex) = zoom {
+        if let Some((tex, motion)) = zoom {
             self.media.viewer = Some(Viewer {
+                motion,
                 slides: vec![crate::media::Slide::Ready(tex, None)],
                 current: 0,
                 zoom: 1.,
@@ -1213,6 +1256,42 @@ fn card_rect(screen: eg::Rect, anchor: Option<eg::Rect>, desired: eg::Vec2) -> e
         };
     }
     eg::Rect::from_min_size(pos.clamp(screen.min, screen.max - size), size)
+}
+
+#[test]
+fn dismissing_a_profile_reverses_once_and_reduced_motion_closes_immediately() {
+    let ctx = eg::Context::default();
+    theme::fonts(&ctx);
+    let mut app = App::default();
+    let anchor = eg::Rect::from_center_size(eg::pos2(38., 148.), eg::Vec2::splat(36.));
+    let paint = |app: &mut App, escape: bool| {
+        let mut input = eg::RawInput::default();
+        if escape {
+            for pressed in [true, false] {
+                input.events.push(eg::Event::Key {
+                    key: eg::Key::Escape,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
+                });
+            }
+        }
+        let _ = ctx.run_ui(input, |_| app.profile_dialog(&ctx, Palette::default()));
+    };
+    app.profile_at(3, anchor);
+    paint(&mut app, false);
+    paint(&mut app, false);
+    paint(&mut app, true);
+    assert!(app.profiles.reveal.as_ref().unwrap().closing());
+    assert_eq!(app.profiles.anchor, Some(anchor));
+    app.profile_at(4, anchor);
+    assert!(!app.profiles.reveal.as_ref().unwrap().closing());
+    motion::set_reduced(&ctx);
+    paint(&mut app, false);
+    paint(&mut app, false);
+    paint(&mut app, true);
+    assert!(app.profiles.card.is_none());
 }
 
 #[test]

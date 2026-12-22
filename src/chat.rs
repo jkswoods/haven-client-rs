@@ -42,6 +42,7 @@ use std::{
 };
 #[derive(Default)]
 pub struct State {
+    pub motion: crate::motion::Chat,
     pub expire_at: Option<i64>,
     pub server: String,
     pub icon: String,
@@ -59,10 +60,13 @@ pub struct State {
     pub other_voice: bool,
     pub live_in_channel: std::collections::BTreeSet<i64>,
     pub reveal_room: bool,
+    pub rooms: crate::rooms::RoomIndex,
+    pub unread_total: std::cell::OnceCell<u64>,
     pub find: bool,
     pub focus_find: bool,
     pub collapsed: std::collections::HashSet<String>,
     pub pending: String,
+    /// Per-user deadlines. Parked sessions also expire these in App::pump.
     pub typing: BTreeMap<String, Instant>,
     pub sent_typing: Option<Instant>,
     pub last_read: i64,
@@ -103,14 +107,16 @@ pub fn preview(text: &str, limit: usize) -> String {
     } else {
         text
     };
-    let mut chars = text.chars();
-    let mut short = chars
-        .by_ref()
-        .take(limit)
-        .collect::<String>()
-        .replace(['\n', '\r'], " ");
-    if chars.next().is_some() {
-        short.push('…')
+    if text.len() <= limit && !text.contains(['\n', '\r']) {
+        return text.to_owned();
+    }
+    let mut short = String::with_capacity(text.len().min(limit));
+    for (i, ch) in text.chars().enumerate() {
+        if i == limit {
+            short.push('…');
+            break;
+        }
+        short.push(if matches!(ch, '\n' | '\r') { ' ' } else { ch });
     }
     short
 }
@@ -191,6 +197,7 @@ impl App {
         self.nav.delete = None;
         self.nav.lookup = None;
         self.nav.pins = None;
+        self.nav.motion = Default::default();
         self.nav.member_drawer = false;
         self.nav.expire_at = None;
         self.nav.nsfw = false;
@@ -272,8 +279,24 @@ impl App {
         );
     }
 
+    pub(crate) fn unread_total(&self) -> u64 {
+        *self.nav.unread_total.get_or_init(|| {
+            self.channels
+                .iter()
+                .filter_map(|c| c["unreadCount"].as_u64())
+                .fold(0u64, u64::saturating_add)
+        })
+    }
+    fn note_unread(&mut self, code: &Value) {
+        if let Some(ch) = self.channels.iter_mut().find(|c| c["code"] == *code) {
+            ch["unreadCount"] = json!(ch["unreadCount"].as_u64().unwrap_or(0).saturating_add(1));
+            self.nav.unread_total.take();
+        }
+    }
     fn joined(&mut self, data: &Value, restored: bool) {
         self.channels = data.as_array().cloned().unwrap_or_default();
+        self.nav.rooms = Default::default();
+        self.nav.unread_total.take();
         if restored
             || !self
                 .channels
@@ -447,7 +470,6 @@ impl App {
                     | "message-burned"
                     | "message-pinned"
                     | "message-unpinned"
-                    | "reactions-updated"
             ))
             || event == "search-results"
         {
@@ -541,6 +563,7 @@ impl App {
                 self.emit("get-channels", json!({}))
             }
             "error-msg" => {
+                self.nav.motion = Default::default();
                 self.status = preview(data.as_str().unwrap_or("Request refused."), 240);
                 self.nav.loading = false;
             }
@@ -665,16 +688,7 @@ impl App {
                             }
                         }
                         self.nav.waiting = self.nav.waiting.saturating_add(1);
-                        if let Some(ch) = self
-                            .channels
-                            .iter_mut()
-                            .find(|c| c["code"] == data["channelCode"])
-                        {
-                            ch["unreadCount"] = json!(ch["unreadCount"]
-                                .as_u64()
-                                .unwrap_or_default()
-                                .saturating_add(1));
-                        }
+                        self.note_unread(&data["channelCode"]);
                     }
                     self.note_deadline(&msg);
                     self.messages.push(msg);
@@ -686,22 +700,19 @@ impl App {
                 }
             }
             "new-message" if data["message"]["user_id"] != self.identity["id"] => {
-                if let Some(ch) = self
-                    .channels
-                    .iter_mut()
-                    .find(|c| c["code"] == data["channelCode"])
-                {
-                    ch["unreadCount"] =
-                        json!(ch["unreadCount"].as_u64().unwrap_or(0).saturating_add(1));
-                }
+                self.note_unread(&data["channelCode"]);
             }
             "message-deleted" | "message-burned" if here => self.remove_message(&data["messageId"]),
-            "message-burning" | "poll-updated" | "message-highlighted" if here => {
-                self.apply_message_state(event, data)
-            }
-            "message-edited" | "message-pinned" | "message-unpinned" | "reactions-updated"
+            "message-burning" | "poll-updated" | "message-highlighted" | "reactions-updated"
                 if here =>
             {
+                if event == "reactions-updated" {
+                    self.nav.motion.confirm(event, data, &self.identity["id"]);
+                }
+                self.apply_message_state(event, data)
+            }
+            "message-edited" | "message-pinned" | "message-unpinned" if here => {
+                self.nav.motion.confirm(event, data, &self.identity["id"]);
                 if let Some(m) = self
                     .messages
                     .iter_mut()
@@ -713,7 +724,6 @@ impl App {
                             crate::dm::incoming(m, group);
                             m["edited_at"] = data["editedAt"].clone();
                         }
-                        "reactions-updated" => m["reactions"] = data["reactions"].clone(),
                         _ => m["pinned"] = json!(event == "message-pinned"),
                     }
                 }
@@ -744,9 +754,8 @@ impl App {
             }
 
             "user-typing" if here => {
-                self.nav
-                    .typing
-                    .insert(s(data, "username").into(), Instant::now());
+                let until = Instant::now() + std::time::Duration::from_millis(3400);
+                self.nav.typing.insert(s(data, "username").into(), until);
             }
             "search-results"
                 if !flag(&self.active, "is_dm")
@@ -789,8 +798,56 @@ mod tests {
         json!({"name":"Room","id":id,"code":format!("{id:08x}"),"text_enabled":1})
     }
     #[test]
+    fn only_a_visible_typing_indicator_needs_a_deadline() {
+        use std::time::Duration;
+        let ctx = crate::eg::Context::default();
+        crate::theme::fonts(&ctx);
+        crate::theme::Palette::default().apply(&ctx);
+        let mut app = App {
+            connected: true,
+            identity: json!({"id":1,"username":"reader"}),
+            active: room(1),
+            channels: vec![room(1)],
+            ..Default::default()
+        };
+        let frame = |app: &mut App, visible: bool| {
+            let output = ctx.run_ui(Default::default(), |ui| {
+                app.pump(ui.ctx());
+                if visible {
+                    app.chat(ui);
+                }
+            });
+            output.viewport_output[&crate::eg::ViewportId::ROOT].repaint_delay
+        };
+        app.packet(
+            "user-typing",
+            &json!({"channelCode":"00000001", "username":"Ash"}),
+        );
+        for _ in 0..5 {
+            frame(&mut app, false);
+        }
+        assert!(frame(&mut app, false) > Duration::from_secs(8));
+        for _ in 0..5 {
+            frame(&mut app, true);
+        }
+        let delay = frame(&mut app, true);
+        assert!(
+            (Duration::from_secs(1)..=Duration::from_millis(3400)).contains(&delay),
+            "{delay:?}"
+        );
+        app.nav
+            .typing
+            .insert("Ash".into(), Instant::now() - Duration::from_secs(1));
+        for _ in 0..3 {
+            frame(&mut app, false);
+        }
+        assert!(app.nav.typing.is_empty());
+        assert!(frame(&mut app, false) > Duration::from_secs(8));
+    }
+
+    #[test]
     fn voice_rosters_are_visible_before_joining_and_scoped_to_accessible_rooms() {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, mut rx) = crate::protocol::commands();
         let mut app = App {
             tx: Some(tx),
             connected: true,
@@ -800,7 +857,7 @@ mod tests {
         disabled["voice_enabled"] = json!(0);
         let rooms = json!([room(1), room(2), disabled]);
         app.packet("channels-list", &rooms);
-        let events = rx.try_iter().collect::<Vec<_>>();
+        let events = crate::protocol::drain(&mut rx).collect::<Vec<_>>();
         assert!(events.contains(&("get-voice-counts", json!({}))));
         assert!(events.contains(&("request-voice-users", json!({"code":"00000001"}))));
         assert!(events
@@ -837,7 +894,7 @@ mod tests {
         app.packet("channels-list", &json!([room(1)]));
         assert_eq!(app.channels.len(), 1);
         assert!(app.channels[0]["voiceUsers"].is_null());
-        assert!(rx.try_iter().any(|(event, _)| event == "get-voice-counts"));
+        assert!(crate::protocol::drain(&mut rx).any(|(event, _)| event == "get-voice-counts"));
     }
     #[test]
     fn live_badges_follow_only_the_current_room_and_never_join_a_call() {

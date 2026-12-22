@@ -630,8 +630,8 @@ impl Form {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn ready() -> (App, mpsc::Receiver<crate::Command>) {
-        let (tx, rx) = mpsc::channel();
+    fn ready() -> (App, crate::protocol::CommandReceiver) {
+        let (tx, rx) = crate::protocol::commands();
         let mut a = App {
             connected: true,
             tx: Some(tx),
@@ -646,7 +646,7 @@ mod tests {
     }
     #[test]
     fn snapshots_are_allowlisted_and_concurrent_edits_never_silently_overwrite() {
-        let (mut app, rx) = ready();
+        let (mut app, mut rx) = ready();
         assert!(!app.admin.form.values.contains_key("turn_password"));
         assert!(!app.admin.form.values.contains_key("voice_relay_port"));
         let f = fields::get("server_name").unwrap();
@@ -680,7 +680,7 @@ mod tests {
     }
     #[test]
     fn revocation_discards_edits_before_sending() {
-        let (mut app, rx) = ready();
+        let (mut app, mut rx) = ready();
         app.admin
             .form
             .set(fields::get("max_upload_mb").unwrap(), "10".into());

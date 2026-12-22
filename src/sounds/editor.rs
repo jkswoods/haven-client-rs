@@ -7,6 +7,8 @@ use super::{
 use crate::widgets::EditMenu as _;
 use std::path::Path;
 const MIN_MS: u32 = 50;
+#[cfg(test)]
+mod bench;
 pub(super) mod call;
 mod existing;
 mod note;
@@ -23,8 +25,9 @@ enum Handle {
 struct Cut {
     name: String,
     source: String,
-    samples: Vec<f32>,
+    samples: Arc<Vec<f32>>,
     peaks: Vec<f32>,
+    bars: Bars,
     duration: u32,
     start: u32,
     end: u32,
@@ -33,6 +36,13 @@ struct Cut {
     level: u32,
     divisor: u32,
 }
+
+#[derive(Default)]
+struct Bars {
+    window: (u32, u32),
+    heights: Vec<f32>,
+}
+
 impl Cut {
     fn open(path: &Path, limit: u32) -> Result<Self, String> {
         let bytes = crate::files::read(path)?;
@@ -46,6 +56,14 @@ impl Cut {
         Self::new(source, name, samples, limit)
     }
     fn new(source: String, name: String, samples: Vec<f32>, limit: u32) -> Result<Self, String> {
+        Self::from_shared(source, name, Arc::new(samples), limit)
+    }
+    fn from_shared(
+        source: String,
+        name: String,
+        samples: Arc<Vec<f32>>,
+        limit: u32,
+    ) -> Result<Self, String> {
         let duration = (samples.len() / 48) as u32;
         if duration < MIN_MS {
             return Err("This recording is too short. Choose at least 50 ms.".into());
@@ -68,6 +86,7 @@ impl Cut {
             source,
             samples,
             peaks,
+            bars: Bars::default(),
             duration,
             start: 0,
             end,
@@ -112,6 +131,24 @@ impl Cut {
             self.start.saturating_sub(extra),
             (self.end + extra).min(self.duration),
         );
+    }
+    // The peaks belong to this cut and never change. Only the time window
+    // and column count affect their maxima. Selection, volume, the playhead
+    // and the compact layout are applied separately when painting.
+    fn visible_bars(&mut self, count: usize) -> &[f32] {
+        let bars = &mut self.bars;
+        if bars.window != self.window || bars.heights.len() != count {
+            let (from, to) = self.window;
+            let peaks = &self.peaks[from as usize..to as usize];
+            bars.window = self.window;
+            bars.heights.clear();
+            bars.heights.extend((0..count).map(|i| {
+                let start = peaks.len() * i / count;
+                let end = (peaks.len() * (i + 1) / count).max(start + 1);
+                peaks[start..end].iter().copied().fold(0., f32::max)
+            }));
+        }
+        &bars.heights
     }
     fn waveform(
         &mut self,
@@ -196,11 +233,8 @@ impl Cut {
             p.accent.gamma_multiply(0.13),
         );
         let bars = (range.width() / 3.5).max(1.) as usize;
-        for n in 0..bars {
+        for (n, &v) in self.visible_bars(bars).iter().enumerate() {
             let px = eg::lerp(range.x_range(), (n as f32 + 0.5) / bars as f32);
-            let first = from as usize + (to - from) as usize * n / bars;
-            let end = (from as usize + (to - from) as usize * (n + 1) / bars).max(first + 1);
-            let v = self.peaks[first..end].iter().copied().fold(0., f32::max);
             let h = (v * if short { 17. } else { 29. }).max(1.);
             draw.vline(
                 px,
@@ -870,29 +904,33 @@ impl Board {
             self.editor.send(change, scope, ui.ctx());
         } else {
             let gain = level as f32 * self.prefs.level as f32 * 0.0001;
-            let mut data = if let Some(w) = wave {
+            let multiplier = if mode == Mode::Local {
+                self.editor.edit.as_ref().map_or(1., |e| e.original.level)
+            } else {
+                1.
+            };
+            let gain = gain * multiplier;
+            if gain == 0. {
+                self.editor.note = "Raise the volume to hear a preview.".into();
+                return;
+            }
+            let data = if let Some(w) = wave {
                 match decode(w, "preview.wav") {
-                    Ok(d) => d,
+                    Ok(d) => ClipAudio::new(Arc::new(d), gain),
                     Err(e) => {
                         self.editor.note = e.message().into();
                         return;
                     }
                 }
             } else {
-                cut.samples().to_vec()
+                let range = cut.start as usize * 48..cut.end as usize * 48;
+                let Some(clip) = ClipAudio::new(cut.samples.clone(), gain).select(range, false)
+                else {
+                    self.editor.note = "Select a longer clip to preview.".into();
+                    return;
+                };
+                clip
             };
-            let multiplier = if mode == Mode::Local {
-                self.editor.edit.as_ref().map_or(1., |e| e.original.level)
-            } else {
-                1.
-            };
-            for x in &mut data {
-                *x *= gain * multiplier
-            }
-            if gain * multiplier == 0. {
-                self.editor.note = "Raise the volume to hear a preview.".into();
-                return;
-            }
             match self.listen(scope.call, scope.output, data) {
                 Ok(()) => {
                     self.editor.note.clear();
@@ -907,6 +945,34 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn waveform_follows_zoom_and_resize_but_not_the_selection() {
+        let samples = (0..48 * 1200).map(|i| (i / 48 % 53) as f32 / 52.).collect();
+        let mut cut = Cut::new("clip.wav".into(), "Clip".into(), samples, 512).unwrap();
+        let full = cut.visible_bars(197).to_vec();
+        cut.adjust(Handle::Start, 930, 1000);
+        cut.level = 22;
+        assert_eq!(cut.visible_bars(197), full);
+        cut.zoom();
+        let (from, to) = cut.window;
+        assert!(from > 0);
+        for count in [197, 540, 1, 197] {
+            let span = (to - from) as usize;
+            let expected = (0..count)
+                .map(|i| {
+                    let a = from as usize + span * i / count;
+                    let b = from as usize + span * (i + 1) / count;
+                    cut.peaks[a..b.max(a + 1)]
+                        .iter()
+                        .copied()
+                        .fold(0., f32::max)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(cut.visible_bars(count), expected);
+        }
+        cut.zoom();
+        assert_eq!(cut.visible_bars(197), full);
+    }
     #[test]
     fn personal_edit_saves_from_the_narrow_panel_without_a_server_or_upload() {
         let ctx = eg::Context::default();
@@ -928,7 +994,7 @@ mod tests {
         app.board.cache.insert(
             path.clone(),
             Sample::Ready(Audio {
-                samples: pcm,
+                samples: Arc::new(pcm),
                 peaks: [1.; 13],
                 clipped: false,
             }),

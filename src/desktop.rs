@@ -1,6 +1,8 @@
 //! Each server has its own App, including socket, encryption state, media,
 //! extension processes and drafts. The OS credential store handles saved sign-ins.
 use crate::widgets::EditMenu as _;
+mod backdrop;
+pub(crate) use backdrop::Backdrop;
 mod news;
 mod settings;
 mod startup;
@@ -72,6 +74,16 @@ impl Bookmarks {
         saved
     }
     fn put(&mut self, origin: &str, label: &str) -> bool {
+        // Connected sessions report their canonical address on every frame.
+        // A match against an already cleaned bookmark needs no URL parsing.
+        if self.current == origin
+            && self
+                .servers
+                .iter()
+                .any(|s| s.origin == origin && (label.is_empty() || s.label == label))
+        {
+            return false;
+        }
         let Ok(origin) = protocol::origin(origin) else {
             return false;
         };
@@ -146,12 +158,20 @@ struct History {
     index: usize,
 }
 impl History {
-    fn visit(&mut self, place: Location) {
-        if place.host.is_empty() || self.locations.get(self.index) == Some(&place) {
+    fn visit(&mut self, host: &str, room: &str) {
+        if host.is_empty()
+            || self
+                .locations
+                .get(self.index)
+                .is_some_and(|p| p.host == host && p.room == room)
+        {
             return;
         }
         self.locations.truncate(self.index + 1);
-        self.locations.push(place);
+        self.locations.push(Location {
+            host: host.to_owned(),
+            room: room.to_owned(),
+        });
         if self.locations.len() > 64 {
             self.locations.remove(0);
         }
@@ -178,7 +198,6 @@ pub struct Desktop {
     current: String,
     saved: Bookmarks,
     images: HashMap<String, eg::TextureHandle>,
-    art: eg::TextureHandle,
     badge: eg::TextureHandle,
     history: History,
     jump: Jump,
@@ -194,14 +213,13 @@ pub struct Desktop {
     game: crate::game::Overlay,
 }
 impl Desktop {
-    pub fn new(art: eg::TextureHandle, badge: eg::TextureHandle) -> Self {
+    pub fn new(badge: eg::TextureHandle) -> Self {
         let news = news::Guide::on_launch(&configuration());
         let saved = Bookmarks::load();
         let current = saved.current.clone();
         let mut active = App {
             host: current.clone(),
             host_fixed: !current.is_empty(),
-            art: Some(art.clone()),
             ..Default::default()
         };
         active.resume();
@@ -211,7 +229,6 @@ impl Desktop {
             active,
             current,
             saved,
-            art,
             badge,
             images: Default::default(),
             parked: Default::default(),
@@ -249,13 +266,14 @@ impl Desktop {
         let next = self.parked.remove(&host).unwrap_or_else(|| App {
             host: host.clone(),
             host_fixed: !host.is_empty(),
-            art: Some(self.art.clone()),
             ..App::default()
         });
         let mut previous = std::mem::replace(&mut self.active, next);
+        self.active.art = std::mem::take(&mut previous.art);
         previous.applied = None;
         previous.outbox.pause_sends();
         previous.inbox.close();
+        previous.nav.motion = Default::default();
         previous.media.background(true);
         self.active.media.background(false);
         self.active.set_preferences(self.prefs);
@@ -348,20 +366,18 @@ impl Desktop {
         }
         self.active.nav.other_voice = self.parked.values().any(|a| a.call.is_some());
         if self.active.connected {
-            self.current = self.active.host.clone();
+            if self.current != self.active.host {
+                self.current.clone_from(&self.active.host);
+            }
             self.active.host_fixed = true;
             if self.saved.put(&self.current, &self.active.nav.server) {
                 self.save();
             }
-            self.history.visit(Location {
-                host: self.current.clone(),
-                room: s(&self.active.active, "code").into(),
-            });
+            self.history
+                .visit(&self.current, s(&self.active.active, "code"));
         }
         for app in std::iter::once(&self.active).chain(self.parked.values()) {
-            if let Some(tex) = app.profile_picture(ctx, &app.nav.icon, 128) {
-                self.images.insert(app.host.clone(), tex);
-            } else if app.connected && !app.nav.server.is_empty() && app.nav.icon.is_empty() {
+            if app.connected && !app.nav.server.is_empty() && app.nav.icon.is_empty() {
                 self.images.remove(&app.host);
             }
         }
@@ -429,18 +445,25 @@ impl Desktop {
                     .scroll_bar_visibility(eg::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| {
                         for server in &self.saved.servers {
+                            let (rect, r) =
+                                ui.allocate_exact_size(eg::vec2(68., 51.), eg::Sense::click());
+                            if !ui.is_rect_visible(rect) {
+                                continue;
+                            }
                             let current = self.current == server.origin;
                             let session = self.session(&server.origin);
                             let voice = session.is_some_and(|s| s.call.is_some());
                             let connected = session.is_some_and(|s| s.connected);
-                            let unread = session.map_or(0, |a| {
-                                a.channels
-                                    .iter()
-                                    .filter_map(|c| c["unreadCount"].as_u64())
-                                    .fold(0u64, u64::saturating_add)
-                            });
-                            let (rect, r) =
-                                ui.allocate_exact_size(eg::vec2(68., 51.), eg::Sense::click());
+                            let unread = session.map_or(0, App::unread_total);
+                            if let Some(texture) = session
+                                .and_then(|app| app.profile_picture(ui.ctx(), &app.nav.icon, 128))
+                            {
+                                if let Some(icon) = self.images.get_mut(&server.origin) {
+                                    *icon = texture;
+                                } else {
+                                    self.images.insert(server.origin.clone(), texture);
+                                }
+                            }
                             let icon =
                                 eg::Rect::from_center_size(rect.center(), eg::Vec2::splat(45.));
                             let active = r.hovered() || current || r.has_focus();
@@ -502,12 +525,14 @@ impl Desktop {
                                 ui.painter().circle_filled(at, 10., p.success);
                                 w::icon(ui.painter(), at, i::VOLUME_2, 13., p.on_accent);
                             }
-                            let r = w::hand(r).on_hover_text(format!(
-                                "{}\n{}\n{}",
-                                server.name(),
-                                server.origin,
-                                if connected { "Connected" } else { "Sign in" }
-                            ));
+                            let r = w::hand(r).on_hover_ui(|ui| {
+                                ui.label(format!(
+                                    "{}\n{}\n{}",
+                                    server.name(),
+                                    server.origin,
+                                    if connected { "Connected" } else { "Sign in" }
+                                ));
+                            });
                             if r.clicked() {
                                 pick = Some(server.origin.clone())
                             }
@@ -1343,6 +1368,7 @@ impl eframe::App for Desktop {
     }
     fn ui(&mut self, root: &mut eg::Ui, frame: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
+        crate::motion::configure(ctx, self.prefs.reduce_motion);
         self.poll(ctx);
         let call_owner = if self.active.call.is_some() {
             &mut self.active
@@ -1393,6 +1419,7 @@ impl eframe::App for Desktop {
             self.server_dialog(ctx, p);
         }
         self.settings(ctx, p);
+        self.active.art.end_frame();
         self.show_release_guide(ctx, p);
         if self.prefs != self.active.prefs {
             self.apply_preferences(ctx);
@@ -1469,15 +1496,11 @@ mod tests {
     #[test]
     fn history_truncates_after_back() {
         let mut h = History::default();
-        let place = |room: &str| Location {
-            host: "example.org".into(),
-            room: room.into(),
-        };
-        for r in ["a", "b", "c"] {
-            h.visit(place(r))
+        for r in ["a", "b", "c", "c"] {
+            h.visit("example.org", r)
         }
         assert_eq!(h.step(-1).unwrap().room, "b");
-        h.visit(place("d"));
+        h.visit("example.org", "d");
         assert!(!h.can(1));
         assert_eq!(h.step(-1).unwrap().room, "b");
     }
@@ -1489,7 +1512,7 @@ mod tests {
             eg::ColorImage::filled([2, 2], C::WHITE),
             Default::default(),
         );
-        let mut ui = Desktop::new(image.clone(), image);
+        let mut ui = Desktop::new(image);
         ui.current = "https://one.example".into();
         ui.active.connected = true;
         ui.active.host = ui.current.clone();

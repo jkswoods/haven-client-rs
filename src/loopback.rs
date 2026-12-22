@@ -61,7 +61,7 @@ fn native_text_round_trip() {
     let auth = account(&host, "HAVEN_TEST_LOGIN");
     let token = auth["token"].as_str().unwrap().to_owned();
     let (tx, rx) = mpsc::channel();
-    let (cmd, commands) = mpsc::channel();
+    let (cmd, commands) = commands();
     let join = std::thread::spawn(move || session(&host, token, tx, commands));
     let channels = wait(&rx, "channels-list", |_| true);
     let code = &channels
@@ -116,7 +116,7 @@ impl Endpoint {
             "Use an isolated test server with external ICE services disabled"
         );
         let (tx, rx) = mpsc::channel();
-        let (cmd, commands) = mpsc::channel();
+        let (cmd, commands) = commands();
         let h = host.clone();
         let t = token.clone();
         std::thread::spawn(move || session(&h, t, tx, commands));
@@ -472,7 +472,7 @@ fn native_voice_round_trip() {
     }
     // Separate tones let us check the *received* soundboard volume even
     // while the 500 Hz synthetic mic is speaking. No OS device is opened.
-    let clip = (0..48_000 * 6)
+    let clip: Vec<_> = (0..48_000 * 6)
         .map(|i| 0.24 * (std::f32::consts::TAU * (i % 48) as f32 / 48.).sin())
         .collect();
     let received = |listener: &Endpoint, hz: f32| {
@@ -497,7 +497,7 @@ fn native_voice_round_trip() {
         energy / samples.len() as f32
     };
     b.voice.mute(true);
-    assert!(a.voice.play(clip));
+    assert!(a.voice.play(clip.into()));
     a.pump_for(&mut b, 1000, false);
     let full = received(&b, 1000.);
     assert!(
@@ -713,7 +713,7 @@ pub(crate) fn desktop_fixture(account_var: &str) -> super::App {
         serde_json::from_slice(&std::fs::read(std::env::var_os(account_var).unwrap()).unwrap())
             .unwrap();
     let (tx, rx) = mpsc::channel();
-    let (cmd, commands) = mpsc::channel();
+    let (cmd, commands) = commands();
     let mut app = super::App {
         host: host.clone(),
         identity: auth["user"].clone(),

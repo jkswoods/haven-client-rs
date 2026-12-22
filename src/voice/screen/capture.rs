@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
+#[cfg(test)]
+mod bench;
 
 const WAIT: Duration = Duration::from_millis(60);
 const PERIOD: Duration = Duration::from_millis(1000 / FPS as u64);
@@ -163,6 +165,8 @@ struct Pump {
     encoder: Option<vp8_encoder::Encoder>,
     last: Option<Instant>,
     seen: bool,
+    pending: Option<std::ops::Range<u32>>,
+    retry: bool,
     // Static desktops can stop issuing frames. Keep the most recent input
     // in memory so a late joiner can still receive an immediate keyframe.
     latest: Option<VideoFrame>,
@@ -177,9 +181,17 @@ impl Pump {
         if source.closed() {
             return Ok(());
         }
-        let changed = input.is_some();
-        if changed {
-            self.latest = input;
+        let publishing = source.live() && source.peers.load(Acquire) != 0;
+        if let Some(next) = input {
+            // Compare only against a converted input. If an earlier edit
+            // is pending, the newest frame must include both changes.
+            self.pending = match &self.latest {
+                Some(old) if publishing && self.pending.is_none() => {
+                    self.frame.changed_rows(old, &next)
+                }
+                _ => Some(0..next.size.1),
+            };
+            self.latest = Some(next);
         }
         let Some(input) = self.latest.as_ref() else {
             return Ok(());
@@ -190,15 +202,15 @@ impl Pump {
             self.seen = true;
             ctx.request_repaint();
         }
-        if !source.live() || source.peers.load(Acquire) == 0 {
+        if !publishing {
             return Ok(());
         }
         let now = Instant::now();
         let elapsed = self.last.map_or(PERIOD, |t| now.duration_since(t));
         let force = source.refresh.load(Acquire);
-        if self.last.is_some()
-            && (elapsed < PERIOD / 2 || (!changed && !force && elapsed < Duration::from_secs(1)))
-        {
+        let due =
+            self.pending.is_some() || self.retry || force || elapsed >= Duration::from_secs(1);
+        if self.last.is_some() && (elapsed < PERIOD / 2 || !due) {
             return Ok(());
         }
         // Reserve before encoding. If transport is busy, do not advance the
@@ -208,7 +220,12 @@ impl Pump {
             return Ok(());
         };
         let old = self.frame.size;
-        self.frame.update(input, source.detail.load(Acquire))?;
+        // A forced keyframe or one-second heartbeat can reuse I420. Keep
+        // pending changes across early ticks and network backpressure.
+        if let Some(rows) = self.pending.take() {
+            self.frame
+                .update_rows(input, source.detail.load(Acquire), rows)?;
+        }
         if old != self.frame.size || self.encoder.is_none() {
             self.encoder = Some(self.frame.encoder()?);
         }
@@ -219,6 +236,7 @@ impl Pump {
             .encode(&picture, force)
             .map_err(|_| "Couldn’t encode this screen.")?
         {
+            self.retry = false;
             if output.data.len() > frame::MAX_BYTES {
                 return Err("The frame is too large to share.");
             }
@@ -230,8 +248,13 @@ impl Pump {
                 });
                 self.last = Some(now);
             }
-        } else if force {
-            source.keyframe();
+        } else {
+            // Rate control may skip the last change before the desktop
+            // goes still. Retry the converted picture on the next tick.
+            self.retry = true;
+            if force {
+                source.keyframe();
+            }
         }
         Ok(())
     }
@@ -240,6 +263,106 @@ impl Pump {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unchanged_desktops_keep_heartbeats_and_keyframes_without_skipping_small_edits() {
+        let source = Source::new().unwrap();
+        let mut rx = source.subscribe().unwrap();
+        let mut pump = Pump::default();
+        let ctx = eg::Context::default();
+        let mut frame = frame::fixture(160, 90);
+        pump.step(&source, Some(frame.clone()), &ctx).unwrap();
+        source.start(false);
+        source.peers(1);
+        pump.step(&source, None, &ctx).unwrap();
+        assert!(frame::keyframe(&rx.try_recv().unwrap().data).unwrap());
+        frame.ts += 1;
+        pump.last = Some(Instant::now() - PERIOD);
+        pump.step(&source, Some(frame.clone()), &ctx).unwrap();
+        assert!(rx.try_recv().is_err());
+        pump.last = Some(Instant::now() - Duration::from_secs(1));
+        pump.step(&source, None, &ctx).unwrap();
+        assert_eq!(rx.try_recv().unwrap().duration, Duration::from_secs(1));
+
+        source.peers(2);
+        pump.last = Some(Instant::now() - PERIOD);
+        pump.step(&source, Some(frame.clone()), &ctx).unwrap();
+        assert!(frame::keyframe(&rx.try_recv().unwrap().data).unwrap());
+        // The only change is one colour channel in the last pixel. If the
+        // capture was early, a timeout must still deliver that last change.
+        let i = frame.vframe.len() - 2;
+        frame.vframe[i] ^= 255;
+        pump.last = Some(Instant::now() + PERIOD);
+        pump.step(&source, Some(frame.clone()), &ctx).unwrap();
+        assert!(rx.try_recv().is_err());
+        pump.last = Some(Instant::now() - PERIOD);
+        pump.step(&source, None, &ctx).unwrap();
+        assert!(rx.try_recv().is_ok());
+
+        frame.pix_fmt = scrcap::PixFmt::Rgba;
+        pump.last = Some(Instant::now() - PERIOD);
+        pump.step(&source, Some(frame.clone()), &ctx).unwrap();
+        assert!(rx.try_recv().is_ok());
+        frame.size = (90, 160);
+        pump.last = Some(Instant::now() - PERIOD);
+        pump.step(&source, Some(frame), &ctx).unwrap();
+        assert!(frame::keyframe(&rx.try_recv().unwrap().data).unwrap());
+        assert_eq!(pump.frame.size, (90, 160));
+    }
+
+    #[test]
+    fn bitrate_skip_retries_the_last_edit_without_waiting_for_a_heartbeat() {
+        let source = Source::new().unwrap();
+        let mut rx = source.subscribe().unwrap();
+        let ctx = eg::Context::default();
+        let mut pump = Pump::default();
+        let mut input = frame::fixture(160, 90);
+        pump.step(&source, Some(input.clone()), &ctx).unwrap();
+        source.start(false);
+        source.peers(1);
+        // The first keyframe puts us well over this tiny bitrate budget.
+        let tiny = vp8_encoder::EncoderConfig::new(160, 90, FPS, 100);
+        pump.encoder = Some(vp8_encoder::Encoder::new(tiny).unwrap());
+        pump.step(&source, None, &ctx).unwrap();
+        assert!(frame::keyframe(&rx.try_recv().unwrap().data).unwrap());
+        input.vframe.fill(90);
+        pump.last = Some(Instant::now() - PERIOD);
+        pump.step(&source, Some(input), &ctx).unwrap();
+        assert!(rx.try_recv().is_err());
+
+        pump.encoder.as_mut().unwrap().set_rates(270_000, FPS);
+        pump.last = Some(Instant::now() - PERIOD);
+        pump.step(&source, None, &ctx).unwrap();
+        assert!(!frame::keyframe(&rx.try_recv().unwrap().data).unwrap());
+        pump.last = Some(Instant::now() - PERIOD);
+        pump.step(&source, None, &ctx).unwrap();
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn stalled_transports_send_the_latest_change_as_a_fresh_keyframe() {
+        let source = Source::new().unwrap();
+        let mut rx = source.subscribe().unwrap();
+        let mut pump = Pump::default();
+        let ctx = eg::Context::default();
+        let frame = frame::fixture(160, 90);
+        pump.step(&source, Some(frame), &ctx).unwrap();
+        source.start(true);
+        source.peers(1);
+        pump.step(&source, None, &ctx).unwrap();
+        for w in [200, 240, 320] {
+            pump.last = Some(Instant::now() - PERIOD);
+            pump.step(&source, Some(frame::fixture(w, 90)), &ctx)
+                .unwrap();
+        }
+        assert_eq!(pump.frame.size, (200, 90));
+        assert!(pump.pending.is_some());
+        rx.try_recv().unwrap();
+        rx.try_recv().unwrap();
+        pump.step(&source, None, &ctx).unwrap();
+        assert!(frame::keyframe(&rx.try_recv().unwrap().data).unwrap());
+        assert_eq!(pump.frame.size, (320, 90));
+    }
+
     #[test]
     fn local_review_is_private_and_stop_revokes_the_source() {
         let source = Source::new().unwrap();

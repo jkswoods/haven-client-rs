@@ -7,22 +7,19 @@ fn must_respect_relay_policy() {
     assert_eq!(cfg.ice_servers().len(), 1);
 }
 
-use crate::{eg, protocol::Command, voice::audio::FRAME};
-use std::{
-    sync::mpsc,
-    time::{Duration, Instant},
-};
+use crate::{eg, protocol::CommandReceiver, voice::audio::FRAME};
+use std::time::{Duration, Instant};
 
 struct Client {
     room: Room,
-    commands: mpsc::Receiver<Command>,
+    commands: CommandReceiver,
     encoder: opus::Encoder,
     tone: [f32; FRAME],
 }
 
 impl Client {
     fn new(id: i64) -> Self {
-        let (tx, commands) = mpsc::channel();
+        let (tx, commands) = crate::protocol::commands();
         let wire = Wire {
             local_id: id,
             code: "test".into(),

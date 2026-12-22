@@ -77,7 +77,7 @@ fn test_app() -> (App, eg::Context) {
 fn narrow_window_edits_by_pointer_without_sending() {
     let (mut app, ctx) = test_app();
     app.draft = "Caption".into();
-    let (tx, rx) = mpsc::channel();
+    let (tx, mut rx) = crate::protocol::commands();
     app.tx = Some(tx);
     let edit = text(&mut app, &ctx)["Edit"];
     pointer(&mut app, &ctx, edit, edit);
@@ -131,7 +131,7 @@ fn screenshot_is_never_attached_on_cancel_or_navigation_and_apply_only_changes_t
     let ctx = eg::Context::default();
     crate::theme::fonts(&ctx);
     Palette::default().apply(&ctx);
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, mut rx) = crate::protocol::commands();
     let mut app = App {
         connected: true,
         active: json!({"code":"a"}),

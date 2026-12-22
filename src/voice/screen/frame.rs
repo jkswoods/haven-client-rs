@@ -3,6 +3,7 @@
 use crate::eg;
 use fast_image_resize as fir;
 use scrcap::{PixFmt, VideoFrame};
+use std::ops::Range;
 use vp8_encoder::{Encoder, EncoderConfig, Picture};
 use yuv::{
     BufferStoreMut, YuvConversionMode, YuvPlanarImage, YuvPlanarImageMut, YuvRange,
@@ -23,6 +24,24 @@ fn fit(width: u32, height: u32, long: u32, short: u32) -> (u32, u32) {
     (even(width), even(height))
 }
 
+fn valid_input(frame: &VideoFrame) -> bool {
+    let (w, h) = frame.size;
+    (2..=16384).contains(&w)
+        && (2..=16384).contains(&h)
+        && w * h <= 48 * 1024 * 1024
+        && frame.vframe.len() == w as usize * h as usize * 4
+}
+
+/// Smallest number of source rows that covers an exact number of I420
+/// chroma rows. Coprime heights fall back to processing a whole picture.
+fn band_height(input: u32, output: u32) -> u32 {
+    let (mut a, mut b) = (input, output / 2);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    input / a
+}
+
 #[derive(Default)]
 pub(super) struct Frame {
     pub size: (u32, u32),
@@ -31,15 +50,44 @@ pub(super) struct Frame {
     resizer: fir::Resizer,
 }
 impl Frame {
-    pub fn update(&mut self, frame: &VideoFrame, detail: bool) -> Result<()> {
-        let (w, h) = frame.size;
-        if w < 2
-            || h < 2
-            || w > 16384
-            || h > 16384
-            || (w as usize * h as usize) > 48 * 1024 * 1024
-            || frame.vframe.len() != w as usize * h as usize * 4
+    /// Compare all the pixels against the last converted input. Split the
+    /// source where the same boundary is an even row of the I420 image.
+    /// Each band can then be scaled at exactly the full picture's ratio.
+    pub fn changed_rows(&self, old: &VideoFrame, next: &VideoFrame) -> Option<Range<u32>> {
+        let h = next.size.1;
+        if old.size != next.size
+            || old.pix_fmt != next.pix_fmt
+            || old.vframe.len() != next.vframe.len()
+            || !valid_input(next)
+            || self.size.1 == 0
         {
+            return Some(0..h);
+        }
+        let rows = band_height(h, self.size.1);
+        let bytes = rows as usize * next.size.0 as usize * 4;
+        let mut changes = old
+            .vframe
+            .chunks_exact(bytes)
+            .zip(next.vframe.chunks_exact(bytes))
+            .enumerate()
+            .filter(|(_, (a, b))| a != b);
+        let first = changes.next()?.0 as u32;
+        let last = changes.next_back().map_or(first, |(i, _)| i as u32);
+        Some(first * rows..(last + 1) * rows)
+    }
+
+    pub fn update(&mut self, frame: &VideoFrame, detail: bool) -> Result<()> {
+        self.update_rows(frame, detail, 0..frame.size.1)
+    }
+
+    pub fn update_rows(
+        &mut self,
+        frame: &VideoFrame,
+        detail: bool,
+        rows: Range<u32>,
+    ) -> Result<()> {
+        let (w, h) = frame.size;
+        if !valid_input(frame) {
             return Err("This window can’t be shared at its current size.");
         }
         let (width, height) = if detail {
@@ -47,20 +95,65 @@ impl Frame {
         } else {
             fit(w, h, 1280, 720)
         };
+        // A bilinear downsample never needs a neighbouring band when
+        // both edges line up. Keep each chroma pair together.
+        let band = band_height(h, height);
+        let rows = if self.size == (width, height)
+            && !rows.is_empty()
+            && rows.end <= h
+            && rows.start.is_multiple_of(band)
+            && rows.end.is_multiple_of(band)
+        {
+            rows
+        } else {
+            0..h
+        };
+        // Resize and convert a few rows at a time so the RGBA staging
+        // area and the resizer scratch buffer stay small on large screens.
+        const TARGET_ROWS: u32 = 360;
+        let step = if (width, height) == frame.size {
+            h
+        } else {
+            band * (TARGET_ROWS / (band * height / h)).max(1)
+        };
+        self.pixels
+            .resize(width as usize * height as usize * 3 / 2, 0);
+        for top in (rows.start..rows.end).step_by(step as usize) {
+            self.convert_rows(frame, width, height, top..(top + step).min(rows.end))?;
+        }
+        self.size = (width, height);
+        Ok(())
+    }
+
+    fn convert_rows(
+        &mut self,
+        frame: &VideoFrame,
+        width: u32,
+        height: u32,
+        rows: Range<u32>,
+    ) -> Result<()> {
+        let (w, h) = frame.size;
         let n = width as usize * height as usize;
         let convert = match frame.pix_fmt {
             PixFmt::Bgra | PixFmt::Bgr0 => yuv::bgra_to_yuv420,
             PixFmt::Rgba | PixFmt::Rgb0 => yuv::rgba_to_yuv420,
             _ => return Err(CONVERSION),
         };
+        let first = rows.start * height / h;
+        let lines = (rows.end - rows.start) * height / h;
+        let stride = w as usize * 4;
+        let raw = &frame.vframe[rows.start as usize * stride..rows.end as usize * stride];
+        let count = width as usize * lines as usize;
         let src = if (width, height) == frame.size {
-            &frame.vframe[..]
+            raw
         } else {
-            self.rgba.resize(n * 4, 0);
+            if self.rgba.len() < count * 4 {
+                self.rgba.resize(count * 4, 0);
+            }
             let typ = fir::PixelType::U8x4;
-            let input =
-                fir::images::ImageRef::new(w, h, &frame.vframe, typ).map_err(|_| CONVERSION)?;
-            let mut scaled = fir::images::Image::from_slice_u8(width, height, &mut self.rgba, typ)
+            let input = fir::images::ImageRef::new(w, rows.end - rows.start, raw, typ)
+                .map_err(|_| CONVERSION)?;
+            let mut scaled = fir::images::Image::from_slice_u8(width, lines, &mut self.rgba, typ)
                 .map_err(|_| CONVERSION)?;
             // A fixed kernel also bounds CPU use with large HiDPI displays.
             let options = fir::ResizeOptions::new()
@@ -69,20 +162,21 @@ impl Frame {
             self.resizer
                 .resize(&input, &mut scaled, &options)
                 .map_err(|_| CONVERSION)?;
-            &self.rgba[..]
+            &self.rgba[..count * 4]
         };
-        self.pixels.resize(n * 3 / 2, 0);
         let (y, uv) = self.pixels.split_at_mut(n);
         let (u, v) = uv.split_at_mut(n / 4);
+        let offset = first as usize * width as usize;
+        let chroma = offset / 4..(offset + count) / 4;
         let mut planes = YuvPlanarImageMut {
-            y_plane: BufferStoreMut::Borrowed(y),
+            y_plane: BufferStoreMut::Borrowed(&mut y[offset..offset + count]),
             y_stride: width,
-            u_plane: BufferStoreMut::Borrowed(u),
+            u_plane: BufferStoreMut::Borrowed(&mut u[chroma.clone()]),
             u_stride: width / 2,
-            v_plane: BufferStoreMut::Borrowed(v),
+            v_plane: BufferStoreMut::Borrowed(&mut v[chroma]),
             v_stride: width / 2,
             width,
-            height,
+            height: lines,
         };
         convert(
             &mut planes,
@@ -93,7 +187,6 @@ impl Frame {
             YuvConversionMode::Balanced,
         )
         .map_err(|_| CONVERSION)?;
-        self.size = (width, height);
         Ok(())
     }
 
@@ -174,6 +267,60 @@ pub(super) fn fixture(width: u32, height: u32) -> VideoFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_rows_match_full_resizes_and_colour_conversion() {
+        for (w, h, detail) in [
+            (160, 90, false),
+            (321, 183, false),
+            (1920, 1080, false),
+            (2560, 1440, true),
+            (1024, 768, false),
+            (1080, 1920, false),
+            (1280, 719, false),
+            (115, 1440, false),
+        ] {
+            let mut original = fixture(w, h);
+            if h % 2 == 1 || detail {
+                original.pix_fmt = PixFmt::Rgba;
+            }
+            let mut seed = 35_u32;
+            for v in &mut original.vframe {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                *v = (seed >> 24) as u8;
+            }
+            let mut partial = Frame::default();
+            let mut whole = Frame::default();
+            partial.update(&original, detail).unwrap();
+            assert_eq!(partial.changed_rows(&original, &original), None);
+            for (start, end) in [(0, 0), (h / 2, h / 2 + 7), (h - 1, h - 1), (0, h - 1)] {
+                let mut next = original.clone();
+                let stride = w as usize * 4;
+                next.vframe[start as usize * stride] ^= 255;
+                next.vframe[(end as usize + 1) * stride - 2] ^= 255;
+                let rows = partial.changed_rows(&original, &next).unwrap();
+                assert!(rows.start <= start && rows.end > end);
+                if w == 1920 && start == end {
+                    assert_eq!(rows.len(), 3);
+                }
+                partial.update_rows(&next, detail, rows).unwrap();
+                // Compare with a single, full-height resize. This also
+                // checks the boundaries between neighbouring strips.
+                let (width, height) = partial.size;
+                whole.pixels.resize(partial.pixels.len(), 0);
+                whole.convert_rows(&next, width, height, 0..h).unwrap();
+                assert!(partial.pixels == whole.pixels, "{w}×{h}, {start}..={end}");
+                if w == 2560 {
+                    assert!(partial.rgba.len() <= whole.rgba.len() / 3);
+                    assert!(
+                        partial.resizer.size_of_internal_buffers()
+                            < whole.resizer.size_of_internal_buffers()
+                    );
+                }
+                original = next;
+            }
+        }
+    }
+
     #[test]
     fn codec_preserves_colours_dimensions_and_requested_keyframes() {
         let mut frame = Frame::default();

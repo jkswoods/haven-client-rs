@@ -295,7 +295,7 @@ impl App {
         let wake = self.wake.clone();
         let host = self.host.clone();
         let (send, rx) = mpsc::channel();
-        let (tx, recv) = mpsc::channel();
+        let (tx, recv) = protocol::commands();
         self.tx = Some(tx);
         self.rx = Some(rx);
         self.status = "Restoring your session…".into();

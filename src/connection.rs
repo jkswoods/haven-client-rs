@@ -1,14 +1,9 @@
 //! A broken connection keeps a read-only view and the local composer.
 //! Hold back the new command sender until authenticated channel membership
 //! arrives. Never replay commands, reopen a microphone or restart a capture.
-use crate::{
-    access, eg, notifications::Cue, protocol, s, theme::Palette, widgets, App, Command, Event,
-};
+use crate::{access, eg, notifications::Cue, protocol, s, theme::Palette, widgets, App, Event};
 use std::{
-    sync::{
-        mpsc::{self, Sender},
-        Arc, OnceLock,
-    },
+    sync::{mpsc, Arc, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -28,7 +23,7 @@ impl Wake {
 pub struct Retry {
     tries: u32,
     next: Instant,
-    waiting: Option<Sender<Command>>,
+    waiting: Option<protocol::CommandSender>,
 }
 impl Retry {
     fn after_failure(tries: u32) -> Self {
@@ -60,6 +55,7 @@ impl App {
         }
         self.tx = None;
         self.rx = None;
+        self.nav.motion = Default::default();
         self.access_rights = Default::default();
         self.options
             .switch(s(&self.active, "code"), s(&self.active, "code"), true);
@@ -127,7 +123,7 @@ impl App {
         }
         retry.tries = retry.tries.saturating_add(1);
         retry.next = now + Duration::from_secs(32);
-        let (tx, recv) = mpsc::channel();
+        let (tx, recv) = protocol::commands();
         retry.waiting = Some(tx);
         let (send, rx) = mpsc::channel();
         self.rx = Some(rx);
@@ -144,7 +140,7 @@ impl App {
                     Event::Failure(reason.into())
                 }
                 Ok(_) => {
-                    if matches!(recv.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
+                    if recv.is_closed() {
                         return;
                     }
                     match protocol::session_ui(&host, token, send.clone(), recv, &wake) {
@@ -225,7 +221,7 @@ mod tests {
     #[test]
     fn outage_discards_the_command_path_but_preserves_local_work() {
         let mut app = active();
-        let (tx, rx) = mpsc::channel();
+        let (tx, mut rx) = crate::protocol::commands();
         app.tx = Some(tx);
         app.files.pending = Some(crate::files::Pending::Pasted(Arc::from([123])));
         app.nav.reply = Some(json!({"id":7}));
@@ -253,7 +249,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
         assert_eq!(app.feedback.drain().collect::<Vec<_>>(), [Cue::Offline]);
         // An attempt's sender is quarantined until the server confirms membership.
-        let (tx, rx) = mpsc::channel();
+        let (tx, mut rx) = crate::protocol::commands();
         app.retry.as_mut().unwrap().waiting = Some(tx);
         app.submit();
         assert!(rx.try_recv().is_err());
@@ -262,7 +258,9 @@ mod tests {
         assert_eq!(app.draft, "writing offline");
         assert_eq!(app.nav.reply.as_ref().unwrap()["id"], 7);
         assert_eq!(app.feedback.drain().collect::<Vec<_>>(), [Cue::Online]);
-        let commands = rx.try_iter().map(|(op, _)| op).collect::<Vec<_>>();
+        let commands = crate::protocol::drain(&mut rx)
+            .map(|(op, _)| op)
+            .collect::<Vec<_>>();
         assert!(commands.contains(&"get-messages") && commands.contains(&"enter-channel"));
         assert!(!commands
             .iter()
@@ -288,7 +286,7 @@ mod tests {
     fn a_missing_room_cannot_inherit_a_draft_on_reconnect() {
         let mut app = active();
         app.failed("lost".into());
-        app.retry.as_mut().unwrap().waiting = Some(mpsc::channel().0);
+        app.retry.as_mut().unwrap().waiting = Some(protocol::commands().0);
         app.packet("channels-list", &json!([{"code":"two","id":2}]));
         assert_eq!(app.active["code"], "two");
         assert!(app.draft.is_empty() && app.messages.is_empty());

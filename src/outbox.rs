@@ -242,10 +242,9 @@ impl App {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::sync::mpsc;
 
-    fn fixture() -> (App, mpsc::Receiver<crate::Command>) {
-        let (tx, rx) = mpsc::channel();
+    fn fixture() -> (App, crate::protocol::CommandReceiver) {
+        let (tx, rx) = crate::protocol::commands();
         (
             App {
                 tx: Some(tx),
@@ -266,7 +265,7 @@ mod tests {
 
     #[test]
     fn unrelated_replies_and_old_echoes_cannot_confirm_a_send() {
-        let (mut app, rx) = fixture();
+        let (mut app, mut rx) = fixture();
         app.submit();
         assert_eq!(rx.try_recv().unwrap().0, "send-message");
         app.check_delivery("new-message", &echo(10, 2, "hello"));
@@ -301,7 +300,7 @@ mod tests {
 
     #[test]
     fn uncertain_attachment_returns_only_to_its_own_empty_composer() {
-        let (mut app, rx) = fixture();
+        let (mut app, mut rx) = fixture();
         app.draft.clear();
         let picture = Arc::new(Pending::Edited {
             bytes: Arc::from([72, 73]),

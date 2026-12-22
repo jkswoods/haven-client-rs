@@ -443,7 +443,7 @@ mod tests {
     use super::*;
     #[test]
     fn sticker_is_a_standalone_image_and_never_sends_the_existing_draft() {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, mut rx) = crate::protocol::commands();
         let mut app = App {
             active: json!({"code":"green","id":7,"text_enabled":1,"media_enabled":1}),
             identity: json!({"id":1}),

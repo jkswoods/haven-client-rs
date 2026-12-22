@@ -2,6 +2,8 @@
 use crate::widgets::EditMenu as _;
 mod access;
 mod admin;
+#[cfg(test)]
+mod bench;
 mod call_ui;
 mod chat;
 mod composer;
@@ -17,6 +19,7 @@ mod inbox;
 mod media;
 mod media_ui;
 mod messages;
+mod motion;
 mod notes;
 mod notifications;
 mod outbox;
@@ -34,9 +37,9 @@ mod tray;
 mod updates;
 pub mod widgets;
 use eframe::egui::{self as eg, Color32 as C, RichText as R};
-use protocol::{Command, Event};
+use protocol::Event;
 use serde_json::{json, Value};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 const MAIN: C = C::from_rgb(22, 31, 44);
 #[cfg(test)]
 fn configuration() -> std::path::PathBuf {
@@ -113,14 +116,14 @@ struct App {
     connected: bool,
     wake: connection::Wake,
     retry: Option<connection::Retry>,
-    tx: Option<Sender<Command>>,
+    tx: Option<protocol::CommandSender>,
     rx: Option<Receiver<Event>>,
     channels: Vec<Value>,
     active: Value,
     messages: Vec<Value>,
     draft: String,
     search: String,
-    art: Option<eg::TextureHandle>,
+    art: desktop::Backdrop,
     people: Vec<Value>,
     profiles: people::Profiles,
     filter: String,
@@ -146,7 +149,7 @@ impl App {
             json!({"username":self.user.trim(),"password":password,"ageVerified":self.accepted,"eulaVersion":"2.0"})
         };
         let (send, rx) = mpsc::channel();
-        let (tx, recv) = mpsc::channel();
+        let (tx, recv) = protocol::commands();
         self.rx = Some(rx);
         self.tx = Some(tx);
         self.status = "Connecting…".into();
@@ -228,7 +231,7 @@ impl App {
             host: self.host.clone(),
             host_fixed: self.host_fixed,
             user: self.user.clone(),
-            art: self.art.take(),
+            art: std::mem::take(&mut self.art),
             ..Default::default()
         };
         self.refresh_saved();
@@ -243,7 +246,7 @@ impl App {
                 let mut form = ui.max_rect();
                 if art_width > 0. {
                     let rect = eg::Rect::from_min_size(form.min, eg::vec2(art_width, size.y));
-                    if let Some(tex) = &self.art {
+                    if let Some(tex) = self.art.texture(ui, rect) {
                         let uv = widgets::cover(tex.size_vec2(), rect.size());
                         let center = (0.84 - uv.width() * 0.16)
                             .min(1. - uv.width() / 2.)
@@ -444,11 +447,16 @@ impl App {
             }
         }
         self.try_connection(ctx);
+        self.nav.motion.expire(ctx);
         self.poll_session(ctx);
         self.expire_messages(ctx);
         self.unlock_messages();
         self.media.poll(ctx);
         self.poll_avatar();
+        if !self.nav.typing.is_empty() {
+            let now = std::time::Instant::now();
+            self.nav.typing.retain(|_, until| *until > now);
+        }
         // Sockets and media wake the UI. Keep fast polling for calls and
         // local background work only, with a slow safety tick when idle.
         if self.connected || self.rx.is_some() {
@@ -460,8 +468,6 @@ impl App {
                 || self.feedback.incoming().is_some();
             let ms = if busy {
                 90
-            } else if !self.nav.typing.is_empty() {
-                500
             } else if self.outbox.needs_tick() || !self.connected {
                 1000
             } else {
@@ -574,17 +580,6 @@ fn main() -> eframe::Result {
                 style.visuals.selection.bg_fill = C::from_rgb(32, 75, 78);
                 style.visuals.extreme_bg_color = MAIN;
             });
-            let img = image::load_from_memory(include_bytes!("../assets/harbor.webp"))
-                .unwrap()
-                .to_rgba8();
-            let art = cc.egui_ctx.load_texture(
-                "Harbor",
-                eg::ColorImage::from_rgba_unmultiplied(
-                    [img.width() as _, img.height() as _],
-                    img.as_raw(),
-                ),
-                Default::default(),
-            );
             let badge = cc.egui_ctx.load_texture(
                 "Haven",
                 media::decode(include_bytes!("../assets/icon.png"), 128)
@@ -593,7 +588,7 @@ fn main() -> eframe::Result {
                     .0,
                 Default::default(),
             );
-            Ok(Box::new(desktop::Desktop::new(art, badge)))
+            Ok(Box::new(desktop::Desktop::new(badge)))
         }),
     )
 }

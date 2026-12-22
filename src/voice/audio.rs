@@ -1,5 +1,7 @@
 //! Physical devices run at their native rate. Network audio is 48 kHz mono.
 //! The callbacks never wait on the network. Overflow drops old playback data.
+#[cfg(test)]
+mod bench;
 mod shared;
 use super::{
     devices::{Pulse, Recovery, Side},
@@ -82,8 +84,9 @@ impl Controls {
             }
         }
     }
-    pub fn monitor_sound(&self, samples: Vec<f32>) {
-        self.mixer.lock().unwrap().board = Some(self.speech.sound(samples));
+    pub fn monitor_sound(&self, samples: impl Into<super::ClipAudio>) {
+        let sound = self.speech.sound(samples);
+        self.mixer.lock().unwrap().board = Some(sound);
     }
     pub fn private_input(self: &Arc<Self>) -> PrivateInput {
         self.private_inputs
@@ -416,6 +419,52 @@ impl Capture {
         }
     }
 
+    fn write<T: SizedSample>(&mut self, data: &[T], channels: usize, rate: u32)
+    where
+        f32: FromSample<T>,
+    {
+        if rate == RATE && self.phase == 0. {
+            match channels {
+                1 => return self.native(data.as_chunks::<1>().0),
+                2 => return self.native(data.as_chunks::<2>().0),
+                _ => {}
+            }
+        }
+        for frame in data.chunks_exact(channels) {
+            let mono = frame.iter().map(|x| f32::from_sample(*x)).sum::<f32>() / channels as f32;
+            self.sample(mono.clamp(-1., 1.), rate);
+        }
+    }
+
+    // At 48 kHz the interpolator always emits the previous sample. Preserve
+    // that one-sample delay across both hardware and network block boundaries
+    // while converting contiguous spans with a fixed channel count.
+    fn native<T: SizedSample, const N: usize>(&mut self, mut frames: &[[T; N]])
+    where
+        f32: FromSample<T>,
+    {
+        let mono = |frame: &[T; N]| {
+            let sum = frame.iter().map(|x| f32::from_sample(*x)).sum::<f32>();
+            (sum / N as f32).clamp(-1., 1.)
+        };
+        while !frames.is_empty() {
+            let n = frames.len().min(FRAME - self.pos);
+            let (part, rest) = frames.split_at(n);
+            let out = &mut self.buf[self.pos..self.pos + n];
+            out[0] = self.last;
+            for (sample, frame) in out[1..].iter_mut().zip(part) {
+                *sample = mono(frame);
+            }
+            self.last = mono(&part[n - 1]);
+            self.pos += n;
+            if self.pos == FRAME {
+                let _ = self.tx.try_send(self.buf);
+                self.pos = 0;
+            }
+            frames = rest;
+        }
+    }
+
     fn sample(&mut self, x: f32, rate: u32) {
         let interval = rate as f64 / RATE as f64;
         while self.phase < 1. {
@@ -490,10 +539,7 @@ where
             let Some(route) = capture_route(&controls, &mut input, local.as_mut()) else {
                 return;
             };
-            for frame in data.chunks_exact(n) {
-                let mono = frame.iter().map(|x| f32::from_sample(*x)).sum::<f32>() / n as f32;
-                route.sample(mono.clamp(-1., 1.), rate);
-            }
+            route.write(data, n, rate);
         },
         move |_| match &watch {
             Some(pulse) => pulse.fail(&errors, Side::Mic),
@@ -673,9 +719,7 @@ mod tests {
             let Some(capture) = capture_route(&c, &mut input, Some(&mut local)) else {
                 return;
             };
-            for _ in 0..n {
-                capture.sample(x, RATE);
-            }
+            capture.write(&vec![x; n], 1, RATE);
         };
         feed(0.5, FRAME - 1);
         c.mute.store(true, Relaxed);
@@ -694,6 +738,36 @@ mod tests {
         assert!(observed.try_recv().is_err() && sent.try_recv().is_err());
     }
 
+    #[test]
+    fn native_capture_matches_interpolation_across_odd_callback_lengths() {
+        for channels in [1, 2, 4] {
+            for rate in [44_100, RATE] {
+                let (tx, mut actual) = tokio::sync::mpsc::channel(16);
+                let (reference, mut expected) = tokio::sync::mpsc::channel(16);
+                let mut fast = Capture::new(tx);
+                let mut slow = Capture::new(reference);
+                for count in [0, 1, 14, 128, 511, 1311, 1, 1920, 137] {
+                    let pcm = (0..count * channels)
+                        .map(|i| 1.4 * (i as f32 * 0.07).sin())
+                        .collect::<Vec<_>>();
+                    fast.write(&pcm, channels, rate);
+                    for frame in pcm.chunks_exact(channels) {
+                        let mono = frame.iter().sum::<f32>() / channels as f32;
+                        slow.sample(mono.clamp(-1., 1.), rate);
+                    }
+                    assert_eq!(
+                        (fast.pos, fast.phase, fast.last),
+                        (slow.pos, slow.phase, slow.last)
+                    );
+                    assert_eq!(fast.buf, slow.buf);
+                    while let Ok(block) = expected.try_recv() {
+                        assert_eq!(actual.try_recv().unwrap(), block);
+                    }
+                    assert!(actual.try_recv().is_err());
+                }
+            }
+        }
+    }
     #[test]
     fn resamples_and_mixes() {
         for rate in [16_000, 44_100, 48_000, 96_000] {

@@ -191,10 +191,11 @@ impl Board {
             let data = match cached {
                 Some(data) => Ok(data),
                 None => decoder::download(&host, &token, &original.path, true)
+                    .map(Arc::new)
                     .map_err(|e| e.message().to_string()),
             };
             let result = data
-                .and_then(|pcm| Cut::new("Server sound".into(), original.name, pcm, kb))
+                .and_then(|pcm| Cut::from_shared("Server sound".into(), original.name, pcm, kb))
                 .map(Some);
             let _ = tx.send(result);
             ctx.request_repaint();

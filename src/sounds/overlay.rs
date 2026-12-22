@@ -308,14 +308,38 @@ impl Hud {
                                 line,
                                 p.text,
                             );
+                            bounds.left_center() + eg::vec2(20. * unit, 0.)
                         };
-                        if let Some((_, text, ok)) = &self.toast {
-                            chip(
+                        if let Some((start, text, ok)) = &self.toast {
+                            let destination = chip(
                                 175.,
                                 if *ok { i::AUDIO_LINES } else { i::VOLUME_X },
                                 text,
                                 if *ok { p.accent } else { p.secondary },
                             );
+                            if *ok
+                                && app.board.playing()
+                                && start.elapsed().as_secs_f32() < crate::motion::TRAVEL
+                            {
+                                let items = self.page.items(&app.board);
+                                radial::Wheel {
+                                    deck: &app.board,
+                                    items: &items,
+                                    caption: self.page.caption(&app.board),
+                                    live: true,
+                                    hover: self.aim.choice,
+                                    selected: None,
+                                    pointer: None,
+                                    theme: p,
+                                }
+                                .fold(
+                                    ctx,
+                                    c,
+                                    214. * unit,
+                                    destination,
+                                    *start,
+                                );
+                            }
                             return;
                         }
                         let muted = self.blocked;
@@ -352,8 +376,8 @@ impl Hud {
                             pointer: Some(self.aim.delta),
                             theme: p,
                         };
-                        let t = (self.began.elapsed().as_secs_f32() / 0.1).min(1.);
-                        wheel.paint(ui, c, 214. * unit * (1. - 0.06 * (1. - t).powi(3)));
+                        let t = crate::motion::progress(ctx, self.began, crate::motion::TAP);
+                        wheel.paint(ui, c, 214. * unit * (0.94 + 0.06 * crate::motion::ease(t)));
                         let aim = &self.aim;
                         let selected = aim.choice.and_then(|n| items[n].as_ref());
                         let ready = selected
@@ -402,7 +426,12 @@ impl Hud {
                     });
             },
         );
-        ctx.request_repaint_after(Duration::from_millis(if self.toast.is_some() {
+        let folding = self.toast.as_ref().is_some_and(|(start, _, ok)| {
+            *ok && start.elapsed().as_secs_f32() < crate::motion::TRAVEL
+        }) && !crate::motion::reduced(ctx);
+        ctx.request_repaint_after(Duration::from_millis(if folding {
+            16
+        } else if self.toast.is_some() {
             80
         } else {
             12

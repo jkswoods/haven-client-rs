@@ -14,6 +14,7 @@ pub(crate) struct Preferences {
     pub streamer: bool,
     pub global_screenshot: bool,
     pub provider_previews: bool,
+    pub reduce_motion: bool,
 }
 const DELAYS: [u8; 5] = [0, 3, 5, 10, 15];
 impl Preferences {
@@ -87,6 +88,15 @@ impl Preferences {
             });
         });
         ui.add_space(10.);
+        w::dim(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            w::hand(ui.checkbox(&mut self.reduce_motion, bold("Reduce motion", 15.).color(p.text)));
+            help(ui, "Show actions immediately without movement. Keeps playback and mute indicators visible.");
+            if crate::motion::system_reduced(ui.ctx()) {
+                help(ui, "Your system is already reducing motion.");
+            }
+        });
+        ui.add_space(10.);
         w::caption(ui, p, "Link previews");
         w::dim(p).show(ui, |ui|{
             ui.set_width(ui.available_width());
@@ -138,6 +148,7 @@ fn preferences_upgrade_independently_and_shortcuts_are_opt_in() {
             undo_seconds,
             global_screenshot: true,
             provider_previews: true,
+            reduce_motion: true,
         };
         assert_eq!(
             Preferences::from_bytes(&serde_json::to_vec(&prefs).unwrap()),

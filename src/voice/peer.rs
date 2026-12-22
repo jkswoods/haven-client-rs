@@ -31,7 +31,7 @@ use webrtc::{
 };
 
 type Peer = Arc<dyn PeerConnection>;
-type Samples = broadcast::Sender<Arc<Sample>>;
+pub(super) type Samples = broadcast::Sender<Arc<Sample>>;
 
 // Chrome puts the game's video and sound in one MediaStream alongside
 // a separate microphone stream. Only treat that pairing as a hint when

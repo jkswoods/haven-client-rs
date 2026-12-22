@@ -106,6 +106,7 @@ impl App {
         }
     }
     fn purge_messages(&mut self, removed: impl Fn(i64) -> bool) {
+        self.nav.motion.forget(&removed);
         let hit = |value: &Value| value.as_i64().is_some_and(&removed);
         let gone = |m: &Value| hit(&m["id"]);
         // Batch simultaneous expirations. Each collection is compacted once,
@@ -155,12 +156,11 @@ impl App {
         if !id.is_i64() {
             return;
         }
-        for m in self
-            .messages
-            .iter_mut()
-            .chain(self.nav.lookup.iter_mut().flatten())
-            .chain(self.nav.pins.iter_mut().flatten())
-            .filter(|m| m["id"] == *id)
+        // Each view holds at most one copy. Most events target recent posts.
+        for m in std::iter::once(&mut self.messages)
+            .chain(self.nav.lookup.iter_mut())
+            .chain(self.nav.pins.iter_mut())
+            .filter_map(|rows| rows.iter_mut().rfind(|m| m["id"] == *id))
         {
             match event {
                 "message-burning"
@@ -175,11 +175,16 @@ impl App {
                     m["poll"]["votes"] = data["votes"].clone();
                     m["poll"]["totalVotes"] = data["totalVotes"].clone();
                 }
+                "reactions-updated" => m["reactions"] = data["reactions"].clone(),
                 "message-highlighted" => m["highlight"] = data["highlight"].clone(),
                 _ => {}
             }
         }
-        self.feed.changed();
+        // Votes and reactions leave grouping, clocks and search matches intact.
+        // Visible rows are measured on every draw, including the first/last chip.
+        if matches!(event, "message-burning" | "message-highlighted") {
+            self.feed.changed();
+        }
     }
 }
 #[cfg(test)]

@@ -11,18 +11,21 @@ use regex::Regex;
 use std::sync::{Arc, OnceLock};
 use unicode_segmentation::UnicodeSegmentation;
 
+mod markup;
+pub(crate) use markup::Markup;
+
 #[derive(Debug, PartialEq, Clone, Copy)]
-enum Span<'a> {
-    Plain(&'a str),
-    Emoji(&'a str),
-    Link(&'a str, bool),
-    Mention(&'a str),
-    Code(&'a str),
-    Strong(&'a str),
-    Italic(&'a str),
-    Strike(&'a str),
-    Spoiler(&'a str),
-    Timestamp(&'a str),
+enum Span<T> {
+    Plain(T),
+    Emoji(T),
+    Link(T, bool),
+    Mention(T),
+    Code(T),
+    Strong(T),
+    Italic(T),
+    Strike(T),
+    Spoiler(T),
+    Timestamp(T),
 }
 fn trim_link(t: &str) -> &str {
     let mut v = t;
@@ -51,7 +54,7 @@ fn trim_link(t: &str) -> &str {
         v = next;
     }
 }
-fn plain<'a>(media: Option<&Media>, s: &'a str, out: &mut Vec<Span<'a>>) {
+fn plain<'a>(media: Option<&Media>, s: &'a str, out: &mut Vec<Span<&'a str>>) {
     if s.is_empty() {
         return;
     }
@@ -73,7 +76,18 @@ fn plain<'a>(media: Option<&Media>, s: &'a str, out: &mut Vec<Span<'a>>) {
         out.push(Span::Plain(&s[at..]));
     }
 }
-fn parse<'a>(media: Option<&Media>, text: &'a str, editing: bool) -> Vec<Span<'a>> {
+fn parse<'a>(media: Option<&Media>, text: &'a str, editing: bool) -> Vec<Span<&'a str>> {
+    // Every markup token below contains one of these bytes (including the
+    // colon in links, timestamps and custom emoji). Plain Unicode still goes
+    // through grapheme detection. Empty drafts need no regex initialization.
+    let mut out = Vec::new();
+    if !text
+        .bytes()
+        .any(|b| matches!(b, b':' | b'@' | b'_' | b'*' | b'`' | b'~' | b'|'))
+    {
+        plain(media, text, &mut out);
+        return out;
+    }
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(concat!(
@@ -85,7 +99,6 @@ fn parse<'a>(media: Option<&Media>, text: &'a str, editing: bool) -> Vec<Span<'a
         .unwrap()
     });
     let mut at = 0;
-    let mut out = vec![];
     for mat in re.find_iter(text) {
         let (start, end) = (mat.start(), mat.end());
         plain(media, &text[at..start], &mut out);
@@ -267,15 +280,22 @@ pub fn layout(
     width: f32,
     editing: bool,
 ) -> (Arc<eg::Galley>, Decor) {
-    let spans = parse(Some(media), text, editing);
+    let spans = media.spans(text, editing);
     let large = !editing
         && spans.iter().filter(|s| matches!(s, Span::Emoji(_))).count() <= 6
         && spans.iter().all(|s| {
             matches!(s, Span::Emoji(_)) || matches!(s,Span::Plain(v) if v.trim().is_empty())
         });
-    let mut job = LayoutJob::default();
+    let mut job = LayoutJob {
+        text: String::with_capacity(text.len()),
+        sections: Vec::with_capacity(spans.len()),
+        ..Default::default()
+    };
     job.wrap.max_width = width.max(24.);
-    let mut decor = Decor::default();
+    let mut decor = Decor {
+        sections: Vec::with_capacity(spans.len()),
+        links: Vec::new(),
+    };
     let normal = TextFormat {
         font_id: eg::FontId::proportional(size),
         line_height: Some(size + 6.),

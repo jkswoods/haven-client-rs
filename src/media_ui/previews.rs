@@ -484,7 +484,7 @@ impl Panel<'_> {
         match self
             .app
             .media
-            .image(self.ui.ctx(), src, None, size, self.visible)
+            .image_in(self.ui, b, src, None, size, self.visible)
         {
             Load::Ready(t) => {
                 let frame = if gallery {

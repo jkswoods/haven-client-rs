@@ -250,16 +250,12 @@ impl App {
                 } else {
                     ui.available_width()
                 };
-                if icon_button(
+                if self.board.control(
                     ui,
                     p,
-                    width,
-                    i::AUDIO_LINES,
-                    "Soundboard",
-                    menu.playing || self.board.open,
-                )
-                .clicked()
-                {
+                    crate::sounds::Surface::Strip(width),
+                    self.call.as_ref(),
+                ) {
                     self.nav.narrow = false;
                     self.board.open_list();
                 }

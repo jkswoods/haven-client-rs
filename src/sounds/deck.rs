@@ -1,6 +1,8 @@
 //! Slots identify clips by server path and folders by their local path.
 //! A removed item leaves an empty slot instead of playing a substitute.
 use super::*;
+#[cfg(test)]
+mod bench;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
@@ -16,23 +18,11 @@ pub(super) struct Adjustment {
     pub level: u32,
 }
 impl Adjustment {
-    fn apply(self, input: &[f32], gain: f32) -> Option<Vec<f32>> {
+    fn apply(self, input: &Arc<Vec<f32>>, gain: f32) -> Option<ClipAudio> {
         let start = (self.start_ms as usize).checked_mul(48)?;
-        let end = (self.end_ms as usize).checked_mul(48)?.min(input.len());
-        let samples = input.get(start..end).filter(|s| !s.is_empty())?;
+        let end = (self.end_ms as usize).checked_mul(48)?;
         let gain = gain * self.level.min(100) as f32 * 0.01;
-        let fade = (samples.len() / 2).min(144);
-        Some(
-            samples
-                .iter()
-                .enumerate()
-                .map(|(n, v)| {
-                    let d = n.min(samples.len() - 1 - n);
-                    let factor = if d < fade { d as f32 / fade as f32 } else { 1. };
-                    *v * gain * factor
-                })
-                .collect(),
-        )
+        ClipAudio::new(input.clone(), gain).select(start..end, true)
     }
 }
 
@@ -95,7 +85,7 @@ impl Settings {
     }
 }
 pub(super) struct Audio {
-    pub samples: Vec<f32>,
+    pub samples: Arc<Vec<f32>>,
     pub clipped: bool,
     pub peaks: [f32; 13],
 }
@@ -103,6 +93,7 @@ impl Audio {
     pub(super) fn decode(mut samples: Vec<f32>) -> Self {
         let clipped = samples.len() > decoder::PLAY_LIMIT;
         samples.truncate(decoder::PLAY_LIMIT);
+        samples.shrink_to_fit();
         let mut peaks = [0f32; 13];
         let chunk = samples.len().div_ceil(peaks.len()).max(1);
         let mut top = 0.0001f32;
@@ -114,7 +105,7 @@ impl Audio {
             *v = (*v / top).sqrt().max(0.07)
         }
         Self {
-            samples,
+            samples: Arc::new(samples),
             peaks,
             clipped,
         }
@@ -140,6 +131,8 @@ pub(super) enum Tab {
 #[derive(Default)]
 pub struct Board {
     pub open: bool,
+    pub(super) wheel_bounds: Option<(eg::Pos2, f32)>,
+    pub(super) folding: Option<control::Fold>,
     pub(super) tab: Tab,
     pub(super) prefs: Settings,
     pub(super) folders: folders::Browser,
@@ -195,6 +188,7 @@ impl Board {
         self.playback.is_some()
     }
     pub fn open_list(&mut self) {
+        self.folding = None;
         if !self.busy() {
             self.editor.close_edit();
         }
@@ -264,6 +258,7 @@ impl Board {
         self.load(host, token)
     }
     pub fn invalidate(&mut self) {
+        self.folding = None;
         self.triggers.detach();
         self.fetched = false;
         self.playback = None;
@@ -367,13 +362,13 @@ impl Board {
             _ => None,
         }
     }
-    pub(super) fn pcm(&self, id: usize) -> Option<Vec<f32>> {
+    pub(super) fn pcm(&self, id: usize) -> Option<ClipAudio> {
         let audio = self.audio(id)?;
         let gain = self.prefs.level as f32 * 0.01 * self.list.get(id)?.level;
         if let Some(edit) = self.prefs.edits.get(&self.list[id].path) {
             return edit.apply(&audio.samples, gain);
         }
-        Some(audio.samples.iter().map(|x| x * gain).collect())
+        Some(ClipAudio::new(audio.samples.clone(), gain))
     }
     fn prepare(&mut self, host: &str, token: &str, ctx: &eg::Context) {
         if self.prepared {
@@ -443,6 +438,7 @@ impl Board {
         }
     }
     pub(crate) fn stop(&mut self, call: Option<&Voice>) {
+        self.folding = None;
         self.triggers.interrupt();
         self.pending_play = None;
         self.preview = None;
@@ -457,7 +453,7 @@ impl Board {
         &mut self,
         call: Option<&Voice>,
         output: &str,
-        data: Vec<f32>,
+        data: ClipAudio,
     ) -> Result<(), String> {
         self.triggers.interrupt();
         self.preview = None;
@@ -477,7 +473,7 @@ impl Board {
             controls.volume.store(100, Relaxed);
             let end =
                 Instant::now() + Duration::from_secs_f32(data.len() as f32 / RATE as f32 + 0.25);
-            controls.mixer.lock().unwrap().preview = data.into();
+            controls.monitor_sound(data);
             self.preview = Some((audio::output(controls, output)?, end));
         }
         Ok(())
@@ -577,6 +573,7 @@ impl Board {
             return Err("Join voice and unmute to share a sound.".into());
         }
         self.hint.clear();
+        self.folding = None;
         self.playback = Some((id, Instant::now(), duration, private));
         Ok(())
     }
@@ -659,6 +656,13 @@ impl App {
         {
             b.playback = None;
             b.triggers.interrupt();
+        }
+        if b.folding.is_some()
+            && (b.playback.is_none()
+                || b.open
+                || b.folding.as_ref().is_some_and(|f| f.finished(ctx)))
+        {
+            b.folding = None;
         }
         if sharing
             && (!voice
@@ -931,11 +935,16 @@ mod tests {
         assert_eq!(saved.edits, b.prefs.edits);
         let pcm = b.pcm(0).unwrap();
         assert_eq!(pcm.len(), 19200);
-        assert_eq!(pcm[0], 0.);
-        assert!((pcm[480] - 0.1).abs() < 0.0001);
+        let ctrl = Controls::default();
+        ctrl.monitor_sound(pcm);
+        let block = ctrl.output_block();
+        assert_eq!(block[1], 0.);
+        assert!((block[481] - 0.1).abs() < 0.0001);
         assert_eq!(b.audio(0).unwrap().samples.len(), 48_000);
         b.list[0].level = 0.;
-        assert!(b.pcm(0).unwrap().iter().all(|&x| x == 0.));
+        ctrl.monitor_sound(b.pcm(0).unwrap());
+        // Playout has a one-sample delay from the previous block.
+        assert!(ctrl.output_block()[1..].iter().all(|&x| x == 0.));
         b.prefs.edits.remove(&path);
         assert_eq!(b.pcm(0).unwrap().len(), 48_000);
     }
@@ -968,6 +977,25 @@ mod tests {
         assert!(next.slot(1).is_none());
     }
     #[test]
+    fn playback_survives_cache_eviction_and_keeps_its_original_gain() {
+        let mut b = board();
+        let key = b.list[0].path.clone();
+        b.prefs.level = 50;
+        b.cache
+            .insert(key, Sample::Ready(Audio::decode(vec![0.5; 48_000])));
+        let source = Arc::downgrade(&b.audio(0).unwrap().samples);
+        let controls = Controls::default();
+        controls.monitor_sound(b.pcm(0).unwrap());
+        assert_eq!(source.strong_count(), 2);
+        b.prefs.level = 10;
+        b.cache.clear();
+        assert_eq!(source.strong_count(), 1);
+        for _ in 0..50 {
+            assert_eq!(controls.output_block()[100], 0.25);
+        }
+        assert_eq!(source.strong_count(), 0);
+    }
+    #[test]
     fn server_and_playback_levels_are_independent() {
         let mut b = board();
         b.list[1].level = 0.5;
@@ -975,9 +1003,11 @@ mod tests {
         let key = b.list[1].path.clone();
         b.cache
             .insert(key, Sample::Ready(Audio::decode(vec![0.8, -0.8])));
-        let pcm = b.pcm(1).unwrap();
-        assert!((pcm[0] - 0.16).abs() < 0.00001);
-        assert!((pcm[1] + 0.16).abs() < 0.00001);
-        assert_eq!(b.audio(1).unwrap().samples, [0.8, -0.8]);
+        let controls = Controls::default();
+        controls.monitor_sound(b.pcm(1).unwrap());
+        let pcm = controls.output_block();
+        assert!((pcm[1] - 0.16).abs() < 0.00001);
+        assert!((pcm[2] + 0.16).abs() < 0.00001);
+        assert_eq!(*b.audio(1).unwrap().samples, [0.8, -0.8]);
     }
 }

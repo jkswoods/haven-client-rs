@@ -133,7 +133,7 @@ impl Page {
             Self::Server(section)=>section.matches(query,&app.access_rights)||app.nav.server.to_lowercase().contains(query),
             _=>[label,hint,match self{
                 Self::Account=>"add server sign out profile status account appearance themes extensions privacy plugins security encryption keys passwords",
-                Self::Chat=>"privacy delay undo send message screenshot streamer mode collections reminders link preview cards steam youtube tiktok github maps dictionary twitch spotify x twitter reddit workshop",
+                Self::Chat=>"privacy delay undo send message screenshot streamer mode collections reminders link preview cards steam youtube tiktok github maps dictionary twitch spotify x twitter reddit workshop reduce motion animation accessibility",
                 Self::Updates=>"start at login login items start up startup autostart sign in launch automatically boot download install releases what's new what’s new whats new release notes changelog",
                 Self::Voice=>"device krisp suppression voice changer filter volume gain mic test soundcheck sound check calibrate calibration output balance soundboard ducking deafen headset disconnect call health latency jitter packet loss connection ping",
                 Self::Notifications=>"sounds mute volume cue preview elevenlabs tts speech aloud",
@@ -687,7 +687,7 @@ impl Desktop {
                 self.notifications
                     .page(ui, p, &self.active.devices.devices.output)
             }
-            Page::Game => self.game.settings(ui, p, &self.active),
+            Page::Game => self.game.settings(ui, p, &mut self.active),
             Page::Shortcuts => return shortcuts(ui, p, &self.active),
             Page::Updates => {
                 if w::labeled(
@@ -902,12 +902,14 @@ impl Desktop {
     pub(super) fn show_release_guide(&mut self, ctx: &eg::Context, p: Palette) {
         if let Some(action) = self.news.show(ctx, p, Page::Voice.visible(&self.active)) {
             self.options.search.clear();
-            match action {
-                news::Action::Soundcheck => self.active.open_soundcheck(),
-                news::Action::Effects => self.active.open_voice_effects(),
-                news::Action::Input => self.active.open_input_mode(),
-            }
-            self.destination(ctx, Destination::Page(Page::Voice), false);
+            let page = match action {
+                news::Action::Chat => Page::Chat,
+                news::Action::Effects => {
+                    self.active.open_voice_effects();
+                    Page::Voice
+                }
+            };
+            self.destination(ctx, Destination::Page(page), false);
         }
     }
 }
@@ -948,7 +950,30 @@ mod tests {
         assert!(!app.devices.in_soundcheck());
     }
     #[test]
-    fn release_shortcut_opens_the_intro_and_cancel_returns_to_devices() {
+    fn release_shortcuts_open_the_expected_settings_before_sign_in() {
+        check_shortcut(
+            Destination::News,
+            &["Open chat settings"],
+            Page::Chat,
+            "Reduce motion",
+        );
+        check_shortcut(
+            Destination::News,
+            &["Voice calls", "Open effects"],
+            Page::Voice,
+            "Voice changer",
+        );
+    }
+    #[test]
+    fn soundcheck_search_opens_the_intro_and_cancel_returns_to_devices() {
+        check_shortcut(
+            Destination::Page(Page::Voice),
+            &["Cancel"],
+            Page::Voice,
+            "Microphone",
+        );
+    }
+    fn check_shortcut(start: Destination, labels: &[&str], page: Page, control: &str) {
         let ctx = eg::Context::default();
         crate::theme::fonts(&ctx);
         let p = Palette::default();
@@ -958,10 +983,13 @@ mod tests {
             eg::ColorImage::filled([2, 2], C::WHITE),
             Default::default(),
         );
-        let mut desktop = Desktop::new(icon.clone(), icon);
+        let mut desktop = Desktop::new(icon);
         desktop.active.connected = false;
         let before = desktop.active.devices.devices.clone();
-        desktop.destination(&ctx, Destination::News, false);
+        if matches!(start, Destination::Page(Page::Voice)) {
+            desktop.options.search = "soundcheck".into();
+        }
+        desktop.destination(&ctx, start, false);
         let mut paint = |events| {
             ctx.run_ui(
                 eg::RawInput {
@@ -979,7 +1007,7 @@ mod tests {
                 },
             )
         };
-        for label in ["Open Soundcheck", "Cancel"] {
+        for &label in labels {
             paint(vec![]);
             paint(vec![]);
             let output = paint(vec![]);
@@ -996,7 +1024,7 @@ mod tests {
             if label == "Cancel" {
                 assert!(
                     find("Start Soundcheck").is_some(),
-                    "the guide must not start a recording"
+                    "opening Soundcheck must not start a recording"
                 );
             }
             let pos = find(label).unwrap_or_else(|| panic!("missing {label}"));
@@ -1012,7 +1040,17 @@ mod tests {
                 ]);
             }
         }
-        assert!(desktop.options.page == Page::Voice && desktop.settings);
+        paint(vec![]);
+        paint(vec![]);
+        let output = paint(vec![]);
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| { matches!(&s.shape, eg::Shape::Text(t) if t.galley.text() == control) }),
+            "missing {control}"
+        );
+        assert!(desktop.options.page == page && desktop.settings);
         assert!(!desktop.active.devices.in_soundcheck());
         assert!(before == desktop.active.devices.devices);
     }
@@ -1039,7 +1077,7 @@ mod tests {
     }
     #[test]
     fn search_respects_live_rights_and_never_leaks_server_fields() {
-        let (tx, _) = std::sync::mpsc::channel();
+        let (tx, _) = crate::protocol::commands();
         let mut app = App {
             connected: true,
             tx: Some(tx),

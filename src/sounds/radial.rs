@@ -73,8 +73,39 @@ pub(super) struct Wheel<'a> {
 }
 impl Wheel<'_> {
     pub fn paint(&self, ui: &eg::Ui, c: eg::Pos2, r: f32) {
+        self.draw(ui.painter(), ui.id(), c, r);
+    }
+
+    /// Scale the real wheel as a single paint layer. Re-laying it out at a
+    /// smaller radius would switch to the compact labels during the flight.
+    pub fn fold(
+        &self,
+        ctx: &eg::Context,
+        from: eg::Pos2,
+        radius: f32,
+        to: eg::Pos2,
+        start: Instant,
+    ) {
+        let t = crate::motion::progress(ctx, start, crate::motion::TRAVEL);
+        if t >= 1. {
+            return;
+        }
+        let u = crate::motion::smooth(t);
+        let centre = from.lerp(to, u);
+        let scale = eg::lerp(1. ..=10. / radius, u);
+        let layer = eg::LayerId::new(
+            eg::Order::Foreground,
+            eg::Id::new(("fold-wheel", ctx.viewport_id())),
+        );
+        let mut draw = ctx.layer_painter(layer);
+        draw.set_opacity((1. - t.powi(4)).clamp(0., 1.));
+        self.draw(&draw, layer.id, from, radius);
+        let mut transform = crate::motion::around(from, scale);
+        transform.translation += centre - from;
+        ctx.transform_layer_shapes(layer, transform);
+    }
+    fn draw(&self, draw: &eg::Painter, id: eg::Id, c: eg::Pos2, r: f32) {
         let p = self.theme;
-        let draw = ui.painter();
         let scale = r / 200.;
         let base = if self.live {
             C::from_rgb(13, 18, 30)
@@ -110,10 +141,11 @@ impl Wheel<'_> {
             let assigned = item.is_some();
             let active = self.hover == Some(n);
             let current = !self.live && self.selected == Some(n);
-            let t = ui.ctx().animate_bool_with_time(
-                ui.id().with(("radial", self.live, n)),
+            let t = crate::motion::toggle(
+                draw.ctx(),
+                id.with(("radial", self.live, n)),
                 active,
-                0.085,
+                crate::motion::HOVER,
             );
             let tint = colour(n);
             let angle = angle(n);

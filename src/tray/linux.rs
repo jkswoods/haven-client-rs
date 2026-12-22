@@ -230,6 +230,8 @@ async fn serve(item: Item, ready: &AtomicBool) -> zbus::Result<()> {
         .serve_at(ITEM, item)
         .build()
         .await?;
+    // Keep the optional settings portal independent of tray registration.
+    let _motion = tokio::spawn(crate::motion::watch_system(bus.clone(), ctx.clone()));
     let watcher = Proxy::new(&bus, WATCHER, "/StatusNotifierWatcher", WATCHER).await?;
     let mut owners = watcher.receive_owner_changed().await?;
     register(&watcher, ready, &ctx).await;

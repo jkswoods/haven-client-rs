@@ -2,7 +2,7 @@ use crate::{eg, extensions::catalog::Layout, theme, App};
 use serde_json::json;
 use std::time::Instant;
 
-// Same unoptimised build, same input and local theme on macOS. Includes
+// Compare the same build profile and theme on the same machine. Includes
 // native UI layout and tessellation, excludes OS/GPU frame presentation.
 #[test]
 #[ignore = "manual layout benchmark, excludes GPU presentation"]
@@ -121,6 +121,135 @@ fn bench_room() {
         eprintln!(
             "room members={population} median_ms={:.3} p95_ms={:.3}",
             ms[20], ms[37]
+        );
+    }
+}
+
+// Exercise invalidation and offscreen work. Keep the visible area and first
+// category identical across small and large channel lists. Run serially.
+#[test]
+#[ignore = "manual busy-room benchmark, excludes GPU presentation"]
+fn bench_busy_room() {
+    const WARMUP: usize = 32;
+    const FRAMES: usize = 240;
+    for (scenario, channels) in [
+        ("steady", 24),
+        ("reactions", 24),
+        ("scroll", 24),
+        ("sidebar", 1200),
+        ("filtered", 1200),
+        ("rich", 24),
+    ] {
+        let mut app = App {
+            connected: true,
+            identity: json!({"id":1,"username":"reader"}),
+            ..Default::default()
+        };
+        for n in 0..channels {
+            let mut room = json!({
+                "id":n+1, "code":format!("room{n}"), "name":format!("Room {n}"),
+                "category":format!("Category {}",n/12), "type":"text", "voice_enabled":1
+            });
+            if n % 6 == 4 {
+                room["voiceUsers"] = json!([{"id":2,"username":"Ash"},{"id":3,"username":"River"}]);
+            }
+            app.channels.push(room);
+        }
+        app.active = app.channels[0].clone();
+        if scenario == "filtered" {
+            app.search = "ROOM 1".into();
+        }
+        let paragraph = "Let’s check the **new** names with @Ash and try again. 👋  ".repeat(6);
+        app.messages = (1..=1500)
+            .map(|id| {
+                let author = id / 4 % 2;
+                let text = if scenario == "rich" {
+                    format!("**Planning {id}** 🙂  @River  *Friday*  :fire:  {paragraph}")
+                } else {
+                    format!("Message **{id}** with a bit of text and a smile 🙂")
+                };
+                json!({
+                    "id":id, "channel_code":"room0", "user_id":2+author,
+                    "username": if author == 0 { "Ash" } else { "River" },
+                    "content":text, "created_at":format!("2026-01-01 13:{:02}:{:02}",id/60%60,id%60),
+                    "reactions":[{"user_id":2,"username":"Ash","emoji":"🔥"}]
+                })
+            })
+            .collect();
+        let ctx = eg::Context::default();
+        theme::fonts(&ctx);
+        theme::Palette::default().apply(&ctx);
+        crate::emoji::preload(&ctx).join().unwrap();
+        let mut samples = Vec::with_capacity(FRAMES);
+        for f in 0..WARMUP + FRAMES {
+            let mut input = eg::RawInput {
+                screen_rect: Some(eg::Rect::from_min_size(
+                    eg::Pos2::ZERO,
+                    eg::vec2(1180., 820.),
+                )),
+                time: Some(2. + f as f64 / 60.),
+                ..Default::default()
+            };
+            if scenario == "scroll" && f >= WARMUP {
+                input
+                    .events
+                    .push(eg::Event::PointerMoved(eg::pos2(500., 320.)));
+                input.events.push(eg::Event::MouseWheel {
+                    phase: eg::TouchPhase::Move,
+                    unit: eg::MouseWheelUnit::Point,
+                    delta: eg::vec2(0., 74.),
+                    modifiers: eg::Modifiers::NONE,
+                });
+            }
+            let mut data = json!({
+                "channelCode":"room0", "messageId":1500,
+                "reactions":[{"user_id":2,"username":"Ash","emoji":"🔥"}]
+            });
+            if f % 2 == 0 {
+                data["reactions"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"user_id":3,"username":"River","emoji":"🔥"}));
+            }
+            let start = Instant::now();
+            if scenario == "reactions" {
+                app.packet("reactions-updated", &data);
+            }
+            let output = ctx.run_ui(input, |root| {
+                app.pump(root.ctx());
+                app.chat(root);
+            });
+            if f == WARMUP - 1 {
+                if scenario == "filtered" {
+                    assert!(
+                        output.shapes.iter().any(|s| matches!(
+                            &s.shape, eg::Shape::Text(t) if t.galley.text() == "Room 1"
+                        )),
+                        "filtered channel missing"
+                    );
+                }
+                let prefix = if scenario == "rich" {
+                    "Planning "
+                } else {
+                    "Message "
+                };
+                assert!(
+                    output.shapes.iter().any(|s| matches!(
+                        &s.shape, eg::Shape::Text(t) if t.galley.text().starts_with(prefix)
+                    )),
+                    "missing message text in {scenario}"
+                );
+            }
+            let _ = std::hint::black_box(ctx.tessellate(output.shapes, output.pixels_per_point));
+            if f >= WARMUP {
+                samples.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+        }
+        samples.sort_by(f64::total_cmp);
+        eprintln!(
+            "workload={scenario} channels={channels} median_ms={:.3} p95_ms={:.3}",
+            (samples[FRAMES / 2 - 1] + samples[FRAMES / 2]) / 2.,
+            samples[FRAMES * 95 / 100 - 1]
         );
     }
 }

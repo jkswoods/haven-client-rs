@@ -107,6 +107,121 @@ fn anchored(old: &Visible, new: &Visible) {
 }
 
 #[test]
+fn changing_a_count_leaves_the_next_reaction_under_the_pointer() {
+    let screen = Screen::new(1, 1);
+    let buttons = |count: usize| {
+        let mut reactions = vec![json!({"user_id":1, "emoji":"❤️"}); count];
+        reactions.push(json!({"user_id":1, "emoji":"🔥"}));
+        let message = json!({"id":1, "reactions":reactions});
+        let frame = screen.ctx.run_ui(Default::default(), |ui| {
+            screen.app.reactions(ui, Palette::default(), &message);
+        });
+        frame
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                eg::Shape::Rect(r) if r.rect.height() == 27. && r.rect.width() > 30. => {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = buttons(1);
+    assert_eq!(before.len(), 2);
+    for n in [2, 8, 9, 10, 11, 99] {
+        assert_eq!(buttons(n), before);
+    }
+}
+
+#[test]
+fn animated_reaction_keeps_the_visible_feed_anchored() {
+    let mut screen = Screen::new(1, 70);
+    let n = 65;
+    screen.app.messages[n - 1]["reactions"] = json!([{"user_id":1,"emoji":"🔥"}]);
+    screen.app.feed.changed();
+    screen.frame(0.);
+    let before = screen.frame(0.);
+    assert!(before.contains_key(&(n as i64)));
+    let row = screen.app.messages[n - 1].clone();
+    screen
+        .app
+        .action(&screen.ctx, row, Action::React("🔥".into()));
+    screen.app.packet(
+        "reactions-updated",
+        &json!({"channelCode":"test","messageId":n,"reactions":[
+        {"user_id":1,"emoji":"🔥"},{"user_id":2,"emoji":"🔥"}]}),
+    );
+    assert_eq!(
+        screen.app.messages[n - 1]["reactions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    for _ in 0..5 {
+        let current = screen.frame(0.);
+        for (id, y) in &before {
+            assert!(
+                current.get(id).is_some_and(|next| (next - y).abs() < 0.5),
+                "row {id} moved"
+            );
+        }
+    }
+}
+
+#[test]
+fn live_votes_and_reactions_remeasure_only_the_working_set() {
+    let mut screen = Screen::new(1, 1500);
+    let before = screen.jump(703);
+    let n = 703;
+    assert!(before.contains_key(&n));
+    let idx = n as usize - 1;
+    let height = screen.app.feed.live.rows[idx].height;
+    let message = screen.app.messages[idx].clone();
+    screen.app.nav.pins = Some(vec![message.clone()]);
+    screen.app.nav.lookup = Some(vec![message]);
+    for reactions in [json!([{"user_id":2,"emoji":"🔥"}]), json!([])] {
+        screen.app.packet(
+            "reactions-updated",
+            &json!({
+                "channelCode":"test", "messageId":n, "reactions":reactions
+            }),
+        );
+        assert!(!screen.app.feed.live.dirty);
+        assert_eq!(screen.app.messages[idx]["reactions"], reactions);
+        assert_eq!(
+            screen.app.nav.pins.as_ref().unwrap()[0]["reactions"],
+            reactions
+        );
+        assert_eq!(
+            screen.app.nav.lookup.as_ref().unwrap()[0]["reactions"],
+            reactions
+        );
+        anchored(&before, &screen.frame(0.));
+        anchored(&before, &screen.frame(0.));
+        assert_eq!(
+            screen.app.feed.live.rows[idx].height > height,
+            reactions[0].is_object()
+        );
+    }
+    screen.app.messages[idx]["poll"] = json!({"votes":{}});
+    screen.app.packet(
+        "poll-updated",
+        &json!({
+            "channelCode":"test", "messageId":n, "votes":{"0":[2]}, "totalVotes":1
+        }),
+    );
+    assert_eq!(screen.app.messages[idx]["poll"]["totalVotes"], 1);
+    assert!(!screen.app.feed.live.dirty);
+    screen.app.packet(
+        "message-pinned",
+        &json!({"channelCode":"test", "messageId":n}),
+    );
+    assert!(screen.app.feed.live.dirty);
+}
+
+#[test]
 fn long_mixed_history_scrolls_with_bounded_layout_and_reaches_both_ends() {
     let mut s = Screen::new(1, 1500);
     let end = s.frame(0.);
@@ -223,25 +338,37 @@ fn switching_channels_restores_older_reading_position_and_drafts() {
 #[test]
 fn unread_boundary_uses_server_id_and_waits_for_the_bottom_before_marking_read() {
     let mut s = Screen::new(1, 2);
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, mut rx) = crate::protocol::commands();
     s.app.tx = Some(tx);
     s.app
         .select(json!({"code":"work","name":"Work","unreadCount":50}));
+    s.app.channels = vec![
+        s.app.active.clone(),
+        json!({"code":"other","unreadCount":2}),
+    ];
+    assert_eq!(s.app.unread_total(), 52);
     s.app.packet("message-history",&json!({"channelCode":"work","lastReadMessageId":34,"messages":(1..=80).map(row).collect::<Vec<_>>()}));
     assert_eq!(s.app.nav.unread_start, Some(35));
     assert!(s.frame(0.).contains_key(&35));
-    assert!(!rx.try_iter().any(|(event, _)| event == "mark-read"));
+    assert!(!crate::protocol::drain(&mut rx).any(|(event, _)| event == "mark-read"));
     s.app.packet(
         "new-message",
         &json!({"channelCode":"work","message":row(81)}),
     );
     assert_eq!(s.app.nav.waiting, 1);
+    assert_eq!(s.app.unread_total(), 53);
     assert!(s.frame(0.).contains_key(&35));
     s.app.nav.scroll_latest = true;
     assert!(s.frame(0.).contains_key(&81));
     assert_eq!(s.app.nav.waiting, 0);
+    assert_eq!(s.app.unread_total(), 2);
+    s.app.packet(
+        "new-message",
+        &json!({"channelCode":"other","message":row(82)}),
+    );
+    assert_eq!(s.app.unread_total(), 3);
     assert_eq!(
-        rx.try_iter()
+        crate::protocol::drain(&mut rx)
             .filter(|(a, b)| *a == "mark-read" && b["messageId"] == 81)
             .count(),
         1

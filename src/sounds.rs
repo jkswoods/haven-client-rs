@@ -1,6 +1,8 @@
 //! The soundboard fetches the same authenticated library as Haven. A private
 //! preview never enters the capture queue. Sharing requires manual playback
 //! or an explicitly trained local voice trigger.
+mod control;
+pub(crate) use control::Surface;
 mod deck;
 mod decoder;
 #[cfg(test)]
@@ -22,7 +24,7 @@ use crate::{
     theme::{bold, Palette},
     voice::{
         audio::{self, Controls, RATE},
-        Voice,
+        ClipAudio, Voice,
     },
     widgets as w, App, C, R,
 };

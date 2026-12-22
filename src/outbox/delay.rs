@@ -339,9 +339,8 @@ impl App {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::sync::mpsc;
-    fn ready() -> (App, mpsc::Receiver<crate::Command>) {
-        let (tx, rx) = mpsc::channel();
+    fn ready() -> (App, crate::protocol::CommandReceiver) {
+        let (tx, rx) = crate::protocol::commands();
         let mut app = App {
             connected: true,
             identity: json!({"id":8}),
@@ -355,7 +354,7 @@ mod tests {
     }
     #[test]
     fn small_window_undo_and_restore_preserve_the_newer_draft() {
-        let (mut app, rx) = ready();
+        let (mut app, mut rx) = ready();
         let ctx = eg::Context::default();
         crate::theme::fonts(&ctx);
         let palette = Palette::default();
@@ -419,11 +418,14 @@ mod tests {
         app.draft.clear();
         click(&mut app, "Restore");
         assert_eq!(app.draft, "Hello");
-        assert!(!app.outbox.has_work() && rx.try_iter().all(|(name, _)| name != "send-message"));
+        assert!(
+            !app.outbox.has_work()
+                && crate::protocol::drain(&mut rx).all(|(name, _)| name != "send-message")
+        );
     }
     #[test]
     fn undo_never_touches_the_network_and_preserves_a_reply_an_attachment_and_delivery_options() {
-        let (mut app, rx) = ready();
+        let (mut app, mut rx) = ready();
         app.nav.reply = Some(json!({"id":78,"content":"earlier"}));
         app.messages.push(app.nav.reply.clone().unwrap());
         app.files.pending = Some(Pending::Pasted(Arc::from([1, 2, 3])));
@@ -443,7 +445,7 @@ mod tests {
     }
     #[test]
     fn cancelling_after_typing_never_replaces_the_next_draft() {
-        let (mut app, rx) = ready();
+        let (mut app, mut rx) = ready();
         app.submit();
         app.draft = "Continue".into();
         app.restore_delayed(0);
@@ -459,7 +461,7 @@ mod tests {
     }
     #[test]
     fn delayed_sends_keep_order_and_use_normal_confirmation() {
-        let (mut app, rx) = ready();
+        let (mut app, mut rx) = ready();
         let t = Instant::now();
         let ctx = eg::Context::default();
         app.submit();
@@ -472,7 +474,7 @@ mod tests {
             app.send_due(&ctx, t + Duration::from_secs(6));
         }
         assert_eq!(
-            rx.try_iter()
+            crate::protocol::drain(&mut rx)
                 .map(|(event, payload)| {
                     assert_eq!(event, "send-message");
                     payload["content"].clone()
@@ -485,7 +487,7 @@ mod tests {
     }
     #[test]
     fn interrupted_upload_and_next_draft_cannot_replace_one_another() {
-        let (mut app, rx) = ready();
+        let (mut app, mut rx) = ready();
         app.files.pending = Some(Pending::Pasted(Arc::from([7, 8, 9])));
         app.options.delivery.silent = true;
         app.submit();
@@ -511,7 +513,7 @@ mod tests {
     }
     #[test]
     fn a_full_queue_keeps_the_entire_next_draft() {
-        let (mut app, rx) = ready();
+        let (mut app, mut rx) = ready();
         let data: Arc<[u8]> = Arc::from(vec![0u8; 4 * 1024 * 1024]);
         for _ in 0..12 {
             app.draft = "File".into();
@@ -526,7 +528,7 @@ mod tests {
     #[test]
     fn navigation_permission_loss_reconnect_and_sleep_do_not_replay_a_send() {
         for test in 0..6 {
-            let (mut app, rx) = ready();
+            let (mut app, mut rx) = ready();
             app.submit();
             match test {
                 0 => app.select(json!({"id":9,"code":"other"})),
@@ -541,7 +543,7 @@ mod tests {
                 &eg::Context::default(),
                 Instant::now() + Duration::from_secs(dt),
             );
-            assert!(!rx.try_iter().any(|(name, _)| name == "send-message"));
+            assert!(!crate::protocol::drain(&mut rx).any(|(name, _)| name == "send-message"));
             assert!(!app.outbox.waiting() && app.outbox.has_work());
         }
     }

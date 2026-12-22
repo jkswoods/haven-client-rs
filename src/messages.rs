@@ -33,7 +33,7 @@ pub(crate) enum Action {
     Copy,
     Edit,
     Delete,
-    Pin,
+    Pin(eg::Pos2),
     React(String),
     Jump,
 }
@@ -88,7 +88,10 @@ impl App {
             return;
         }
         if expiry::temporary(&m)
-            && matches!(a, Action::Reply | Action::Edit | Action::Pin | Action::Copy)
+            && matches!(
+                a,
+                Action::Reply | Action::Edit | Action::Pin(_) | Action::Copy
+            )
         {
             return;
         }
@@ -121,10 +124,14 @@ impl App {
             Action::Audio(file, button) => self.play_audio(ctx, &m, file, button),
             Action::View(v) => self.media.viewer = Some(v),
             Action::Photo(url, fallback) => {
-                if !id
+                if id
                     .as_i64()
                     .is_some_and(|n| self.browse_shared_media(Some((n, &url))))
                 {
+                    if let Some(browser) = self.media.browser.as_mut() {
+                        browser.motion = fallback.motion;
+                    }
+                } else {
                     // Stickers, revealed spoilers and temporary photos stay
                     // confined to their original per-message viewer.
                     self.media.viewer = Some(fallback);
@@ -153,20 +160,29 @@ impl App {
                 }
             }
             Action::Delete => self.nav.delete = Some(m),
-            Action::Pin => self.emit(
-                if flag(&m, "pinned") {
-                    "unpin-message"
-                } else {
-                    "pin-message"
-                },
-                json!({"messageId":id}),
-            ),
+            Action::Pin(origin) => {
+                let pinned = flag(&m, "pinned");
+                if let Some(n) = id.as_i64().filter(|_| !crate::motion::reduced(ctx)) {
+                    self.nav.motion.pin(n, origin, !pinned);
+                }
+                self.emit(
+                    if pinned {
+                        "unpin-message"
+                    } else {
+                        "pin-message"
+                    },
+                    json!({"messageId":id}),
+                );
+            }
             Action::React(emoji) => {
                 self.picker.remember(&emoji);
                 let mine = m["reactions"].as_array().is_some_and(|r| {
                     r.iter()
                         .any(|a| a["user_id"] == self.identity["id"] && a["emoji"] == emoji)
                 });
+                if let Some(n) = id.as_i64().filter(|_| !crate::motion::reduced(ctx)) {
+                    self.nav.motion.react(n, &emoji, !mine);
+                }
                 self.emit(
                     if mine {
                         "remove-reaction"
@@ -326,19 +342,16 @@ impl App {
                 ui.add(eg::Label::new(eg::RichText::new(caption).color(p.accent)).truncate());
             });
         }
-        self.nav
-            .typing
-            .retain(|_, t| t.elapsed() < Duration::from_millis(3400));
-        if !self.nav.typing.is_empty() {
+        if let Some(until) = self.nav.typing.values().min() {
             let names = self
                 .nav
                 .typing
                 .keys()
                 .take(3)
-                .cloned()
+                .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
-            ui.colored_label(
+            let label = ui.colored_label(
                 p.muted,
                 format!(
                     "{names} {} typing…",
@@ -349,11 +362,23 @@ impl App {
                     }
                 ),
             );
+            if ui.is_rect_visible(label.rect) {
+                ui.ctx().request_repaint_after(
+                    until.saturating_duration_since(std::time::Instant::now()),
+                );
+            }
         }
         self.attachment_bar(ui, p);
         self.input_bar(ui, p);
     }
-    fn message_menu(&self, ui: &mut eg::Ui, p: Palette, m: &Value, search: bool) -> Option<Action> {
+    fn message_menu(
+        &self,
+        ui: &mut eg::Ui,
+        p: Palette,
+        m: &Value,
+        search: bool,
+        origin: eg::Pos2,
+    ) -> Option<Action> {
         let mut chosen = None;
         let post = self.can_post();
         let own = self.identity["id"].is_number() && m["user_id"] == self.identity["id"];
@@ -422,7 +447,7 @@ impl App {
                 } else {
                     "Pin message"
                 },
-                Action::Pin,
+                Action::Pin(origin),
             ),
             (own && post, i::TRASH_2, "Delete message…", Action::Delete),
         ] {
@@ -456,19 +481,22 @@ impl App {
     }
     fn reactions(&self, ui: &mut eg::Ui, p: Palette, m: &Value) -> Option<Action> {
         let reactions = m["reactions"].as_array().filter(|v| !v.is_empty())?;
-        let mut groups = BTreeMap::<&str, Vec<&Value>>::new();
+        let mut groups = BTreeMap::<&str, (usize, bool)>::new();
         for r in reactions {
-            groups.entry(s(r, "emoji")).or_default().push(r);
+            let (count, mine) = groups.entry(s(r, "emoji")).or_default();
+            *count += 1;
+            *mine |= r["user_id"] == self.identity["id"];
         }
         let mut result = None;
         let post = self.can_post() && self.active["reactions_enabled"] != 0;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = eg::vec2(5., 4.);
-            for (code, users) in groups {
-                let mine = users.iter().any(|a| a["user_id"] == self.identity["id"]);
-                let label = users.len().to_string();
-                let font = eg::FontId::proportional(13.);
-                let width = w::text_width(ui, &label, font.clone()) + 38.;
+            let font = eg::FontId::proportional(13.);
+            // Reserve two digits even for 1. Proportional digits and a 9 → 10
+            // change should never move neighbouring buttons under the pointer.
+            let digit = w::text_width(ui, "0", font.clone()).ceil();
+            for (code, (count, mine)) in groups {
+                let width = digit * (count.ilog10() + 1).max(2) as f32 + 38.;
                 let (rect, r) = ui.allocate_exact_size(
                     eg::vec2(width, 27.),
                     if post {
@@ -496,30 +524,33 @@ impl App {
                         eg::StrokeKind::Inside,
                     );
                 }
-                emoji::paint(
-                    ui,
-                    &self.media,
-                    code,
-                    eg::Rect::from_center_size(
+                if ui.is_rect_visible(rect) {
+                    let fx = self.nav.motion.reaction(ui.ctx(), &m["id"], code, mine);
+                    let (bounds, angle) = fx.pose(
+                        ui.painter(),
+                        code,
                         rect.left_center() + eg::vec2(16., 0.),
-                        eg::Vec2::splat(18.),
-                    ),
-                );
-                ui.painter().text(
-                    rect.right_center() - eg::vec2(8., 0.),
-                    eg::Align2::RIGHT_CENTER,
-                    label,
-                    font,
-                    if mine { p.accent } else { p.secondary },
-                );
-                let r = r.on_hover_text(
-                    users
+                        p,
+                    );
+                    emoji::paint_rotated(ui, &self.media, code, bounds, angle);
+                    fx.count(
+                        ui.painter(),
+                        rect,
+                        count,
+                        font.clone(),
+                        if mine { p.accent } else { p.secondary },
+                    );
+                }
+                let r = r.on_hover_ui(|ui| {
+                    let names = reactions
                         .iter()
+                        .filter(|r| s(r, "emoji") == code)
                         .take(18)
                         .map(|v| s(v, "username"))
                         .collect::<Vec<_>>()
-                        .join(", "),
-                );
+                        .join(", ");
+                    ui.label(names);
+                });
                 if post && w::hand(r).clicked() {
                     result = Some(Action::React(code.into()))
                 }
@@ -816,7 +847,7 @@ impl App {
                 .align(side)
                 .layout(eg::Layout::top_down_justified(eg::Align::Min))
                 .close_behavior(eg::PopupCloseBehavior::CloseOnClick)
-                .show(|ui| self.message_menu(ui, p, m, search))
+                .show(|ui| self.message_menu(ui, p, m, search, anchor.rect.center()))
                 .map(|r| r.inner)
             {
                 action = Some(a)
@@ -947,6 +978,7 @@ impl App {
                     .find(|c| c["code"] == self.active["code"])
                 {
                     c["unreadCount"] = json!(0);
+                    self.nav.unread_total.take();
                 }
             }
         }

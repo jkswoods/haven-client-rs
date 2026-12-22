@@ -1,6 +1,6 @@
 [package]
 name = "haven-native"
-version = "0.0.2-alpha.10"
+version = "0.0.2-alpha.11"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
@@ -32,7 +32,7 @@ opusic-sys = { version = "=0.7.9", features = ["dred"] }
 webrtc = "0.21.4"
 rtc = "0.21.4"
 async-trait = "0.1"
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "net"] }
 bytes = "1"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 symphonia = { version = "0.5", features = ["mp3", "aac", "isomp4", "vorbis", "wav", "flac", "pcm", "ogg"] }
@@ -63,7 +63,7 @@ keyring = { version = "3.6.3", default-features = false, features = ["apple-nati
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "AVSpeechSynthesis"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent", "NSScreen", "NSWindow", "NSApplication", "NSWorkspace", "NSRunningApplication", "libc"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent", "NSScreen", "NSWindow", "NSApplication", "NSWorkspace", "NSAccessibility", "NSRunningApplication", "libc"] }
 core-foundation = "0.9"
 core-graphics = "0.23"
 coreaudio-rs = "0.13"
@@ -109,6 +109,16 @@ opt-level = 3
 
 [profile.release]
 strip = true
+
+# These two crates spend most of their time in per-frame loops. Keep
+# the rest of the release, including the viewer, on the workflow defaults.
+[profile.release.package.vp8-encoder]
+opt-level = 3
+codegen-units = 1
+
+[profile.release.package.nnnoiseless]
+opt-level = 3
+codegen-units = 1
 
 [profile.dev]
 debug = 0

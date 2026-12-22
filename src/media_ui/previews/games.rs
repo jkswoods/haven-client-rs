@@ -126,6 +126,7 @@ impl Panel<'_> {
                     })
                     .collect();
                 return Some(Action::View(Viewer {
+                    motion: crate::motion::Photo::from_tile(self.ui, main, Some(r.id)),
                     slides,
                     current: index,
                     pan: eg::Vec2::ZERO,

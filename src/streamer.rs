@@ -26,12 +26,14 @@ impl App {
             self.nav.member_drawer = false;
             self.nav.lookup = None;
             self.nav.pins = None;
+            self.nav.motion = Default::default();
             self.nav.edit = None;
             self.nav.delete = None;
             self.nav.find = false;
             self.nav.typing.clear();
             self.filter.clear();
             self.search.clear();
+            self.nav.rooms = Default::default();
             self.media.close_viewers();
             self.dm.open = false;
             self.profiles.card = None;

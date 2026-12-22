@@ -1,7 +1,6 @@
 use super::*;
-use std::sync::mpsc;
-fn fixture() -> (App, mpsc::Receiver<crate::Command>) {
-    let (tx, rx) = mpsc::channel();
+fn fixture() -> (App, crate::protocol::CommandReceiver) {
+    let (tx, rx) = crate::protocol::commands();
     let channels = vec![
         json!({"id":1,"code":"room-a","name":"Design","unreadCount":0}),
         json!({"id":2,"code":"room-b","name":"General","unreadCount":2,"unreadMentionIds":[31,32]}),
@@ -42,7 +41,7 @@ fn inbox_shows_plain_excerpts_without_revealing_spoilers_or_altering_links() {
 }
 #[test]
 fn inbox_combines_offline_and_live_activity_without_crossing_search_or_read_cursors() {
-    let (mut app, rx) = fixture();
+    let (mut app, mut rx) = fixture();
     assert_eq!(app.inbox.unread.len(), 2);
     app.filter = "searching".into();
     app.nav.lookup_token = 8;
@@ -87,12 +86,11 @@ fn inbox_combines_offline_and_live_activity_without_crossing_search_or_read_curs
 }
 #[test]
 fn jump_crosses_rooms_with_one_anchored_history_request_and_preserves_a_draft() {
-    let (mut app, rx) = fixture();
+    let (mut app, mut rx) = fixture();
     app.draft = "still typing".into();
     let t = app.inbox.target("room-b", 32).unwrap();
     app.jump_to_item(&t);
-    let history = rx
-        .try_iter()
+    let history = crate::protocol::drain(&mut rx)
         .filter(|(k, _)| *k == "get-messages")
         .collect::<Vec<_>>();
     assert_eq!(history.len(), 1);
@@ -229,7 +227,7 @@ fn click(app: &mut App, ctx: &eg::Context, label: &str) {
 }
 #[test]
 fn compact_dialog_saves_schedules_and_opens_an_original_by_click() {
-    let (mut app, rx) = fixture();
+    let (mut app, mut rx) = fixture();
     let ctx = eg::Context::default();
     crate::theme::fonts(&ctx);
     Palette::default().apply(&ctx);
@@ -244,9 +242,7 @@ fn compact_dialog_saves_schedules_and_opens_an_original_by_click() {
     click(&mut app, &ctx, "Saved");
     click(&mut app, &ctx, "Hello @viewer, a test message");
     assert!(!app.inbox.open());
-    assert!(rx
-        .try_iter()
-        .any(|(k, v)| k == "get-messages" && v["around"] == 14));
+    assert!(crate::protocol::drain(&mut rx).any(|(k, v)| k == "get-messages" && v["around"] == 14));
 }
 
 #[test]

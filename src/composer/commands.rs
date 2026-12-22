@@ -783,7 +783,7 @@ mod tests {
     }
     #[test]
     fn complete_bot_subcommands_without_sending_or_duplicating_the_typed_prefix() {
-        let (tx, rx) = mpsc::channel();
+        let (tx, mut rx) = crate::protocol::commands();
         let mut app = App {
             tx: Some(tx),
             active: json!({"code":"a"}),
@@ -813,7 +813,7 @@ mod tests {
     }
     #[test]
     fn native_commands_are_not_chat_posts_and_transforms_do_not_create_false_retries() {
-        let (tx, rx) = mpsc::channel();
+        let (tx, mut rx) = crate::protocol::commands();
         let mut app = App {
             tx: Some(tx),
             active: json!({"code":"a"}),

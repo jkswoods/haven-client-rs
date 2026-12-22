@@ -430,7 +430,12 @@ struct Movie {
 impl Movie {
     fn frame(&self, ctx: &eg::Context) -> eg::TextureHandle {
         if self.frames.len() > 1 && self.duration > 0 {
-            let mut at = (ctx.input(|i| i.time) * 1000.) as u64 % self.duration as u64;
+            let Some(time) =
+                ctx.input(|i| (i.viewport().minimized != Some(true)).then_some(i.time))
+            else {
+                return self.frames[0].0.clone();
+            };
+            let mut at = (time * 1000.) as u64 % self.duration as u64;
             for (tex, delay) in &self.frames {
                 if at < *delay as u64 {
                     ctx.request_repaint_after(Duration::from_millis((*delay as u64 - at).max(16)));
@@ -508,6 +513,7 @@ pub struct Media {
     rx: Option<Receiver<(Key, Result<Outcome>)>>,
     pub emojis: Vec<(String, String)>,
     pub emoji_version: u64,
+    pub(crate) markup: crate::rich::Markup,
     pub viewer: Option<Viewer>,
     pub(crate) browser: Option<Box<crate::media_ui::Browser>>,
     pub folded: RefCell<std::collections::HashSet<eg::Id>>,
@@ -516,6 +522,7 @@ impl Media {
     pub(crate) fn close_viewers(&mut self) {
         self.viewer = None;
         self.browser = None;
+        self.markup = Default::default();
     }
     pub(crate) fn shared_media_changed(&mut self) {
         if let Some(b) = &mut self.browser {
@@ -542,6 +549,7 @@ impl Media {
         }
     }
     pub fn suspend(&mut self) {
+        self.markup = Default::default();
         self.queued = None;
         self.rx = None;
         self.preview_after = None;
@@ -658,6 +666,7 @@ impl Media {
         }
     }
     pub fn poll(&mut self, ctx: &eg::Context) {
+        self.markup.next_frame();
         self.wake.bind(ctx);
         let budget = self.budget(Instant::now());
         for count in 1..=4 {
@@ -734,16 +743,38 @@ impl Media {
         size: u32,
         request: bool,
     ) -> Load<eg::TextureHandle> {
+        self.load_image(url, cipher, size, request, request.then_some(ctx))
+    }
+    /// Prefetch nearby media, but only run the animation clock for visible
+    /// artwork. The first frame still participates in layout and galleries.
+    pub(crate) fn image_in(
+        &self,
+        ui: &eg::Ui,
+        bounds: eg::Rect,
+        url: &str,
+        cipher: Option<&Cipher>,
+        size: u32,
+        request: bool,
+    ) -> Load<eg::TextureHandle> {
+        let animate = (request && ui.is_rect_visible(bounds)).then_some(ui.ctx());
+        self.load_image(url, cipher, size, request, animate)
+    }
+    fn load_image(
+        &self,
+        url: &str,
+        cipher: Option<&Cipher>,
+        size: u32,
+        request: bool,
+        animate: Option<&eg::Context>,
+    ) -> Load<eg::TextureHandle> {
         let key = Key::Image(url.to_owned(), cipher.map(Cipher::id), size);
         if request {
             self.queue(&key, cipher);
         }
         match self.store.borrow().get(&key).map(|i| &i.value) {
-            Some(Cached::Movie(m)) => Load::Ready(if request {
-                m.frame(ctx)
-            } else {
-                m.frames[0].0.clone()
-            }),
+            Some(Cached::Movie(m)) => {
+                Load::Ready(animate.map_or_else(|| m.frames[0].0.clone(), |ctx| m.frame(ctx)))
+            }
             Some(Cached::Error(e)) => Load::Failed(e.clone()),
             _ => Load::Waiting,
         }
@@ -866,6 +897,7 @@ impl Slide {
     }
 }
 pub struct Viewer {
+    pub motion: crate::motion::Photo,
     pub slides: Vec<Slide>,
     pub current: usize,
     pub zoom: f32,
@@ -874,6 +906,63 @@ pub struct Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nearby_movies_prefetch_but_only_visible_frames_wake_the_window() {
+        let ctx = eg::Context::default();
+        let mut media = Media::default();
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        media.queued = Some(tx);
+        let url = "/uploads/animated.gif";
+        let offscreen = eg::Rect::from_min_size(eg::pos2(0., -50.), eg::Vec2::splat(32.));
+        let visible = offscreen.translate(eg::vec2(0., 80.));
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            let _ = media.image_in(ui, offscreen, url, None, 1536, true);
+        });
+        let key = rx.try_recv().unwrap().key;
+        let texture = |name| {
+            ctx.load_texture(
+                name,
+                eg::ColorImage::filled([8, 8], crate::C::WHITE),
+                Default::default(),
+            )
+        };
+        let (first, next) = (texture("first"), texture("next"));
+        media.store.get_mut().get_mut(&key).unwrap().value = Cached::Movie(Movie {
+            frames: vec![(first.clone(), 100), (next.clone(), 100)],
+            duration: 200,
+            pixels: 128,
+        });
+        let mut tick = 0;
+        let mut frame = |rect, minimized, expected: &eg::TextureHandle| {
+            tick += 1;
+            let mut input = eg::RawInput {
+                time: Some(tick as f64 + 0.15),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .get_mut(&eg::ViewportId::ROOT)
+                .unwrap()
+                .minimized = Some(minimized);
+            let out = ctx.run_ui(input, |ui| {
+                let Load::Ready(tex) = media.image_in(ui, rect, url, None, 1536, true) else {
+                    panic!("already prefetched")
+                };
+                assert_eq!(tex.id(), expected.id());
+            });
+            out.viewport_output[&eg::ViewportId::ROOT].repaint_delay
+        };
+        for _ in 0..4 {
+            frame(offscreen, false, &first);
+        }
+        assert_eq!(frame(offscreen, false, &first), Duration::MAX);
+        assert!(frame(visible, false, &next) <= Duration::from_millis(100));
+        assert_eq!(frame(visible, true, &first), Duration::MAX);
+        assert!(frame(visible, false, &next) <= Duration::from_millis(100));
+        assert_eq!(frame(offscreen, false, &first), Duration::MAX);
+        assert!(rx.try_recv().is_err());
+    }
+
     #[test]
     fn browsing_limits_thumbnail_work_and_reuses_cached_chat_images() {
         let mut media = Media::default();

@@ -22,6 +22,39 @@ pub fn icon(at: &eg::Painter, center: eg::Pos2, glyph: char, size: f32, color: C
 pub fn glyph(g: char, size: f32, color: C) -> eg::RichText {
     eg::RichText::new(g).font(icon_font(size)).color(color)
 }
+
+/// The actual mute/deafen state drives the slash, including changes via
+/// shortcuts and the tray. Reveal the muted glyph over the normal one so the
+/// stroke and its cutout match the icon exactly, even on a translucent panel.
+pub fn control_icon(ui: &eg::Ui, id: eg::Id, rect: eg::Rect, glyph: char, size: f32, color: C) {
+    use crate::{icons as i, motion};
+    let at = rect.center();
+    let draw = ui.painter();
+    if !matches!(glyph, i::MIC | i::MIC_OFF) {
+        icon(draw, at, glyph, size, color);
+        return;
+    }
+    let t = motion::toggle(
+        ui.ctx(),
+        id.with("mic-slash"),
+        glyph == i::MIC_OFF,
+        motion::TAP,
+    );
+    if t == 0. || t == 1. {
+        icon(
+            draw,
+            at,
+            if t == 0. { i::MIC } else { i::MIC_OFF },
+            size,
+            color,
+        );
+        return;
+    }
+    let edge = at.x + size * (motion::smooth(t) - 0.5);
+    let (left, right) = rect.split_left_right_at_x(edge);
+    icon(&draw.with_clip_rect(left), at, i::MIC_OFF, size, color);
+    icon(&draw.with_clip_rect(right), at, i::MIC, size, color);
+}
 pub fn hand(r: eg::Response) -> eg::Response {
     if r.enabled() {
         r.on_hover_cursor(eg::CursorIcon::PointingHand)
@@ -61,9 +94,10 @@ pub fn tool_at(
             if selected { p.active } else { p.hover },
         );
     }
-    icon(
-        ui.painter(),
-        rect.center(),
+    control_icon(
+        ui,
+        r.id,
+        rect,
         g,
         size,
         if r.hovered() && color == p.secondary {

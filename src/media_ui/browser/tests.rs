@@ -304,6 +304,32 @@ impl Screen {
     }
 }
 #[test]
+fn returning_to_the_media_grid_completes_even_when_motion_is_reduced_midway() {
+    let mut app = chat();
+    let screen = Screen::new(520.);
+    assert!(app.browse_shared_media(Some((1, "/uploads/two.jpg"))));
+    let _ = screen.ctx.run_ui(
+        eg::RawInput {
+            screen_rect: Some(eg::Rect::from_min_size(eg::Pos2::ZERO, screen.size)),
+            ..Default::default()
+        },
+        |ui| {
+            let tile = eg::Rect::from_min_size(eg::pos2(25., 172.), eg::vec2(144., 90.));
+            app.media.browser.as_mut().unwrap().motion =
+                crate::motion::Photo::from_tile(ui, tile, None);
+        },
+    );
+    screen.click(&mut app, &i::IMAGES.to_string());
+    let returning = app.media.browser.as_mut().unwrap();
+    assert!(returning.motion.frame(&screen.ctx).closing);
+    crate::motion::set_reduced(&screen.ctx);
+    screen.paint(&mut app, vec![]);
+    let grid = app.media.browser.as_ref().unwrap();
+    assert!(grid.current().is_none() && !grid.motion.in_grid());
+    assert_eq!(grid.results.len(), 4);
+}
+
+#[test]
 fn compact_browser_switches_tabs_and_jumps_without_loading_a_recording() {
     let screen = Screen::new(520.);
     let mut app = chat();

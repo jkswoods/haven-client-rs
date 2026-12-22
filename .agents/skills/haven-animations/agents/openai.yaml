@@ -1,0 +1,4 @@
+interface:
+  display_name: "Haven Animations"
+  short_description: "Design and test consistent native motion in Haven"
+  default_prompt: "Use $haven-animations to add consistent, accessible interaction feedback to this Haven Native feature."
