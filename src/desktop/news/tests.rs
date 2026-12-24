@@ -18,6 +18,8 @@ fn fresh_installs_skip_the_guide_and_upgrades_show_it_once() {
     assert!(!launch("0.0.2-alpha.12"));
     assert!(launch("0.0.2-alpha.13"));
     assert!(!launch("0.0.2-alpha.13"));
+    assert!(launch("0.0.2-alpha.14"));
+    assert!(!launch("0.0.2-alpha.14"));
     assert!(launch("0.0.2"));
     assert!(!launch("0.0.2"));
 }
@@ -43,7 +45,7 @@ fn upgrades_from_before_the_marker_do_not_read_server_data() {
 #[test]
 fn every_highlight_has_a_valid_local_image_and_instructions() {
     assert_eq!(
-        VERSION, "0.0.2-alpha.13",
+        VERSION, "0.0.2-alpha.14",
         "review the What's new stories for this release"
     );
     for story in STORIES {
@@ -87,7 +89,7 @@ struct Window {
     guide: Guide,
     size: eg::Vec2,
     action: Option<Action>,
-    voice: bool,
+    shortcuts: bool,
 }
 impl Window {
     fn new(size: eg::Vec2) -> Self {
@@ -101,7 +103,7 @@ impl Window {
             guide,
             size,
             action: None,
-            voice: true,
+            shortcuts: true,
         }
     }
     fn frame(&mut self, events: Vec<eg::Event>) -> eg::FullOutput {
@@ -113,7 +115,10 @@ impl Window {
                 ..Default::default()
             },
             |root| {
-                if let Some(action) = self.guide.show(root.ctx(), Palette::default(), self.voice) {
+                if let Some(action) = self
+                    .guide
+                    .show(root.ctx(), Palette::default(), |_| self.shortcuts)
+                {
                     self.action = Some(action);
                 }
             },
@@ -190,8 +195,8 @@ fn navigate_zoom_and_dismiss_in_both_window_sizes() {
         assert_eq!(f.action, None);
         f.guide.open();
         f.click("Next");
-        f.click("Voice settings");
-        assert_eq!(f.action, Some(Action::Voice));
+        f.click("Open soundboard");
+        assert_eq!(f.action, Some(Action::Sounds));
         assert!(!f.guide.visible);
     }
 }
@@ -199,11 +204,11 @@ fn navigate_zoom_and_dismiss_in_both_window_sizes() {
 #[test]
 fn guide_respects_unavailable_settings_and_escape() {
     let mut f = Window::new(eg::vec2(520., 480.));
-    f.voice = false;
-    assert!(f.label("Stay in the call").is_some());
-    f.click("Call health");
-    assert!(f.label("Check one person’s connection").is_some());
-    assert!(f.label("Voice settings").is_none());
+    f.shortcuts = false;
+    assert!(f.label(STORIES[0].heading).is_some());
+    f.click(STORIES[1].tab);
+    assert!(f.label(STORIES[1].heading).is_some());
+    assert!(f.label("Open soundboard").is_none());
     f.key(eg::Key::Escape);
     assert!(!f.guide.visible);
 }

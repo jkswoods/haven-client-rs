@@ -821,21 +821,31 @@ impl Desktop {
     }
 
     pub(super) fn show_release_guide(&mut self, ctx: &eg::Context, p: Palette) {
-        if let Some(action) = self.news.show(ctx, p, Page::Voice.visible(&self.active)) {
+        use news::Action;
+        let app = &self.active;
+        let destination = |action| match action {
+            Action::Themes if Page::Account.visible(app) => Some(Destination::Themes("")),
+            Action::Sounds
+                if Page::Account.visible(app) && app.addons.wheel() && !app.board.busy() =>
+            {
+                Some(Destination::Soundboard)
+            }
+            Action::Links if Page::Chat.visible(app) => Some(Destination::Page(Page::Chat)),
+            Action::Profile if Page::Account.visible(app) && app.identity["id"].is_i64() => {
+                Some(Destination::Profile)
+            }
+            Action::Overlays if Page::Game.visible(app) => Some(Destination::Page(Page::Game)),
+            _ => None,
+        };
+        let Some(action) = self.news.show(ctx, p, |a| destination(a).is_some()) else {
+            return;
+        };
+        if let Some(dest) = destination(action) {
             self.options.search.clear();
-            let page = match action {
-                news::Action::Voice => {
-                    if !self.active.prefs.streamer
-                        && self.active.call.as_ref().is_some_and(|c| c.joined())
-                    {
-                        self.active.open_call_health();
-                    } else {
-                        self.active.open_audio_devices();
-                    }
-                    Page::Voice
-                }
-            };
-            self.destination(ctx, Destination::Page(page), false);
+            if action == Action::Links {
+                self.options.chat = ChatPanel::Links;
+            }
+            self.destination(ctx, dest, false);
         }
     }
 }
@@ -965,13 +975,57 @@ mod tests {
         assert!(!app.devices.in_soundcheck());
     }
     #[test]
-    fn release_shortcut_opens_audio_devices_before_sign_in() {
+    fn release_shortcut_opens_link_controls_before_sign_in() {
         check_shortcut(
             Destination::News,
-            &["Call health", "Voice settings"],
-            Page::Voice,
-            "Microphone",
+            &["Link previews", "Link settings"],
+            Page::Chat,
+            "Public preview images",
         );
+    }
+
+    #[test]
+    fn release_shortcuts_open_the_matching_dialog_and_respect_streamer_mode() {
+        for size in [eg::vec2(520., 480.), eg::vec2(1100., 820.)] {
+            let guide = |streamer| {
+                let mut desktop = account_screen(size).item;
+                desktop.active.prefs.streamer = streamer;
+                desktop.destination(&eg::Context::default(), Destination::News, false);
+                Fixture::new(desktop, size, Desktop::show_release_guide)
+            };
+            for (index, label) in [
+                "Browse themes",
+                "Open soundboard",
+                "Link settings",
+                "Edit profile",
+                "Overlay settings",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let mut ui = guide(false);
+                let mut private = guide(true);
+                for _ in 0..index {
+                    ui.click("Next");
+                    private.click("Next");
+                }
+                assert_eq!(private.visible(label), *label == "Link settings");
+                ui.click(label);
+                let d = ui.item;
+                match *label {
+                    "Browse themes" => assert!(d.active.addons.open && !d.active.addons.plugins),
+                    "Open soundboard" => assert!(d.active.board.open),
+                    "Link settings" => assert!(
+                        d.settings
+                            && d.options.page == Page::Chat
+                            && d.options.chat == ChatPanel::Links
+                    ),
+                    "Edit profile" => assert!(d.active.profiles.card.is_some()),
+                    "Overlay settings" => assert!(d.settings && d.options.page == Page::Game),
+                    _ => unreachable!(),
+                }
+            }
+        }
     }
     #[test]
     fn soundcheck_search_opens_the_intro_and_cancel_returns_to_devices() {

@@ -2,9 +2,9 @@
 
 An independent desktop client for self-hosted Haven. Rust and egui draw the native interface. The client connects directly to Haven over HTTPS and Socket.IO. It uses WebRTC and Opus for voice. No Electron, browser or system WebView is required.
 
-**[Download Haven Native 0.0.2-alpha.13](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.13)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases) · [Contribute](CONTRIBUTING.md)
+**[Download Haven Native 0.0.2-alpha.14](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.14)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases) · [Contribute](CONTRIBUTING.md)
 
-**New in alpha.13** · If you and one person can’t hear each other after you join voice, Haven Native now retries that connection while the rest of the call continues. [Call health](#call-quality) shows who’s reconnecting.
+**New in alpha.14** · Browse [18 themes](docs/themes-darcula.png), search [Settings](#settings) and play a sound straight from the [soundboard](#soundboard-in-calls-and-games). Explore [interactive previews for Steam tags, GitHub issues and pull requests](docs/link-previews.md). We also fixed profile picture shapes and black backgrounds on call overlays.
 
 After an update, [What’s new](#whats-new) shows you how to try the changes. All of them work with your existing Haven server.
 
@@ -16,12 +16,12 @@ After an update, [What’s new](#whats-new) shows you how to try the changes. Al
 
 | System | Installer or disk image | Portable or unpacked build |
 | --- | --- | --- |
-| Windows x64 | [Setup](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-Windows-x64-Setup.exe) | [Portable EXE](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-Windows-x64.exe) |
-| Mac with Apple silicon | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-macOS-arm64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-macOS-arm64.zip) |
-| Mac with Intel | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-macOS-x86_64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-macOS-x86_64.zip) |
-| Linux x86-64 | [Debian package](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-Linux-x86_64.deb) | [Tarball](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-Linux-x86_64.tar.gz) |
+| Windows x64 | [Setup](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.14/Haven-Native-Windows-x64-Setup.exe) | [Portable EXE](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.14/Haven-Native-Windows-x64.exe) |
+| Mac with Apple silicon | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.14/Haven-Native-macOS-arm64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.14/Haven-Native-macOS-arm64.zip) |
+| Mac with Intel | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.14/Haven-Native-macOS-x86_64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.14/Haven-Native-macOS-x86_64.zip) |
+| Linux x86-64 | [Debian package](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.14/Haven-Native-Linux-x86_64.deb) | [Tarball](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.14/Haven-Native-Linux-x86_64.tar.gz) |
 
-The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare the file’s SHA-256 digest with the [published checksums](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/SHA256SUMS.txt). Linux builds target Ubuntu 24.04 and compatible distributions.
+The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare the file’s SHA-256 digest with the [published checksums](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.14/SHA256SUMS.txt). Linux builds target Ubuntu 24.04 and compatible distributions.
 
 On Windows, run **Setup** to add Haven Native to the Start menu and create an optional desktop shortcut. The portable EXE runs directly from a writable folder. On macOS, drag the app out of the disk image before opening it.
 
@@ -58,11 +58,11 @@ Choose **Settings → Chat & privacy → General → Reduce motion** to skip the
 
 ### What’s new
 
-Haven opens **What’s new** once when you launch a newer version. Use **Next** or the left and right arrow keys to browse. Select a screenshot to enlarge it. **Esc** returns to the guide or closes it. On the second page, **Voice settings** opens your audio devices or, during a call, the **In call** tab when available.
+Haven opens **What’s new** once when you launch a newer version. Use **Next** or the left and right arrow keys to browse. Select a screenshot to enlarge it. **Esc** returns to the guide or closes it. Use the shortcuts to browse themes, open the soundboard, adjust link previews, edit your profile or set up call overlays. Available shortcuts depend on your sign-in and privacy settings.
 
 On a fresh install, or to revisit the guide, choose **Settings → Startup & updates → What’s new**. The screenshots and instructions are built into the app and work offline.
 
-<img src="docs/whats-new.png" width="760" alt="What’s new in alpha.13 showing how Haven reconnects to one caller while you stay in voice" />
+<img src="docs/whats-new.png" width="760" alt="The alpha.14 guide showing native theme previews and a shortcut to browse all 18 palettes" />
 
 ### Start at login
 
@@ -392,7 +392,7 @@ Private conversations use local search over loaded messages. Public links and re
 
 Open **Settings → Startup & updates** in alpha.8 and later, **Settings → Updates** in alpha.5 through alpha.7 or **Updates** in alpha.2 through alpha.4. Enable **Include pre-releases** and choose **Check for updates**. If automatic downloads are off, choose **Download update**. Automatic checks contact GitHub at startup and every six hours.
 
-For older versions, [download the build for your system](#choose-a-build) and install it manually once. The updater skips builds with the same version number. If you have a development build of alpha.13, download the release directly.
+For older versions, [download the build for your system](#choose-a-build) and install it manually once. The updater skips builds with the same version number. If you have a development build of alpha.14, download the release directly.
 
 **Install and restart** verifies the signed manifest, version, platform, size and SHA-256 digest, then tests the new executable before replacing the old one. Finish any calls and save drafts before restarting. Use a writable app folder on macOS, the per-user installation or portable executable on Windows, or a writable binary on Linux. For managed Linux installations, download and install the new package from Releases.
 

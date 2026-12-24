@@ -13,7 +13,11 @@ mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
-    Voice,
+    Themes,
+    Sounds,
+    Links,
+    Profile,
+    Overlays,
 }
 
 struct Story {
@@ -33,30 +37,69 @@ struct Story {
 }
 const STORIES: &[Story] = &[
     Story {
-        name: "Voice calls",
-        tab: "Voice calls",
-        hint: "Automatic retries",
-        icon: i::HEADPHONES,
-        heading: "Stay in the call",
-        summary: "If you and one person can’t hear each other when you join, Haven now retries that connection. Everyone else can keep talking.",
-        how: "Give Haven a few seconds. To see who’s reconnecting, open More call actions and choose Call health.",
-        screenshot: include_bytes!("../../docs/call-reconnecting.png"),
-        focus: [0.0, 0.0, 1.0, 1.0],
-        compact_y: [0.46, 0.96],
-        action: None,
+        name: "Themes & settings",
+        tab: "Themes",
+        hint: "18 palettes",
+        icon: i::PALETTE,
+        heading: "Preview a theme before switching",
+        summary: "Compare 18 light and dark themes, including Darcula, Dracula, Nord and both Solarized palettes.",
+        how: "Search Settings for a theme by name. Choose its preview to apply it.",
+        screenshot: include_bytes!("../../docs/themes-darcula.png"),
+        focus: [0.079, 0.206, 0.921, 0.653],
+        compact_y: [0.21, 0.425],
+        action: Some((Action::Themes, "Browse themes")),
     },
     Story {
-        name: "Call health",
-        tab: "Call health",
-        hint: "Check a caller",
-        icon: i::ACTIVITY,
-        heading: "Check one person’s connection",
-        summary: "Call health now shows someone with an interrupted connection first. The chart starts updating again when audio returns.",
-        how: "Choose a name to see their readings. If they’re still unavailable after three retries, try leaving voice and rejoining.",
-        screenshot: include_bytes!("../../docs/call-health.png"),
-        focus: [0.0, 0.0, 1.0, 1.0],
-        compact_y: [0.0, 0.51],
-        action: Some((Action::Voice, "Voice settings")),
+        name: "Soundboard",
+        tab: "Sounds",
+        hint: "Play from the list",
+        icon: i::AUDIO_LINES,
+        heading: "Pick a sound and play it",
+        summary: "The soundboard opens on Sounds. Your wheel, game controls and voice triggers each have their own tab.",
+        how: "Choose Play to share a clip in voice. Outside a call, only you hear it. Use Edit to trim it.",
+        screenshot: include_bytes!("../../docs/soundboard.png"),
+        focus: [0.046, 0.054, 0.954, 0.635],
+        compact_y: [0.246, 0.495],
+        action: Some((Action::Sounds, "Open soundboard")),
+    },
+    Story {
+        name: "Link previews",
+        tab: "Links",
+        hint: "Steam and GitHub",
+        icon: i::LINK_2,
+        heading: "Browse games right in chat",
+        summary: "Steam tags show games, prices and reviews. GitHub cards show issue and pull request status. You control when previews refresh.",
+        how: "Choose Load games on a Steam tag. Use Refresh preview to check prices again.",
+        screenshot: include_bytes!("../../docs/link-previews/steam-tags.png"),
+        focus: [0.115, 0.23, 0.95, 0.94],
+        compact_y: [0.32, 0.605],
+        action: Some((Action::Links, "Link settings")),
+    },
+    Story {
+        name: "Picture shape",
+        tab: "Profile",
+        hint: "Photos and initials",
+        icon: i::USER_ROUND,
+        heading: "See your shape across Haven",
+        summary: "The shape you pick for your profile now follows your photo or initials into chat, member lists and calls.",
+        how: "Choose a shape under Picture shape, check the preview and select Save changes.",
+        screenshot: include_bytes!("../../docs/profile-shapes.png"),
+        focus: [0.14, 0.135, 0.86, 0.574],
+        compact_y: [0.456, 0.574],
+        action: Some((Action::Profile, "Edit profile")),
+    },
+    Story {
+        name: "Call overlays",
+        tab: "Overlays",
+        hint: "Transparent edges",
+        icon: i::GAMEPAD_2,
+        heading: "Keep your game in view",
+        summary: "The caller list and floating controls now have transparent edges, removing the black boxes around them.",
+        how: "Open Call overlays to choose a corner, adjust opacity or show only the people speaking.",
+        screenshot: include_bytes!("../../docs/call-overlays.png"),
+        focus: [0.28, 0.191, 0.941, 0.593],
+        compact_y: [0.286, 0.584],
+        action: Some((Action::Overlays, "Overlay settings")),
     },
 ];
 
@@ -195,10 +238,12 @@ impl Guide {
             let mut nav = body;
             nav.max.x = nav.min.x + 202.;
             let mut menu = region(ui, nav, "release-sections");
+            let gap = menu.spacing().item_spacing.y;
+            let row = ((nav.height() + gap) / STORIES.len() as f32 - gap).min(65.);
             for (n, story) in STORIES.iter().enumerate() {
                 let selected = n == self.index;
                 let (area, r) =
-                    menu.allocate_exact_size(eg::vec2(nav.width(), 65.), eg::Sense::click());
+                    menu.allocate_exact_size(eg::vec2(nav.width(), row), eg::Sense::click());
                 r.widget_info(|| {
                     eg::WidgetInfo::selected(
                         eg::WidgetType::SelectableLabel,
@@ -280,7 +325,7 @@ impl Guide {
         &mut self,
         ctx: &eg::Context,
         p: Palette,
-        can_open_voice: bool,
+        can_open: impl Fn(Action) -> bool,
     ) -> Option<Action> {
         if !self.visible {
             return None;
@@ -349,7 +394,7 @@ impl Guide {
                 let mut controls = region(ui, footer, "release-actions");
                 controls.horizontal(|ui| {
                     let story = &STORIES[self.index];
-                    if let Some((dest, label)) = story.action.filter(|_| can_open_voice) {
+                    if let Some((dest, label)) = story.action.filter(|(dest, _)| can_open(*dest)) {
                         if w::labeled(ui, p, story.icon, label, false, 177., 36.).clicked() {
                             action = Some(dest);
                             close = true;

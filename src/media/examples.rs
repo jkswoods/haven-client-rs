@@ -346,7 +346,7 @@ impl eframe::App for Gallery {
                     return;
                 }
                 if case["screen"] == "whats-new" {
-                    self.news.show(&ctx, p, true);
+                    self.news.show(&ctx, p, |_| true);
                     self.bounds = ctx.content_rect().size();
                     return;
                 }
