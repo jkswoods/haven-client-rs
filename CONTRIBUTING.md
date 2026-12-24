@@ -35,7 +35,7 @@ The [native build workflow](.github/workflows/native.yml) shows the platforms we
 sudo apt-get update
 sudo apt-get install -y build-essential cmake curl git python3 pkg-config clang libclang-dev \
   libasound2-dev libdbus-1-dev libpipewire-0.3-dev libssl-dev libwayland-dev \
-  libxkbcommon-dev libx11-dev libgl1-mesa-dev
+  libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libgl1-mesa-dev
 ```
 
 ### Run a check

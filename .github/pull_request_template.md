@@ -10,9 +10,9 @@
 ## What did you check?
 
 <!-- Give the platform, tests run and result. Name any untested hardware or cases.
-UI: check desktop and 520 × 480, keyboard access, light and dark themes and Reduce motion.
-Voice or sharing: describe the clients, join order, mute and stop behaviour.
-Permissions or stored data: check Streamer Mode, switching servers and signing out.
-Docs only: list the examples or links checked. -->
+For UI, check desktop and 520 × 480, keyboard access, light and dark themes and Reduce motion.
+For calls or sharing, describe the clients, join order, mute and stop behaviour.
+For permissions or stored data, check Streamer Mode, switching servers and signing out.
+For docs, list the examples or links checked. -->
 
 <!-- Exclude server addresses, private messages, personal paths, credentials and real call recordings. Leave release versions and tags to release PRs. -->

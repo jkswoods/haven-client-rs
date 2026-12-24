@@ -15,6 +15,24 @@ VERSION = "1.2.3-alpha.1"
 SHA = "a" * 40
 
 
+class DownloadLinkTests(unittest.TestCase):
+    def test_download_text_host_tag_and_files_must_match(self):
+        root = release.RELEASES
+        links = "\n".join(f"[file]({root}/download/v{VERSION}/{p})" for p in release.PACKAGES)
+        readme = f"[Download Haven Native {VERSION}]({root}/tag/v{VERSION})\n{links}"
+        body = f"Haven Native {VERSION}\n{links}"
+        release.check_links(VERSION, readme, body)
+        for wrong in (readme.replace(VERSION, "0.1.0", 1),
+                      readme.replace("/tag/v", "/tag/"),
+                      readme.replace("github.com", "example.invalid"),
+                      readme.replace("/download/v", "/download/v0."),
+                      readme.replace(release.PACKAGES[0], release.PACKAGES[1])):
+            with self.assertRaises(ValueError):
+                release.check_links(VERSION, wrong, body)
+        with self.assertRaises(ValueError):
+            release.check_links(VERSION, readme, body.replace("github.com", "example.invalid"))
+
+
 class EligibilityTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_SHA=SHA,

@@ -1,4 +1,6 @@
 """A skipped build is valid only when the entire diff is known documentation."""
+from contextlib import chdir
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -25,12 +27,32 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(plan("0" * 40), "full")
         self.assertEqual(plan(""), "full")
 
-    def test_rename_out_of_assets_still_builds(self):
-        with patch("ci.subprocess.run", return_value=subprocess.CompletedProcess([], 0)), \
-             patch("ci.subprocess.check_output",
-                   return_value=b"docs/soundboard.png\0README.md\0") as diff:
-            self.assertEqual(plan("1" * 40), "full")
-            self.assertIn("--no-renames", diff.call_args.args[0])
+    def test_real_document_only_diff_and_rename_out_of_assets(self):
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", *args], text=True).strip()
+
+        # A contributor may run this suite inside a Git hook. Isolate its index,
+        # work tree and hooks so the fixture can never touch that checkout.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        with (tempfile.TemporaryDirectory() as tmp, chdir(tmp),
+              patch.dict(os.environ, env, clear=True), patch("builtins.print")):
+            git("init", "-q")
+            Path("docs").mkdir()
+            Path("docs/soundboard.png").write_bytes(b"example")
+            git("add", "docs")
+            git("commit", "-qm", "Initial fixture")
+            base = git("rev-parse", "HEAD")
+            Path("README.md").write_text("# Guide\n")
+            git("add", "README.md")
+            git("commit", "-qm", "Prose")
+            self.assertEqual(plan(base), "docs")
+            base = git("rev-parse", "HEAD")
+            git("mv", "docs/soundboard.png", "docs/guide.md")
+            git("commit", "-qm", "Rename")
+            self.assertEqual(plan(base), "full")
 
     def test_aggregate_rejects_failures_missing_jobs_and_unplanned_skips(self):
         for mode in ("full", "docs"):

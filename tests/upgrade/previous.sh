@@ -4,15 +4,20 @@ set -euo pipefail
 [[ "$HAVEN_CI_ENVIRONMENT" == github-hosted && "$RUNNER_OS" == Linux ]]
 [[ "$PWD" == "$GITHUB_WORKSPACE/previous" && -d .git ]]
 [[ "$(git rev-parse HEAD)" == "$(git rev-parse "refs/tags/$PREVIOUS_TAG^{commit}")" ]]
+export HAVEN_PUBLIC_FEED="$RUNNER_TEMP/public-releases.json"
 export RUSTUP_TOOLCHAIN
 RUSTUP_TOOLCHAIN="$(python3 -c 'import tomllib; print(tomllib.load(open("../rust-toolchain.toml","rb"))["toolchain"]["channel"])')"
-# Preserve the previous version, public key and all updater code. The extra
-# accessor fetches that version's own signed package for the disposable install.
+# Use the same release list as the public check, without passing credentials
+# to the old client. Leave selection, downloads and signatures in its hands.
 cat >> src/updates/release.rs <<'RUST'
 
 #[cfg(test)]
-pub(super) fn smoke_previous() -> Update {
-    manifest(Version::parse(env!("CARGO_PKG_VERSION")).unwrap()).unwrap()
+pub(super) fn smoke_updates() -> (Update, Update) {
+    let current = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    let feed = std::fs::read(std::env::var_os("HAVEN_PUBLIC_FEED").unwrap()).unwrap();
+    let releases = serde_json::from_slice(&feed).unwrap();
+    let next = newest(releases, &current, true).expect("upgrade available");
+    (manifest(current).unwrap(), manifest(next).unwrap())
 }
 RUST
 printf '\n' >> src/updates/install.rs

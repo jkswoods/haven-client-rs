@@ -11,6 +11,7 @@ import sys
 import tempfile
 import tomllib
 
+RELEASES = "https://github.com/jkswoods/haven-client-rs/releases"
 PACKAGES = sorted([
     *(f"Haven-Native-macOS-{cpu}.{kind}" for cpu in ("arm64", "x86_64") for kind in ("zip", "dmg")),
     "Haven-Native-Windows-x64.exe", "Haven-Native-Windows-x64-Setup.exe",
@@ -47,15 +48,19 @@ def metadata():
             "Review the in-app update guide and its version test")
     body = notes(version)
     readme = Path("README.md").read_text(encoding="utf-8")
-    require(f"/releases/tag/v{version})" in readme and f"Haven Native {version}" in body,
-            "Review the README and release notes for this version")
-    for label, content in (("README", readme), ("release notes", body)):
-        links = re.findall(r'/releases/download/([^/]+)/([^)\s]+)', content)
-        downloads = [(t, f) for t, f in links if f.startswith("Haven-")]
-        require(sorted(downloads) == [(f"v{version}", name) for name in PACKAGES],
-                f"Expected eight matching package links in {label}")
+    check_links(version, readme, body)
     print(f"Verified metadata and download links for v{version}", flush=True)
     return version
+
+
+def check_links(version, readme, body):
+    tag = f"v{version}"
+    require(f"[Download Haven Native {version}]({RELEASES}/tag/{tag})" in readme
+            and f"Haven Native {version}" in body, "Review the download heading and release notes")
+    for label, content in (("README", readme), ("release notes", body)):
+        links = re.findall(r"\]\((https?://[^)\s]+/releases/download/[^)\s]+/Haven-[^)\s]+)\)", content)
+        require(sorted(links) == [f"{RELEASES}/download/{tag}/{name}" for name in PACKAGES],
+                f"Expected eight matching package links in {label}")
 
 
 def api(path):
@@ -145,6 +150,12 @@ def published(version, releases):
         verify_files(root, version, release, False)
     print(f"Previous published client is {previous}")
     if "GITHUB_OUTPUT" in os.environ:
+        # A shared runner's anonymous API quota can be exhausted. Give the old
+        # updater the public feed we just fetched, never a GitHub token.
+        feed = [item for item in releases if not item["draft"]]
+        raw = json.dumps(feed, ensure_ascii=False).encode("utf-8")
+        require(len(raw) <= 4 * 1024**2, "The feed exceeds the updater's response limit")
+        (Path(os.environ["RUNNER_TEMP"]) / "public-releases.json").write_bytes(raw)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             print(f"previous={previous}\nversion={version}", file=out)
 

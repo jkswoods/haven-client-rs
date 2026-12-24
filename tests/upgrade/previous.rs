@@ -8,12 +8,8 @@ fn previous_client_upgrade() {
     let previous = env!("CARGO_PKG_VERSION");
     let expected = std::env::var("HAVEN_VERIFY_RELEASE").unwrap();
     let progress = AtomicU64::new(0);
-    let old = super::release::smoke_previous()
-        .download(&progress)
-        .unwrap();
-    let update = super::release::check(true)
-        .unwrap()
-        .expect("upgrade available");
+    let (installed_version, update) = super::release::smoke_updates();
+    let old = installed_version.download(&progress).unwrap();
     assert_eq!(update.version.to_string(), expected);
     let new = update.download(&progress).unwrap();
     let health = |path: &Path, version: &str| {
