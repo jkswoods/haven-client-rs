@@ -1,34 +1,73 @@
 name: Rust checks
 on:
   push:
-    branches: [main, native]
+    branches: [main]
   pull_request:
     branches: [main]
 
 permissions:
   contents: read
 
+concurrency:
+  group: rust-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
 jobs:
   osv:
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
     uses: ./.github/workflows/osv.yml
-  test:
-    needs: osv
+
+  plan:
+    name: Documentation and change scope
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.scope.outputs.mode }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check changed files and select builds
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -B tools/ci.py plan
+      - name: Check links, images, anchors and issue forms
+        run: |
+          /usr/bin/python3 -c 'import yaml' || (sudo apt-get update && sudo apt-get install -y python3-yaml)
+          /usr/bin/python3 -B tools/check_docs.py --forms
+      - name: Test workflow and release safeguards
+        run: |
+          python3 -B -m unittest discover -s tests -p 'test_*.py'
+          python3 -B dev.py release-check
+
+  linux:
+    name: Linux checks
+    needs: [plan, osv]
+    if: needs.plan.outputs.mode == 'full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Install build tools
+      - name: Install build and display tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev clang libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake pulseaudio pulseaudio-utils dbus-daemon gnome-keyring libsecret-tools desktop-file-utils libglib2.0-bin
-          rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
-          rustup default stable
-      - name: Verify offline speech libraries
-        run: python packaging/speech-libs.py
+          sudo apt-get install -y libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev clang libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake pulseaudio pulseaudio-utils dbus-daemon gnome-keyring libsecret-tools desktop-file-utils libglib2.0-bin xvfb xauth libgl1-mesa-dri libxkbcommon-x11-0
+      - uses: ./.github/actions/check-setup
+      - name: Check formatting
+        run: cargo fmt --check
       - name: List runtime dependencies for the desktop notices
         shell: bash
         run: |
@@ -37,11 +76,18 @@ jobs:
             --target x86_64-pc-windows-msvc --target x86_64-unknown-linux-gnu \
             --target aarch64-apple-darwin --target x86_64-apple-darwin \
             | awk '$1 != "haven-native" && $2 ~ /^v[0-9]/ {print "Runtime", $1, $2}' | sort -u
-      - name: Check formatting, lints and tests
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets --all-features --message-format=short -- -D warnings
-          cargo test --locked
+      - name: Check Clippy warnings
+        run: cargo clippy --locked --all-targets --all-features --message-format=short -- -D warnings
+      - name: Run regular Rust tests
+        run: cargo test --locked
+      - name: Render desktop and compact examples with fictional data
+        run: xvfb-run -a -s "-screen 0 1440x1000x24" env LIBGL_ALWAYS_SOFTWARE=1 python3 -B dev.py preview all
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: native-previews
+          path: target/previews/**/*.png
+          if-no-files-found: error
+          retention-days: 5
       - name: Verify two-way audio and screen sharing with Chrome
         run: cargo test --locked chrome_media_round_trip -- --ignored
       - name: Verify direct and group messages against Haven 4.32.0
@@ -63,3 +109,38 @@ jobs:
         run: bash tests/keyring.sh
       - name: Test game attenuation in an isolated audio server
         run: bash tests/app-volume.sh
+
+  platforms:
+    name: Compile (${{ matrix.os }})
+    needs: [plan, osv]
+    if: needs.plan.outputs.mode == 'full'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/check-setup
+      - name: Check platform-specific builds
+        run: cargo check --locked --all-targets --all-features
+
+  required:
+    name: Haven checks
+    if: always()
+    needs: [plan, osv, linux, platforms]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Require OSV and every selected check
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 -B tools/ci.py result

@@ -4,7 +4,7 @@ This is the public Rust desktop client for self-hosted Haven. The repository nam
 
 ## Start a session
 
-1. Run `git status --short --branch` and inspect relevant local changes. Preserve work already in progress. The default branch is `main`. Check the current branch and its upstream before pushing.
+1. Run `git status --short --branch` and inspect relevant local changes. Preserve work already in progress. The default branch is `main`. Start new work on a short-lived branch from current `main`. Check its upstream before pushing. Use a PR into `main` and wait for **Haven checks**.
 2. Find the behaviour in the [README](README.md), then read its implementation and nearest tests. The [feature guide](docs/adding-features.md) maps user actions to modules. The [contributor guide](CONTRIBUTING.md) covers setup, native previews without a login and test commands.
 3. Identify who owns the state, what triggers the action and what should happen on cancellation, disconnect or a change of server. Prefer changes the client can deliver over the existing Haven protocol.
 
@@ -30,8 +30,8 @@ Use the repo skills when relevant. Their Markdown instructions also work outside
 
 ## Verify and hand off
 
-- Add or update a regression test for changed behaviour. Run a focused filter first, for example `cargo test --locked call_ui::health::`. Check that it actually ran tests. For Rust changes run `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings` and `cargo test --locked`.
+- Use the pinned toolchain. `python3 dev.py check` covers the standard Rust, tooling and documentation checks. Use `python3 dev.py docs` for prose alone and `python3 dev.py preview all` for offline UI evidence. Add or update a regression test for changed behaviour. Run a focused filter first, for example `python3 dev.py test call_ui::health::`. Check that it actually ran tests. For Rust changes run `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings` and `cargo test --locked`.
 - Only run named [integration tests](README.md#integration-tests) with their prerequisites. Some ignored tests modify accounts, system settings or a server. Use disposable fixtures. Never run every ignored test together.
 - Keep `Cargo.lock`, [runtime notices](THIRD-PARTY-NOTICES.txt) and [asset credits](assets/CREDITS.md) current when relevant. Preserve the [OSV gate](.github/workflows/osv.yml) and signed updater checks.
 - Update user-facing instructions for changed controls. Review the diff and run `git diff --check`. Report what changed, how to try it, checks performed and anything still unverified. Distinguish synthetic tests from real hardware or game testing.
-- Keep release work separate. A matching `v` tag triggers [public builds and publication](.github/workflows/native.yml). Only bump versions, tag or publish when requested.
+- Keep [release work](docs/releasing.md) separate. A matching `v` tag triggers [public builds and publication](.github/workflows/native.yml). Only bump versions, tag or publish when requested.

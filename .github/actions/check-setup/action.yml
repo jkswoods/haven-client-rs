@@ -1,0 +1,14 @@
+name: Prepare native checks
+description: Check the pinned compiler and cache only downloads used by development builds.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/cache
+          ${{ runner.temp }}/speech-libs
+        key: native-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'packaging/speech-libs.py') }}
+    - name: Verify compiler and speech archive
+      shell: bash
+      run: python -B dev.py setup

@@ -9,6 +9,8 @@ You can build, test and preview a real piece of the Rust client without a Haven 
 | Write a local plugin | [Run the example plugin](README.md#themes-and-plugins) in an existing client. You can skip the Rust build. |
 | Start a coding agent | [Give a fresh session a task](#start-a-fresh-session) |
 
+Found a bug or have a feature idea? Use the [issue chooser](https://github.com/jkswoods/haven-client-rs/issues/new/choose). For a vulnerability, follow [private reporting](SECURITY.md). To submit code, see [your first pull request](#your-first-pull-request).
+
 ## Set up the checkout
 
 If you already have the repository, start in the directory with `Cargo.toml`. For a new checkout use your fork or clone the public repository.
@@ -19,7 +21,7 @@ cd haven-client-rs
 git status --short --branch
 ```
 
-For a contribution, start a branch from current `main` before editing. Use stable Rust with rustfmt and Clippy, Git, CMake, curl and Python 3.11 or newer. If you use rustup, install the components with `rustup toolchain install stable --profile minimal --component rustfmt --component clippy`. Check the active toolchain with `rustup show active-toolchain`.
+Start from current `main`. Install rustup, Git, CMake, curl and Python 3.11 or newer. The first Rust command in the checkout uses [rust-toolchain.toml](rust-toolchain.toml) to install the same compiler, rustfmt and Clippy as CI. In Windows Developer PowerShell, use `python` for the `python3` commands below.
 
 The [native build workflow](.github/workflows/native.yml) shows the platforms we package.
 
@@ -33,12 +35,28 @@ The [native build workflow](.github/workflows/native.yml) shows the platforms we
 sudo apt-get update
 sudo apt-get install -y build-essential cmake curl git python3 pkg-config clang libclang-dev \
   libasound2-dev libdbus-1-dev libpipewire-0.3-dev libssl-dev libwayland-dev \
-  libxkbcommon-dev libx11-dev libgl1-mesa-dev
+  libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libgl1-mesa-dev
 ```
+
+### Run a check
+
+Once the tools above are installed, run the commands you need from the checkout root. Each native command verifies the compiler and speech archive in its own process. The archive is downloaded once and checked again on reuse. No Python packages are required.
+
+| Task | Command |
+| --- | --- |
+| Check tools and prepare speech libraries | `python3 dev.py setup` |
+| Run a focused test and fail on zero matches | `python3 dev.py test call_ui::health::` |
+| Check a documentation edit without Rust | `python3 dev.py docs` |
+| Check links, release metadata, tooling tests, formatting, Clippy and regular Rust tests | `python3 dev.py check` |
+| Render all fictional examples on a display | `python3 dev.py preview all` |
+
+If you use a custom `CARGO_TARGET_DIR`, look there for preview output. To use a pre-downloaded archive set `SHERPA_ONNX_ARCHIVE_DIR` to its directory. For a first build, allow network access to fetch Cargo dependencies.
 
 ### Prepare the speech library
 
-Run the [same verifier as CI](packaging/speech-libs.py) before the first build. It downloads the archive for the host and checks its SHA-256. Continue only after it prints `Verified`. Keep the variables in the shell where you run Cargo.
+Skip this section when using `dev.py`. For direct Cargo commands, prepare the shell as follows.
+
+Run the [archive verifier](packaging/speech-libs.py) before the first build. It downloads the archive for the host and checks its SHA-256. Continue only after it prints `Verified`. Keep the variables in the shell where you run Cargo.
 
 **macOS or Linux**
 
@@ -64,16 +82,16 @@ These commands use the default local path. If `RUNNER_TEMP` is set, use the dire
 Start with a small test group. The first run compiles the client. It checks how the panel handles silence, old samples and clicks in a narrow window. You can run these tests without a display.
 
 ```sh
-cargo test --locked call_ui::health::
+python3 dev.py test call_ui::health::
 ```
 
 On a desktop with a display, run the development renderer from the same directory.
 
 ```sh
-cargo run --locked --features preview-examples -- --preview-examples examples/call-health target/call-health
+python3 dev.py preview call-health
 ```
 
-The window closes after writing four PNGs under `target/call-health/`. Compare the results with the examples below. Display scaling may change the pixel dimensions.
+The window closes after writing four PNGs under `target/previews/call-health/desktop/`. Compare the results with the examples below. Display scaling may change the pixel dimensions.
 
 | File | What to check |
 | --- | --- |
@@ -90,11 +108,10 @@ To open the normal client, run `cargo run --locked`. **This uses your usual desk
 
 ## Preview dialogs
 
-The [dialog examples](examples/dialogs/examples.json) use fictional data. Run both commands from the checkout on a desktop with a display. Each command writes 20 PNGs and exits without signing in. The soundboard examples exercise the editor and voice trigger forms without opening the microphone or playing audio.
+The [dialog examples](examples/dialogs/examples.json) use fictional data. Run the command below on a desktop with a display. It writes 20 PNGs at each size to `target/previews/dialogs/desktop/` and `target/previews/dialogs/compact/` and exits without signing in. The soundboard examples exercise the editor and voice trigger forms without opening the microphone or playing audio.
 
 ```sh
-cargo run --locked --features preview-examples -- --preview-examples examples/dialogs target/dialogs
-cargo run --locked --features preview-examples -- --preview-examples examples/dialogs target/dialogs-compact --compact
+python3 dev.py preview dialogs
 ```
 
 Compare the [Settings column](docs/settings.png), [picture shapes](docs/profile-shapes.png), [theme picker](docs/themes-darcula.png) and [soundboard](docs/soundboard.png) with the compact versions. Check that actions stay reachable at 520 × 480. The [dialog test harness](src/widgets/dialog/harness.rs) lets you exercise clicks, typing and keyboard navigation without a display.
@@ -109,7 +126,7 @@ For a handoff, include the branch, any uncommitted work and the next check to ru
 
 ## Check a change
 
-Pick a [focused test](docs/adding-features.md#where-to-work) and verify the output includes the cases you expect. A filter that selects zero tests can still exit successfully. For a Rust change run the same local checks as [CI](.github/workflows/checks.yml).
+Pick a [focused filter](docs/adding-features.md#where-to-work) and run it with `python3 dev.py test FILTER`. For a Rust change, run `python3 dev.py check`. If you have already [prepared a shell](#prepare-the-speech-library), these are the equivalent Rust and whitespace checks.
 
 ```sh
 cargo fmt --check
@@ -126,8 +143,48 @@ The standard suite uses temporary local sockets for session, WebSocket and WebRT
 - **Dependencies or assets** · Review the lockfile diff and [OSV checks](README.md#dependency-checks). Check the runtime list from CI against [third-party notices](THIRD-PARTY-NOTICES.txt). Record the source and licence of new assets in [credits](assets/CREDITS.md).
 - **Documentation** · Check links, run example commands where applicable and inspect screenshots for personal data. A prose edit alone needs no native rebuild.
 
+### How GitHub checks your change
+
+Every PR to `main` gets [dependency checks](README.md#dependency-checks), link and form validation, and tests for the workflow scripts. Only changes confined to known prose and templates skip the native jobs. Images in `docs/` can ship in the app. The [scope check](tools/ci.py) counts removals and both sides of renames.
+
+The full workflow compiles on Windows and macOS, runs the Linux integration tests and uploads a **native-previews** artifact for five days. Download it from the Actions run to review the examples at both sizes. These examples use simulated data. Record any real hardware or game tests separately.
+
+**Haven checks** is the required result. Open the failed job for details, correct the cause and push to the same branch. A newer push cancels superseded PR checks. If `main` has moved, bring your branch up to date and wait for fresh checks.
+
 ## Share your work
 
-Open a pull request against `main`. Explain the user problem, how to try the change, what you tested and which platforms or devices you couldn't check. For visible changes include a screenshot or short recording using fictional data. Update the relevant README section if the controls changed.
+Open pull requests against `main`. A documentation fix, focused bug fix or regression test can go straight to a PR. For a new feature, start a short issue describing the user problem, the smallest useful change and what should happen when the user cancels or switches servers. Call out any proposed capture, permissions or Haven server changes early.
 
-Before sharing, inspect `git status --short`, `git diff` and `git diff --cached`. Leave out local configuration, server details, credentials, recordings from real calls and build output. Keep version bumps and [release tags](README.md#releasing) for a separate release task.
+### Your first pull request
+
+1. Fork [Haven Native](https://github.com/jkswoods/haven-client-rs/fork) and clone your fork. Start from the latest upstream `main`. In a fresh fork clone, `origin` should point to your fork. Check with `git remote -v`.
+2. Start with the [settings search exercise](docs/adding-features.md#first-change) or an open [good first issue](https://github.com/jkswoods/haven-client-rs/labels/good%20first%20issue). Check for work already in progress before starting a branch.
+
+   ```sh
+   git remote add upstream https://github.com/jkswoods/haven-client-rs.git
+   git fetch upstream main
+   git switch --no-track -c fix/settings-search upstream/main
+   ```
+
+   Skip the first command if you already have the correct `upstream` remote.
+
+3. Reproduce the problem and add a regression test for changed behaviour. Run the focused filter and check it selected tests. Follow [Check a change](#check-a-change) for the full checks relevant to your change.
+4. Review `git status --short`, `git diff` and `git diff --cached`. Stage only the relevant files, commit with a message describing the change, then run `git push -u origin HEAD`. Open a PR from your branch to `jkswoods/haven-client-rs:main`.
+5. Give the reviewer a short way to reproduce the problem, the expected result, what you tested and what you couldn't test. A draft PR is welcome while you're working through a platform-specific problem.
+
+### What makes a change easy to review?
+
+| Change | Evidence that helps |
+| --- | --- |
+| Documentation | Which links or example commands you checked. A prose edit needs no desktop build. |
+| UI or theme | A fictional example at desktop size and 520 × 480. Check keyboard navigation, light and dark themes and Reduce motion. |
+| Voice, sharing or overlay | Client types, join order, expected audio or video direction, and how to stop. Distinguish simulated clients from real headsets or games. |
+| Permissions, plugins or stored data | What a restricted user can see and do, plus what happens in Streamer Mode, on sign-out or after changing servers. |
+| Performance | The same workload before and after, the platform and what you measured. |
+| Dependencies or assets | Why they're needed, source, licence and relevant lockfile, notices or credit changes. |
+
+Keep the PR focused on one user outcome. Unrelated formatting, broad refactors and release version changes belong in separate PRs. If the change affects a control, update the relevant README section. Redact personal paths and exclude real names, messages, server addresses, tokens and recordings from public material.
+
+### Reviewing a contribution
+
+Reproduce the reported issue or follow the new example. Identify any change needed for correctness, privacy, accessibility or tests. Mark optional suggestions as such. If you checked a device or platform the author could not try, record the result. For your own PR, use the same checks and review the final diff.

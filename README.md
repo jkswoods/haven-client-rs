@@ -428,23 +428,24 @@ Start with the [contributor guide](CONTRIBUTING.md) for Windows, macOS and Ubunt
 
 The [feature guide](docs/adding-features.md) maps controls to Rust modules and focused tests. It includes a small first change you can try locally. For a fresh coding session, open the repository root and start with [AGENTS.md](AGENTS.md).
 
-After setup, run the local checks with stable Rust.
+Use the [pinned Rust toolchain](rust-toolchain.toml). The contributor command checks the tools and speech archive before running the native tests. On Windows use `python` in Developer PowerShell.
 
 ```sh
-cargo fmt --check
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked
+python3 dev.py test call_ui::health::
+python3 dev.py check
 ```
 
-Launch the client with `cargo run --locked`. It uses your usual desktop profile.
+For direct Cargo commands, [prepare your shell](CONTRIBUTING.md#prepare-the-speech-library). Launch the client with `cargo run --locked`. It uses your usual desktop profile.
 
 Use [`$haven-dialogs`](.agents/skills/haven-dialogs/SKILL.md) in Codex for menus and modal forms. [Preview the dialogs](CONTRIBUTING.md#preview-dialogs) with fictional data at two window sizes. For new interactions, [`$haven-animations`](.agents/skills/haven-animations/SKILL.md) covers the shared native timings, accessibility and checks for stable message positions and idle rendering.
 
 ### Dependency checks
 
-[OSV-Scanner](.github/workflows/osv.yml) runs before the Rust checks and again before any release or manual build. The workflow verifies the scanner’s SHA-256 digest and checks every external version in `Cargo.lock`, including indirect and platform-specific dependencies. Any reported advisory, including unmaintained packages, or a deprecation flag blocks the build. An unavailable scanner, a warning or incomplete coverage also blocks packaging, signing and publication. Check the **OSV-Scanner** job log for affected versions and advisory links.
+The [dependency workflow](.github/workflows/osv.yml) runs [Google’s official OSV-Scanner action](https://github.com/google/osv-scanner-action) on every pull request to `main`, push to `main`, manual build and release. A full scan catches existing and newly introduced advisories. Results on `main` also go to GitHub code scanning.
 
-To repeat the check locally, use Python 3.11 or newer and [OSV-Scanner 2.8.0](https://github.com/google/osv-scanner/releases/tag/v2.8.0) on your PATH. The scan needs network access.
+A second job verifies the matching scanner binary by SHA-256 and scans a standalone copy of `Cargo.lock`. It compares every external package and version with the report, including indirect and platform-specific dependencies. Both jobs must pass. Advisories, deprecation flags, missing packages, scanner warnings or an unavailable scanner block the build. See **Google OSV-Scanner** and **Cargo lockfile coverage** in Actions.
+
+To repeat the check locally, use Python 3.11 or newer and [OSV-Scanner 2.8.1](https://github.com/google/osv-scanner/releases/tag/v2.8.1) on your PATH. The scan needs network access.
 
 ```sh
 python3 -B -m unittest discover -s tests -p 'test_osv_gate.py'
@@ -467,8 +468,6 @@ To check picture shapes on the disposable server, allow full member visibility a
 
 ### Releasing
 
-Update the stories in `src/desktop/news.rs`, their local screenshots and the reviewed version in `src/desktop/news/tests.rs` alongside the package version. Check the guide at both window sizes and use only sample data in screenshots.
+See the [release guide](docs/releasing.md) for the release PR, four-platform rehearsal and signed update checks. Manual builds only produce artifacts. Publishing requires a matching version tag on a fully checked `main` commit.
 
-Pushing a `v` tag matching the package version builds and tests four targets. The workflow publishes eight packages, checksums, third-party notices, `updates.json` and its Ed25519 signature together on GitHub Releases. Only the signing step receives the repository secret `HAVEN_RELEASE_SIGNING_KEY`. Forks need their own signing key and public key, and their own release URLs in `src/updates/release.rs`. Prerelease versions are marked as such. A manual workflow run only creates build artifacts.
-
-[AGPL-3.0-only](LICENSE) · [Artwork and font credits](assets/CREDITS.md) · [Third-party notices](THIRD-PARTY-NOTICES.txt)
+[Report a security vulnerability privately](SECURITY.md) · [Contribute](CONTRIBUTING.md) · [AGPL-3.0-only](LICENSE) · [Artwork and font credits](assets/CREDITS.md) · [Third-party notices](THIRD-PARTY-NOTICES.txt)

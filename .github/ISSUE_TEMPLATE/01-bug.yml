@@ -1,0 +1,40 @@
+name: Report a bug
+description: Tell us what went wrong in Haven Native. Calls and screen sharing have a separate form.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Use fictional names and data. Leave out addresses, invites, credentials, personal paths, private messages and recordings.
+        [Report security vulnerabilities privately](https://github.com/jkswoods/haven-client-rs/security/advisories/new).
+  - type: input
+    id: client
+    attributes:
+      label: Haven Native version and operating system
+      description: The version is in Settings → Startup & updates.
+      placeholder: 0.0.2-alpha.14 on Windows 11, installed with Setup
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do?
+      description: Start from the last point where everything worked. Mention if the problem is intermittent.
+      placeholder: |
+        1. Open a channel with a Steam link.
+        2. Scroll up until the link is just below the top of the window.
+        3. Wait for the image to load.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What happened and what did you expect?
+      placeholder: The message moved when the image appeared. I expected to keep my place.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else that helps reproduce it?
+      description: For layout problems, include window size, display scaling and theme if known. Only attach screenshots made with fictional data.

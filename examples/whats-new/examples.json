@@ -1,0 +1,7 @@
+[
+  { "screen": "whats-new", "name": "themes", "index": 0 },
+  { "screen": "whats-new", "name": "soundboard", "index": 1 },
+  { "screen": "whats-new", "name": "link-previews", "index": 2 },
+  { "screen": "whats-new", "name": "profile", "index": 3 },
+  { "screen": "whats-new", "name": "overlays", "index": 4 }
+]

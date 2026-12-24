@@ -24,6 +24,7 @@ struct Gallery {
     news: crate::desktop::Guide,
     page: usize,
     frame: usize,
+    started_at: std::time::Instant,
     capturing: bool,
     cases: Vec<Value>,
     input: PathBuf,
@@ -318,6 +319,7 @@ impl eframe::App for Gallery {
             p.apply(&ctx);
         }
         if self.frame == 0 {
+            self.started_at = std::time::Instant::now();
             if case["screen"] == "themes" {
                 self.app.addons.example_themes(p);
             }
@@ -418,8 +420,17 @@ impl eframe::App for Gallery {
             self.capturing = true;
             ctx.send_viewport_cmd(eg::ViewportCommand::Screenshot(Default::default()));
         }
-        assert!(self.frame < 240, "Framebuffer capture timed out");
-        ctx.request_repaint();
+        // A debug decoder can outlast hundreds of frames on a fast display.
+        // The worker wakes us when the art is ready. Keep a wall-clock deadline
+        // for a lost wakeup or a screenshot that never arrives.
+        let remaining = std::time::Duration::from_secs(60)
+            .checked_sub(self.started_at.elapsed())
+            .unwrap_or_else(|| panic!("Screenshot timed out for {}", s(case, "name")));
+        if loading {
+            ctx.request_repaint_after(remaining);
+        } else {
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -505,6 +516,7 @@ pub(crate) fn capture() -> eframe::Result {
                 output,
                 page: 0,
                 frame: 0,
+                started_at: std::time::Instant::now(),
                 capturing: false,
                 bounds: eg::Vec2::ZERO,
             }))

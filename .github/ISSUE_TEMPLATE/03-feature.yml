@@ -1,0 +1,28 @@
+name: Suggest a feature
+description: Describe a task you would like Haven Native to make easier.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use a fictional example. There is no need to know the Haven protocol or propose a technical design.
+        [Report security vulnerabilities privately](https://github.com/jkswoods/haven-client-rs/security/advisories/new).
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do today?
+      description: Describe where you get stuck and any workaround you use.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would a good result look like?
+      description: Give a short example from the user's point of view. Mention anything that should stay private or optional.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Who would use it?
+      description: If known, mention which platform, devices or server permissions matter and whether other clients would need to change.

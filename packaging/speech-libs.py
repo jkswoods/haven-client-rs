@@ -1,9 +1,10 @@
-"""Pin the native sherpa-onnx libraries used by Cargo on release runners."""
+"""Pin the native sherpa-onnx libraries used by Cargo on developer machines and release runners."""
 import hashlib
 import os
 from pathlib import Path
 import platform
 import subprocess
+import tempfile
 
 VERSION = "2.0.4"
 ARCHIVES = {
@@ -14,23 +15,32 @@ ARCHIVES = {
 }
 
 
+def verified(path, expected):
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open("rb") as archive:
+        return hashlib.file_digest(archive, "sha256").hexdigest() == expected
+
+
 def main():
-    kind, expected = ARCHIVES[platform.system(), platform.machine().lower()]
+    host = (platform.system(), platform.machine().lower())
+    if host not in ARCHIVES:
+        raise SystemExit(f"No pinned speech archive for {host}. See CONTRIBUTING.md.")
+    kind, expected = ARCHIVES[host]
     name = f"sherpa-onnx-v{VERSION}-{kind}-lib.tar.bz2"
     url = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/v{VERSION}/{name}"
-    directory = Path(os.environ.get("RUNNER_TEMP", "target")).resolve() / "speech-libs"
+    default = Path(os.environ.get("RUNNER_TEMP", os.environ.get("CARGO_TARGET_DIR", "target")))
+    directory = Path(os.environ.get("SHERPA_ONNX_ARCHIVE_DIR", default / "speech-libs")).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     archive = directory / name
-    pending = directory / f"{name}.part"
-    subprocess.run(["curl", "--fail", "--location", "--retry", "4", "--proto", "=https",
-                    "--silent", "--show-error", "--output", str(pending), url], check=True)
-    digest = hashlib.sha256()
-    with pending.open("rb") as downloaded:
-        for chunk in iter(lambda: downloaded.read(1024 * 1024), b""):
-            digest.update(chunk)
-    if digest.hexdigest() != expected:
-        raise SystemExit(f"Unexpected SHA-256 for {name}")
-    pending.replace(archive)
+    if not verified(archive, expected):
+        with tempfile.TemporaryDirectory(dir=directory) as staging:
+            pending = Path(staging) / name
+            subprocess.run(["curl", "--fail", "--location", "--retry", "4", "--proto", "=https",
+                            "--silent", "--show-error", "--output", str(pending), url], check=True)
+            if not verified(pending, expected):
+                raise SystemExit(f"Unexpected SHA-256 for {name}")
+            pending.replace(archive)
     setting = f"SHERPA_ONNX_ARCHIVE_DIR={directory}"
     print(f"Verified {name}")
     if "GITHUB_ENV" in os.environ:

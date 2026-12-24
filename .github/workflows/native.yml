@@ -4,6 +4,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      verify:
+        description: Only check the published release and the previous client's upgrade
+        default: false
+        type: boolean
       examples:
         description: Build only the native example screenshot tool for Apple silicon
         default: false
@@ -14,15 +18,38 @@ permissions:
 
 concurrency:
   # Screenshot jobs use separate runners and never package or sign a release.
-  group: ${{ inputs.examples && 'native-examples' || 'native' }}-${{ github.ref }}
+  group: ${{ inputs.verify && 'native-verify' || inputs.examples && 'native-examples' || 'native' }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   osv:
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
     uses: ./.github/workflows/osv.yml
+
+  preflight:
+    name: Verify release metadata and eligibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: python3 -B dev.py release-check
+      - name: Require a fully checked main commit
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B tools/release.py eligible
+
   examples:
-    if: github.event_name == 'workflow_dispatch' && inputs.examples
-    needs: osv
+    if: github.event_name == 'workflow_dispatch' && inputs.examples && !inputs.verify
+    needs: [osv, preflight]
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -37,8 +64,7 @@ jobs:
       - run: python packaging/speech-libs.py
       - name: Build standalone development renderer
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
-          rustup default stable
+          rustc -V
           cargo fmt --check
           cargo build --locked --release --features preview-examples
           strip -x target/release/haven-native
@@ -50,8 +76,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   package:
-    if: github.event_name != 'workflow_dispatch' || !inputs.examples
-    needs: osv
+    if: github.event_name != 'workflow_dispatch' || (!inputs.examples && !inputs.verify)
+    needs: [osv, preflight]
     strategy:
       fail-fast: false
       matrix:
@@ -84,8 +110,7 @@ jobs:
         run: python packaging/speech-libs.py
       - name: Set up Rust and verify the release tag
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
-          rustup default stable
+          rustc -V
           cargo fmt --check
           version=$(cargo metadata --format-version 1 --locked --no-deps | python -c 'import sys,json;print(json.load(sys.stdin)["packages"][0]["version"])')
           echo "VERSION=$version" >> "$GITHUB_ENV"
@@ -136,13 +161,15 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   release:
-    needs: [osv, package]
+    needs: [osv, preflight, package]
+    environment: release
     if: >-
       github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
       needs.osv.result == 'success' && needs.package.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -153,11 +180,17 @@ jobs:
           pattern: native-*
           merge-multiple: true
           path: dist
+      - name: Recheck main, release tag and package inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B tools/release.py eligible
+          python3 -B tools/release.py manifest
       - name: Sign and verify the update manifest
         env:
           HAVEN_RELEASE_SIGNING_KEY: ${{ secrets.HAVEN_RELEASE_SIGNING_KEY }}
         run: bash packaging/sign-update.sh
-      - name: Publish all platforms together
+      - name: Upload the reviewed notes and files to a draft
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
@@ -165,17 +198,66 @@ jobs:
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]
-          for f in Haven-Native-macOS-{x86_64,arm64}.{zip,dmg} Haven-Native-Windows-x64{,-Setup}.exe Haven-Native-Linux-x86_64.{tar.gz,deb}; do
-            test -s "$f"
-          done
           cp ../THIRD-PARTY-NOTICES.txt .
           sha256sum Haven-* updates.json updates.json.sig THIRD-PARTY-NOTICES.txt > SHA256SUMS.txt
           flags=()
           if [[ "$tag" == *-* ]]; then flags+=(--prerelease); fi
-          [[ "$(gh api "repos/$GH_REPO/commits/refs/tags/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
           gh release create "$tag" --verify-tag --draft "${flags[@]}" \
-            --title "Haven Native $tag" --generate-notes \
-            --notes "Native Rust desktop client. Choose the file for your OS and CPU. macOS builds are ad-hoc signed and are not notarised. Windows setup and portable builds are unsigned. See the README at this tag for tested features and limitations." \
+            --title "Haven Native $tag" --notes-file "../docs/releases/${tag#v}.md" \
             Haven-* updates.json updates.json.sig THIRD-PARTY-NOTICES.txt SHA256SUMS.txt
-          gh release edit "$tag" --draft=false
+      - name: Verify draft files and publish all platforms together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B tools/release.py draft
+          python3 -B tools/release.py eligible
+          gh release edit "$GITHUB_REF_NAME" --draft=false
+
+  verify:
+    name: Check public downloads and upgrade
+    needs: [osv, preflight, release]
+    if: >-
+      always() && !cancelled() && needs.osv.result == 'success' && needs.preflight.result == 'success' &&
+      (needs.release.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.verify))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify the feed and all public downloads
+        id: public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: python3 -B tools/release.py public | tee "$RUNNER_TEMP/release-check.txt"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ steps.public.outputs.previous }}
+          path: previous
+      - name: Prepare a disposable Linux build of the previous client
+        working-directory: previous
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev clang libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake
+          python3 -B packaging/speech-libs.py
+      - name: Exercise update discovery, rollback and installation
+        working-directory: previous
+        env:
+          HAVEN_CI_ENVIRONMENT: ${{ runner.environment }}
+          HAVEN_VERIFY_RELEASE: ${{ steps.public.outputs.version }}
+          PREVIOUS_TAG: ${{ steps.public.outputs.previous }}
+        run: bash ../tests/upgrade/previous.sh
+      - name: Keep the verification result
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: release-verification
+          path: ${{ runner.temp }}/release-check.txt
+          retention-days: 30
+          if-no-files-found: error

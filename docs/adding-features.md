@@ -19,9 +19,9 @@ Try a small exercise in a scratch branch. Someone searching Settings for **chopp
    }
    ```
 
-2. Run `cargo test --locked choppy_audio_finds_voice_settings`. Check that the first assertion fails because the phrase is missing. If it already passes, try another missing search phrase.
+2. Run `python3 dev.py test choppy_audio_finds_voice_settings`. Check that the first assertion fails because the phrase is missing. If it already passes, try another missing search phrase.
 3. In `Page::matches`, append ` choppy audio` to the **search keywords** for `Self::Voice`. Leave `Page::visible` in front of the matching logic. A signed-out person in Streamer Mode should still see only the permitted pages.
-4. Run the focused test again, then `cargo test --locked desktop::settings::`. Check the other search terms and permission tests still pass. This change needs no new settings page, saved value or protocol event.
+4. Run the focused test again, then `python3 dev.py test desktop::settings::`. Check the other search terms and permission tests still pass. This change needs no new settings page, saved value or protocol event.
 
 ## Where to work
 
