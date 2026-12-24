@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability privately
+    url: https://github.com/jkswoods/haven-client-rs/security/advisories/new
+    about: Send a private report to the Haven Native maintainers. Keep security details out of public issues.

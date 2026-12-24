@@ -1,0 +1,46 @@
+name: Voice or screen sharing problem
+description: Report audio, screen sharing, soundboard or in-game overlay problems.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use A, B and C for people. Keep real names, server addresses, IPs, invites, raw logs, screenshots of private channels and call recordings out of the report.
+        [Report security vulnerabilities privately](https://github.com/jkswoods/haven-client-rs/security/advisories/new).
+  - type: input
+    id: client
+    attributes:
+      label: Your Haven Native version and operating system
+      description: Find the version in Settings → Startup & updates.
+      placeholder: 0.0.2-alpha.14 on macOS, Apple silicon
+    validations:
+      required: true
+  - type: dropdown
+    id: symptom
+    attributes:
+      label: What went wrong?
+      options:
+        - I could not hear someone
+        - Someone could not hear me
+        - Neither side could hear the other
+        - Watch appeared but the stream was blank or connecting
+        - The stream or Watch control was missing
+        - Soundboard or overlay problem
+        - Another call problem
+    validations:
+      required: true
+  - type: textarea
+    id: sequence
+    attributes:
+      label: Who joined when, and what happened?
+      description: Include the other clients if known. For a solo problem, give just your steps. Say what you expected.
+      placeholder: |
+        A was in a browser and already sharing a game. B joined from Haven Native.
+        B could hear A but saw a blank stream after clicking Watch.
+    validations:
+      required: true
+  - type: textarea
+    id: recovery
+    attributes:
+      label: Did anything change the result?
+      description: If you already know, mention how long it lasted, whether rejoining helped or whether switching audio devices or display modes made a difference.

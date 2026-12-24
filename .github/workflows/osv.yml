@@ -6,8 +6,28 @@ permissions:
   contents: read
 
 jobs:
-  scan:
-    name: OSV-Scanner
+  # Use Google's full scan even on PRs. A comparison would allow existing findings.
+  google:
+    name: Google OSV-Scanner
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+    with:
+      runs-on: ubuntu-24.04
+      fail-on-vuln: true
+      upload-sarif: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      scan-args: |-
+        --no-call-analysis=rust
+        --all-vulns
+        --x-flag-deprecated-packages
+        --recursive
+        ./
+  # The reporter doesn't certify complete Cargo coverage or reject scan warnings.
+  # Check the lockfile in isolation, including targets not built on this runner.
+  coverage:
+    name: Cargo lockfile coverage
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -20,9 +40,9 @@ jobs:
           set -euo pipefail
           scanner="$RUNNER_TEMP/osv-scanner"
           curl --fail --silent --show-error --location --retry 3 --max-time 120 --proto '=https' \
-            https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_linux_amd64 \
+            https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64 \
             -o "$scanner"
-          echo "8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494  $scanner" | sha256sum --check
+          echo "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f  $scanner" | sha256sum --check
           chmod +x "$scanner"
           "$scanner" --version
           python3 -B -m unittest discover -s tests -p 'test_osv_gate.py'
