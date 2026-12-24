@@ -1,32 +1,83 @@
 use super::*;
 
 impl Panel<'_> {
-    fn slide_control(&self, b: eg::Rect, forward: bool) -> bool {
-        let tip = if forward {
-            "Next screenshot"
-        } else {
-            "Previous screenshot"
-        };
-        let r = self.hit(("slide", forward), b, tip);
-        self.draw.circle_filled(
-            b.center(),
-            b.width() / 2.,
-            C::from_black_alpha(if r.hovered() { 230 } else { 172 }),
-        );
-        w::icon(
-            &self.draw,
-            b.center(),
-            if forward {
-                i::CHEVRON_RIGHT
+    /// Only handle arrow keys while the pager itself owns keyboard focus.
+    /// A gallery next to the composer must never take over text navigation.
+    pub(super) fn pager(
+        &self,
+        state: &mut State,
+        pages: usize,
+        buttons: [eg::Rect; 2],
+        over_photo: bool,
+    ) {
+        let mut move_forward = None;
+        for (next, b) in [false, true].into_iter().zip(buttons) {
+            let label = match (over_photo, next) {
+                (true, false) => "Previous screenshot",
+                (true, true) => "Next screenshot",
+                (false, false) => "Previous games",
+                (false, true) => "Next games",
+            };
+            let response = self.hit(("page", next), b, label);
+            let amount = self.hover(&response);
+            let colour = if over_photo {
+                self.draw.circle_filled(
+                    b.center(),
+                    b.width() * 0.5,
+                    C::from_black_alpha((172. + amount * 58.) as u8),
+                );
+                if response.has_focus() {
+                    self.draw.circle_stroke(
+                        b.center(),
+                        b.width() * 0.5,
+                        eg::Stroke::new(1.5_f32, C::WHITE),
+                    );
+                }
+                C::WHITE
             } else {
-                i::CHEVRON_LEFT
-            },
-            18.,
-            C::WHITE,
-        );
-        r.clicked()
+                self.draw
+                    .rect_filled(b, 7, self.ink.gamma_multiply(0.14 * amount));
+                self.p.secondary.lerp_to_gamma(self.ink, amount)
+            };
+            w::icon(
+                &self.draw,
+                b.center(),
+                if next {
+                    i::CHEVRON_RIGHT
+                } else {
+                    i::CHEVRON_LEFT
+                },
+                18.,
+                colour,
+            );
+            if response.clicked() {
+                response.request_focus();
+                move_forward = Some(next);
+            }
+            if response.has_focus() {
+                self.ui.memory_mut(|m| {
+                    m.set_focus_lock_filter(
+                        response.id,
+                        eg::EventFilter {
+                            horizontal_arrows: true,
+                            ..Default::default()
+                        },
+                    )
+                });
+                self.ui.input_mut(|keys| {
+                    if keys.consume_key(eg::Modifiers::NONE, eg::Key::ArrowRight) {
+                        move_forward = Some(true);
+                    } else if keys.consume_key(eg::Modifiers::NONE, eg::Key::ArrowLeft) {
+                        move_forward = Some(false);
+                    }
+                });
+            }
+        }
+        if let Some(next) = move_forward {
+            state.slide = (state.slide + if next { 1 } else { pages - 1 }) % pages;
+            self.ui.ctx().request_repaint();
+        }
     }
-
     pub(super) fn gallery(
         &self,
         state: &mut State,
@@ -53,7 +104,7 @@ impl Panel<'_> {
         let main = rect(b.left(), b.top(), width, b.height());
         state.slide = state.slide.min(n - 1);
         let index = state.slide;
-        let image = self.artwork(main, &images[index], 768, 8, true);
+        let image = self.artwork(main, &images[index], media::GALLERY_PREVIEW, 8, true);
         if image.is_none() {
             self.draw
                 .with_clip_rect(main.intersect(self.draw.clip_rect()))
@@ -77,9 +128,28 @@ impl Panel<'_> {
                     side,
                     h,
                 );
-                let texture = self.image(thumb, url, 768, 5);
+                let texture = if j == index {
+                    image.clone()
+                } else {
+                    match self.app.media.artwork(
+                        self.ui,
+                        thumb,
+                        url,
+                        media::GALLERY_THUMB,
+                        self.visible,
+                    ) {
+                        Load::Ready(texture) => Some(texture),
+                        Load::Waiting | Load::Failed(_) => None,
+                    }
+                };
+                if let Some(tex) = &texture {
+                    w::picture(&self.draw, thumb, tex, 5);
+                } else {
+                    self.draw.rect_filled(thumb, 5, self.p.input);
+                    w::icon(&self.draw, thumb.center(), i::IMAGE, 15., self.p.muted);
+                }
                 let r = self.hit(("thumb", j), thumb, &format!("Show screenshot {}", j + 1));
-                if j == index || r.hovered() {
+                if j == index || r.hovered() || r.has_focus() {
                     self.draw.rect_stroke(
                         thumb,
                         5,
@@ -91,17 +161,21 @@ impl Panel<'_> {
                 }
                 if r.clicked() {
                     state.slide = j;
+                    self.ui.ctx().request_repaint();
                 }
             }
         }
         if n > 1 {
             let y = main.center().y - 15.;
-            if self.slide_control(rect(main.left() + 8., y, 30., 30.), false) {
-                state.slide = (index + n - 1) % n;
-            }
-            if self.slide_control(rect(main.right() - 38., y, 30., 30.), true) {
-                state.slide = (index + 1) % n;
-            }
+            self.pager(
+                state,
+                n,
+                [
+                    rect(main.left() + 8., y, 30., 30.),
+                    rect(main.right() - 38., y, 30., 30.),
+                ],
+                true,
+            );
             let pages = rect(main.right() - 69., main.bottom() - 30., 61., 22.);
             self.draw.rect_filled(pages, 6, C::from_black_alpha(180));
             self.centred(pages, &format!("{} / {n}", index + 1), 12., C::WHITE);
@@ -113,10 +187,14 @@ impl Panel<'_> {
                 main
             };
             let r = self
-                .ui
-                .interact(area, self.id.with("zoom"), eg::Sense::click())
-                .on_hover_cursor(eg::CursorIcon::ZoomIn)
-                .on_hover_text("View larger");
+                .hit("zoom", area, "View larger")
+                .on_hover_cursor(eg::CursorIcon::ZoomIn);
+            if r.hovered() || r.has_focus() {
+                let center = main.left_bottom() + eg::vec2(24., -20.);
+                self.draw
+                    .circle_filled(center, 14., C::from_black_alpha(190));
+                w::icon(&self.draw, center, i::ZOOM_IN, 16., C::WHITE);
+            }
             if r.clicked() {
                 let slides = images
                     .iter()
@@ -223,7 +301,11 @@ impl Panel<'_> {
         let images = game
             .filter(|g| !g.gallery.is_empty())
             .map_or(&info.images, |g| &g.gallery);
-        let action = self.gallery(state, media, images, game);
+        let action = if game.is_none() && matches!(access, Access::Loading) {
+            self.gallery(state, media, &[], None)
+        } else {
+            self.gallery(state, media, images, game)
+        };
         let store_w = if narrow { 33. } else { 108. };
         let y = b.bottom() - 33.;
         let store = rect(b.right() - store_w, y, store_w, 33.);

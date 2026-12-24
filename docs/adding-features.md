@@ -31,20 +31,23 @@ Use the last column as a filter after `cargo test --locked`. For example, `cargo
 | --- | --- | --- |
 | Switch server or restore sign-in | [Desktop](../src/desktop.rs), [saved sessions](../src/access.rs), [reconnect](../src/connection.rs) | `each_server_keeps_its_own_state` |
 | Change a device preference | [Chat preferences](../src/preferences.rs), [settings](../src/desktop/settings.rs), [Streamer Mode](../src/streamer.rs) | `preferences::` |
+| Find a setting or open a form | [Settings index](../src/desktop/settings/navigation.rs), [dialog controls](../src/widgets/dialog.rs), [test harness](../src/widgets/dialog/harness.rs) | `desktop::settings::` |
+| Change a picture shape | [Profile editor](../src/people.rs), [avatar rendering](../src/people/avatar.rs) | `people::avatar::` |
 | Open a channel or read history | [Channel events](../src/chat.rs), [rooms](../src/rooms.rs), [timeline](../src/messages/timeline.rs), [expiry](../src/messages/expiry.rs) | `messages::timeline::` |
 | Open a saved message or reminder | [Inbox state](../src/inbox.rs), [inbox controls](../src/inbox/ui.rs) | `inbox::` |
 | Compose, attach or send | [Composer](../src/composer.rs), [plus menu](../src/composer/menu.rs), [files](../src/files.rs), [outbox](../src/outbox.rs) | `composer::` |
 | Capture or edit an image | [Screenshot](../src/picture/screenshot.rs), [tools](../src/picture/ui.rs), [export](../src/picture/render.rs) | `picture::` |
 | Read encrypted messages | [DM handling](../src/dm.rs), [group keys](../src/dm/group.rs), [signed messages](../src/dm/signed.rs) | `dm::` |
 | Expand a link or browse photos | [Media cache](../src/media.rs), [provider IDs](../src/media/links.rs), [cards](../src/media_ui/previews.rs), [browser](../src/media_ui/browser.rs) | `media::preview_tests::` |
+| Reuse or clear public preview images | [Preview images](../src/media/artwork.rs), [disk limits](../src/media/artwork/disk.rs) | `media::artwork::` |
 | Join a call or change audio | [Call controls](../src/call_ui.rs), [voice session](../src/voice/mod.rs), [devices](../src/voice/audio.rs), [mix](../src/voice/mix.rs) | `call_ui::` |
 | Change a voice effect | [Preset list](../src/voice/effects.rs), [effect controls](../src/call_ui/effects.rs), [processing](../src/voice/process.rs) | `voice::effects::` |
 | Share or watch a screen | [Sharing state](../src/voice/screen/mod.rs), [capture](../src/voice/screen/capture.rs), [viewer](../src/voice/screen/viewer.rs), [WebRTC](../src/voice/peer.rs) | `voice::screen::` |
-| Play, edit or stop a clip | [Soundboard](../src/sounds.rs), [playback](../src/sounds/deck.rs), [editor](../src/sounds/editor.rs), [wheel](../src/sounds/radial.rs) | `sounds::` |
+| Play, edit or stop a clip | [Soundboard layout](../src/sounds/panel/layout.rs), [playback](../src/sounds/deck.rs), [editor](../src/sounds/editor.rs), [wheel](../src/sounds/radial.rs) | `sounds::` |
 | Control a call from a game | [Shared actions](../src/call_ui/more.rs), [floating controls](../src/game/controls.rs), [tray](../src/tray.rs) | `call_ui::more::` |
 | Receive a notification | [Events](../src/notifications/events.rs), [sound cues](../src/notifications/cues.rs), [preferences](../src/notifications/ui.rs) | `notifications::` |
 | Manage roles or server settings | [Permissions](../src/admin/access.rs), [server state](../src/admin/mod.rs), [forms](../src/admin/form.rs) | `admin::` |
-| Import a theme or plugin | [Palette](../src/theme.rs), [catalogue](../src/extensions/catalog.rs), [plugin host](../src/extensions/mod.rs), [worker](../src/extensions/runtime.rs) | `extensions::` |
+| Import a theme or plugin | [Theme picker](../src/extensions/themes.rs), [palette](../src/theme.rs), [catalogue](../src/extensions/catalog.rs), [plugin host](../src/extensions/mod.rs), [worker](../src/extensions/runtime.rs) | `extensions::` |
 | Open What’s new | [Guide](../src/desktop/news.rs), [version and layout checks](../src/desktop/news/tests.rs) | `desktop::news::` |
 
 ## Follow an action through the client
@@ -55,6 +58,8 @@ Use the last column as a filter after `cargo test --locked`. For example, `cargo
 4. **Leaving.** Check `App::select_around` on a channel change, `Desktop::switch` on a server change, [App::failed](../src/connection.rs) on an outage and `App::disconnect` on sign-out. Cancel stale work, drop sensitive state and keep each draft tied to its original conversation.
 
 ## Patterns to copy
+
+For menus and modal forms, follow [Haven Dialogs](../.agents/skills/haven-dialogs/SKILL.md). [Render the dialog examples](../CONTRIBUTING.md#preview-dialogs) at both sizes to check your changes against adjacent screens.
 
 ### Add a local preference
 

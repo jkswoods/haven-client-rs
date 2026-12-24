@@ -12,17 +12,32 @@ pub(super) fn pick(vector: eg::Vec2) -> usize {
 pub(super) fn hit(vector: eg::Vec2, r: f32) -> Option<usize> {
     (vector.length() >= r * 0.39 && vector.length() <= r).then(|| pick(vector))
 }
-pub(super) fn colour(n: usize) -> C {
-    let rgb = [
-        [94, 238, 205],
-        [105, 194, 255],
-        [164, 150, 255],
-        [237, 154, 243],
-        [255, 149, 167],
-        [255, 179, 113],
-        [247, 215, 114],
-        [155, 224, 139],
-    ][n % COUNT];
+/// The in-game wheel always has a dark backing. In the library and
+/// editor, keep the same eight hues legible on the current theme.
+pub(super) fn colour(n: usize, surface: C) -> C {
+    let rgb = if crate::theme::light(surface) {
+        [
+            [0, 83, 70],
+            [6, 72, 128],
+            [67, 43, 147],
+            [121, 16, 120],
+            [137, 19, 53],
+            [127, 47, 0],
+            [99, 66, 0],
+            [28, 79, 20],
+        ]
+    } else {
+        [
+            [94, 238, 205],
+            [105, 194, 255],
+            [179, 169, 255],
+            [237, 154, 243],
+            [255, 149, 167],
+            [255, 179, 113],
+            [247, 215, 114],
+            [155, 224, 139],
+        ]
+    }[n % COUNT];
     C::from_rgb(rgb[0], rgb[1], rgb[2])
 }
 fn shade(bg: C, fg: C, t: f32) -> C {
@@ -147,7 +162,7 @@ impl Wheel<'_> {
                 active,
                 crate::motion::HOVER,
             );
-            let tint = colour(n);
+            let tint = colour(n, base);
             let angle = angle(n);
             let u = eg::Vec2::angled(angle);
             let inner = r * 0.392;
@@ -158,7 +173,7 @@ impl Wheel<'_> {
                 shade(base, under, 0.47)
             };
             let inside = shade(mid, tint, t * 0.24);
-            let outside = shade(mid, tint, t * 0.51);
+            let outside = shade(mid, tint, t * if self.live { 0.51 } else { 0.32 });
             let mut mesh = eg::Mesh::default();
             let mut arc = Vec::with_capacity(37);
             for k in 0..=36u32 {
@@ -195,7 +210,11 @@ impl Wheel<'_> {
                 shade(base, mid, 0.2)
             };
             let key_ink = if active || current {
-                C::from_rgb(16, 23, 34)
+                if crate::theme::light(base) {
+                    C::WHITE
+                } else {
+                    C::from_rgb(16, 23, 34)
+                }
             } else if assigned {
                 tint
             } else {
@@ -279,7 +298,10 @@ impl Wheel<'_> {
                 }
             }
         }
-        let accent = self.hover.or(self.selected).map(colour).unwrap_or(p.accent);
+        let accent = self
+            .hover
+            .or(self.selected)
+            .map_or(p.accent, |n| colour(n, base));
         draw.circle_stroke(
             c,
             r * 0.359,
@@ -394,6 +416,27 @@ impl Wheel<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slot_numbers_and_folder_icons_remain_readable_in_every_theme() {
+        use crate::theme::{contrast, presets};
+        for &(name, css) in presets() {
+            let p = Palette::from_css(css).unwrap_or_default();
+            for n in 0..COUNT {
+                let tint = colour(n, p.bg);
+                let chip = p.rail.lerp_to_gamma(tint, 0.1);
+                let wheel = shade(p.rail, shade(p.input, tint, 0.045), 0.2);
+                for surface in [chip, wheel, p.card] {
+                    assert!(
+                        contrast(tint, surface) >= 4.5,
+                        "{name} slot {} on {surface:?}",
+                        n + 1
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn compass_order_gaps_and_cancel() {
         for i in 0..COUNT {

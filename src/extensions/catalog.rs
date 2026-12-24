@@ -1,6 +1,6 @@
 use crate::{
     configuration, protocol, s,
-    theme::{metadata, Palette, BUILTINS},
+    theme::{metadata, presets, Palette},
 };
 use serde_json::Value;
 use std::{
@@ -151,9 +151,8 @@ impl Item {
 pub fn folder(is_theme: bool) -> PathBuf {
     configuration().join(if is_theme { "themes" } else { "plugins" })
 }
-pub fn local_items() -> Vec<Item> {
-    let mut all: Vec<_> = BUILTINS
-        .iter()
+pub(super) fn builtins() -> Vec<Item> {
+    presets()
         .map(|(name, css)| {
             Item::local(
                 &format!("{name}.theme.css"),
@@ -161,7 +160,10 @@ pub fn local_items() -> Vec<Item> {
                 Origin::BuiltIn,
             )
         })
-        .collect();
+        .collect()
+}
+pub fn local_items() -> Vec<Item> {
+    let mut all = builtins();
     all.push(Item::local(
         "ChannelNote.plugin.js",
         include_str!("../../examples/ChannelNote.plugin.js").into(),

@@ -50,7 +50,7 @@ impl Overlay {
             ui.painter().rect_filled(rect, p.radius, p.rail);
         }
         let people = [
-            json!({"username":"You"}),
+            json!({"username":"You","id":app.identity["id"]}),
             json!({"username":"Maya"}),
             json!({"username":"Ellis"}),
         ];
@@ -158,12 +158,14 @@ impl Overlay {
             });
         }
         ui.add_space(3.);
-        w::hand(ui.checkbox(
+        w::dialog::switch(
+            ui,
+            p,
             &mut prefs.speakers_only,
             "Show only people who are speaking",
-        ));
-        w::hand(ui.checkbox(&mut prefs.names, "Show names beside avatars"));
-        w::hand(ui.checkbox(&mut prefs.show_me, "Include me"));
+        );
+        w::dialog::switch(ui, p, &mut prefs.names, "Show names beside avatars");
+        w::dialog::switch(ui, p, &mut prefs.show_me, "Include me");
         ui.add_space(3.);
         ui.horizontal_top(|ui|{
             ui.label(w::glyph(i::EYE_OFF,16.,p.muted));
@@ -171,10 +173,12 @@ impl Overlay {
         });
         ui.separator();
         ui.label(bold("Floating controls", 16.));
-        w::hand(ui.checkbox(
+        w::dialog::switch(
+            ui,
+            p,
             &mut prefs.auto_panel,
             "Show call controls when I switch apps",
-        ));
+        );
         ui.label(R::new("Hidden over full-screen games unless you pin the panel. Use the pop-out button beside Leave call at any time.").size(12.5).color(p.muted));
         if self.failed {
             ui.colored_label(p.danger, "Couldn’t save these preferences on this device.");

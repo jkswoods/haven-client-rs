@@ -35,14 +35,6 @@ impl Organizer {
         }
     }
 }
-fn search(ui: &mut eg::Ui, query: &mut String, hint: &str, width: f32) -> eg::Response {
-    ui.edit(
-        eg::TextEdit::singleline(query)
-            .margin(8)
-            .hint_text(hint)
-            .desired_width((width - 16.).max(48.)),
-    )
-}
 fn label(path: &str) -> String {
     if path.is_empty() {
         "Server sounds".into()
@@ -118,11 +110,12 @@ impl Board {
                 } else {
                     0.
                 };
-                let r = search(
+                let r = w::dialog::search(
                     ui,
+                    p,
                     &mut self.query,
-                    "Find a sound or folder",
                     width - reserve,
+                    "Find a sound or folder",
                 );
                 if full {
                     new = w::labeled(ui, p, i::FOLDER_PLUS, "New folder", false, 121., 34.)
@@ -171,19 +164,8 @@ impl Board {
         };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
-            if filtering || inside {
-                back = w::tool(
-                    ui,
-                    p,
-                    if filtering { i::X } else { i::ARROW_LEFT },
-                    if filtering {
-                        "Clear search"
-                    } else {
-                        "Back to parent folder"
-                    },
-                    false,
-                )
-                .clicked();
+            if inside {
+                back = w::tool(ui, p, i::ARROW_LEFT, "Back to parent folder", false).clicked();
             }
             let actions = if inside && full {
                 (if width > 530. { 120. } else { 34. }) + if removable { 34. } else { 0. }
@@ -290,23 +272,19 @@ impl Board {
         ui: &mut eg::Ui,
         p: Palette,
         path: &str,
-        height: f32,
+        rect: eg::Rect,
         full: bool,
     ) -> bool {
-        let (rect, _) = ui.allocate_exact_size(
-            eg::vec2(ui.available_width() - 6., height),
-            eg::Sense::hover(),
-        );
         let mut row = rect;
         if full {
-            row.max.x -= 38.
+            row.max.x -= 35.
         }
         let response =
             w::hand(ui.interact(row, ui.id().with(("folder", path)), eg::Sense::click()));
         let folder = label(path);
         let count = self.folders.tree.dirs.get(path).map_or(0, |dir| dir.count);
         let slot = self.folder_position(path);
-        let ink = slot.map_or(p.accent, radial::colour);
+        let ink = slot.map_or(p.accent, |n| radial::colour(n, p.card));
         let title = if self.query.trim().is_empty() {
             leaf(path)
         } else {
@@ -314,44 +292,68 @@ impl Board {
         };
         response.widget_info(|| eg::WidgetInfo::labeled(eg::WidgetType::Button, true, title));
         let draw = ui.painter();
-        draw.rect_filled(rect, 8, if response.hovered() { p.hover } else { p.nav });
-        w::icon(
-            draw,
-            row.left_center() + eg::vec2(19., 0.),
-            i::FOLDER_OPEN,
-            18.,
-            ink,
+        let hot = crate::motion::toggle(
+            ui.ctx(),
+            response.id.with("hover"),
+            response.hovered() || response.has_focus(),
+            crate::motion::HOVER,
         );
-        w::icon(
-            draw,
-            row.right_center() - eg::vec2(14., 0.),
-            i::CHEVRON_RIGHT,
-            16.,
-            p.secondary,
+        draw.rect_filled(rect, 8, p.card.lerp_to_gamma(p.hover, hot));
+        draw.rect_stroke(
+            rect,
+            8,
+            eg::Stroke::new(1_f32, p.line.lerp_to_gamma(p.accent, hot)),
+            eg::StrokeKind::Inside,
         );
+        let stacked = full && rect.width() < 325.;
+        let at = row.left_center() + eg::vec2(if stacked { 16. } else { 19. }, 0.);
+        w::icon(draw, at, i::FOLDER_OPEN, 18., ink);
         let tally = match count {
-            _ if row.width() < 300. => count.to_string(),
+            _ if !full && row.width() < 300. => count.to_string(),
             1 => "1 sound".into(),
             _ => format!("{count} sounds"),
         };
-        let bounds = draw.text(
-            row.right_center() - eg::vec2(32., 0.),
-            eg::Align2::RIGHT_CENTER,
-            tally,
-            eg::FontId::proportional(12.),
-            p.muted,
-        );
+        let text_left = at.x + if stacked { 15. } else { 19. };
+        let (right, dy) = if stacked {
+            draw.text(
+                eg::pos2(text_left, row.center().y + 8.5),
+                eg::Align2::LEFT_CENTER,
+                tally,
+                eg::FontId::proportional(11.),
+                p.muted,
+            );
+            (row.right(), -8.)
+        } else {
+            w::icon(
+                draw,
+                row.right_center() - eg::vec2(15., 0.),
+                i::CHEVRON_RIGHT,
+                16.,
+                p.secondary,
+            );
+            let count = draw.text(
+                row.right_center() - eg::vec2(32., 0.),
+                eg::Align2::RIGHT_CENTER,
+                tally,
+                eg::FontId::proportional(12.),
+                p.muted,
+            );
+            (count.left() - 9., 0.)
+        };
         let mut text = eg::text::LayoutJob::simple_singleline(
             title.into(),
-            eg::FontId::new(14., eg::FontFamily::Name("Semibold".into())),
+            eg::FontId::new(
+                if stacked { 13. } else { 14. },
+                eg::FontFamily::Name("Semibold".into()),
+            ),
             p.text,
         );
-        text.wrap.max_width = (bounds.left() - row.left() - 50.).max(10.);
+        text.wrap.max_width = (right - text_left).max(12.);
         text.wrap.max_rows = 1;
         text.wrap.overflow_character = Some('…');
         let line = draw.layout_job(text);
         draw.galley(
-            row.left_center() + eg::vec2(39., -line.size().y / 2.),
+            eg::pos2(text_left, row.center().y + dy - line.size().y / 2.),
             line,
             p.text,
         );
@@ -489,7 +491,7 @@ impl Board {
                 }
             }
             Organizer::Collect { query, selected } => {
-                search(ui, query, "Search all sounds", width);
+                w::dialog::search(ui, p, query, width, "Search all sounds");
                 let query = query.trim().to_lowercase();
                 let choices = self
                     .folders
@@ -562,11 +564,12 @@ impl Board {
             Organizer::Move { id, query } => {
                 let mut new = false;
                 ui.horizontal(|ui| {
-                    search(
+                    w::dialog::search(
                         ui,
+                        p,
                         query,
-                        "Find a folder",
                         width - 121. - ui.spacing().item_spacing.x,
+                        "Find a folder",
                     );
                     new =
                         w::labeled(ui, p, i::FOLDER_PLUS, "New folder", false, 121., 34.).clicked();

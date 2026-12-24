@@ -1,22 +1,34 @@
 # Interactive message previews
 
-**Haven Native · 0.0.2-alpha.13**
+**Haven Native · Development preview**
 
-These are screenshots of the Rust message row on macOS. The chat names and messages are fictional. Each card uses a saved public example. Live status, prices, ratings and counts can change.
+These are screenshots of the Rust message row on macOS. The chat names and messages are fictional. The cards use offline fixtures. Prices, ratings, counts and live status are illustrative.
 
-Load details for a single card or enable **Settings → Chat & privacy → Load extra details automatically**. MusicBrainz track lists always need a click. Media playback, routes and sorted discussions open on the original service. [Read about request privacy](../README.md#interactive-link-previews).
+Load details for a single card or enable **Settings → Chat & privacy → Link previews → Load extra details automatically**. MusicBrainz track lists always need a click. Media playback, routes and sorted discussions open on the original service. [Read about requests and caching](../README.md#interactive-link-previews).
+
+Every title bar has the same controls, including on an [ordinary website](link-previews/web.png). Hover over **Refresh preview** to see the age of the result. Refresh updates just that link. The other controls copy the original address, open it in your browser or fold the card. At narrow widths, click the original link to open it.
 
 [Steam](#steam) · [Google Maps](#google-maps) · [GitHub](#github) · [YouTube](#youtube) · [TikTok](#tiktok) · [Urban Dictionary](#urban-dictionary) · [Twitch](#twitch) · [Spotify](#spotify) · [X](#x) · [Reddit](#reddit) · [Steam Workshop](#steam-workshop)
 
 ## Steam
 
-Compare the price and reviews. Use the arrows or select a thumbnail to change the screenshot.
+Compare the price and reviews. Use the arrows or select a thumbnail to change the screenshot. The left and right arrow keys work while a paging button has focus.
 
 [![Steam message preview showing Stardew Valley](link-previews/steam.png)](https://store.steampowered.com/app/413150/Stardew_Valley/)
 
 [Next screenshot](link-previews/steam-gallery.png) · [Narrow layout](link-previews/steam-small.png)
 
 [Stardew Valley](https://store.steampowered.com/app/413150/Stardew_Valley/). Game and artwork by ConcernedApe.
+
+### Steam tags
+
+Share a tag such as [City Builder](https://store.steampowered.com/tags/en/City%20Builder/) or a Steam search with a single tag ID. Choose **Load games** to see up to 12 matches. The arrows page through the loaded list three at a time. Click a row to open that game on Steam or use its copy icon to share the game link.
+
+![City Builder with three store results, ratings, discounts and prices](link-previews/steam-tags.png)
+
+[Compact view](link-previews/steam-tags-small.png) · [Darcula](link-previews/steam-tags-darcula.png)
+
+Store artwork from [Jurassic World Evolution 3](https://store.steampowered.com/app/2958130/), [Planet Zoo 2](https://store.steampowered.com/app/3219030/) and [RimWorld](https://store.steampowered.com/app/294100/).
 
 ## Google Maps
 
@@ -30,13 +42,23 @@ Move or zoom the map, copy the pin and choose how to travel. Directions open in 
 
 ## GitHub
 
-Explore topics, read an excerpt or copy the HTTPS clone URL. Issue and pull request links show the discussion summary.
+Explore topics, read a README excerpt or copy the HTTPS clone URL.
 
 [![GitHub message preview showing rust-lang/rust](link-previews/github.png)](https://github.com/rust-lang/rust)
 
 [README](link-previews/github-readme.png) · [Narrow layout](link-previews/github-small.png)
 
 [rust-lang/rust](https://github.com/rust-lang/rust). Project and logo from the Rust project.
+
+### Issues and pull requests
+
+Links to a public issue or PR get a discussion card. Check its state, author, labels and comment count. Choose **Details** to read the description and **Overview** to return. The copy icon beside the number copies a reference such as `example/metro-kit#84`. The title bar copies the original URL, including any comment anchor.
+
+![Open GitHub issue with labels in a light theme](link-previews/github-issue.png)
+
+![Merged GitHub pull request with line changes and a Files changed link](link-previews/github-pr.png)
+
+Select **Files changed** on a PR to inspect the diff on GitHub. The project and discussions here are fictional. [Compact issue](link-previews/github-issue-small.png) · [Compact pull request](link-previews/github-pr-small.png)
 
 ## YouTube
 

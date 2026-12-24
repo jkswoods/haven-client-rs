@@ -7,7 +7,9 @@ use url::Url;
 pub(super) mod api;
 pub(crate) mod maps;
 mod services;
-pub(crate) use api::{Album, Data, Definition, Game, Repository, Social, Video, Workshop};
+pub(crate) use api::{
+    Album, Data, Definition, Game, Repository, Social, SteamTag, Video, Workshop,
+};
 pub(crate) use services::{workshop_url, Music, Post, ThreadLink, Twitch};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -47,6 +49,7 @@ impl Share {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Target {
     Steam(u32),
+    SteamTag(SteamTag),
     Workshop(u64),
     Twitch(Twitch),
     Spotify(Music),
@@ -71,6 +74,7 @@ pub(crate) enum Target {
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum Query {
     Game(u32),
+    SteamTag(SteamTag),
     Workshop(u64),
     Twitch(Twitch),
     Spotify(Music),
@@ -153,6 +157,10 @@ impl Target {
         let share = |s: &str| string(s, 80, "_-").then(|| s.to_owned());
         Some(match (host, segments) {
             ("store.steampowered.com", ["app", id, ..]) => Self::Steam(positive(id)?),
+            ("store.steampowered.com", ["tags", lang, name]) => {
+                Self::SteamTag(SteamTag::named(lang, name)?)
+            }
+            ("store.steampowered.com", ["search"]) => Self::SteamTag(SteamTag::search(&url)?),
             ("github.com", [owner, repo, rest @ ..]) => {
                 let repo = repo.strip_suffix(".git").unwrap_or(repo);
                 if !string(owner, 39, "-")
@@ -255,6 +263,7 @@ impl Target {
     pub fn lookup(&self) -> Option<Query> {
         Some(match self {
             Self::Steam(id) => Query::Game(*id),
+            Self::SteamTag(tag) => Query::SteamTag(tag.clone()),
             Self::Workshop(id) => Query::Workshop(*id),
             Self::Twitch(stream) => Query::Twitch(stream.clone()),
             Self::Spotify(music) => Query::Spotify(music.clone()),

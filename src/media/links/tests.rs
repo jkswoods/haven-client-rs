@@ -138,13 +138,16 @@ fn public_fields_are_bounded_and_html_is_never_executed() {
         thread: Some((true, 4)),
     };
     let value = json!({"full_name":"a/b","private":false,"stargazers_count":555,"owner":{"avatar_url":"https://example.org/avatar"}});
-    let issue =
-        json!({"number":4,"pull_request":{"merged_at":"today"},"title":"Fix","state":"closed"});
-    let data = Repository::parse(&repo, &value, &issue).unwrap();
+    let mut issue = json!({"number":4,"html_url":"https://github.com/a/b/pull/4","base":{"repo":value},"merged_at":"today","title":"Fix","state":"closed","comments":2,"review_comments":3});
+    let data = Repository::parse(&repo, &value).unwrap();
     assert_eq!(data.stars, 555);
-    assert_eq!(data.topic.unwrap().state, "merged");
+    let thread = api::Thread::parse(&repo, &issue).unwrap();
+    assert_eq!(thread.state, "Merged");
+    assert_eq!(thread.comments, 5);
+    issue["base"]["repo"]["private"] = true.into();
+    assert!(api::Thread::parse(&repo, &issue).is_none());
     assert!(data.avatar.is_none());
-    assert!(Repository::parse(&repo, &json!({"full_name":"a/b","private":true}), &issue).is_none());
+    assert!(Repository::parse(&repo, &json!({"full_name":"a/b","private":true})).is_none());
 }
 
 #[test]

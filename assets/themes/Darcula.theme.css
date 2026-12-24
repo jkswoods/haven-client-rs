@@ -1,0 +1,24 @@
+/**
+ * @name Darcula
+ * @description Charcoal, warm orange and steel blue
+ * @haven-theme-api 1
+ */
+:root {
+  --bg-primary: #2b2b2b;
+  --bg-secondary: #313335;
+  --bg-tertiary: #222426;
+  --bg-card: #36383a;
+  --bg-input: #3c3f41;
+  --bg-hover: #464b4f;
+  --bg-active: #414d5b;
+  --text-primary: #d5dce3;
+  --text-secondary: #c2ccd5;
+  --text-muted: #a9b7c6;
+  --accent: #f0a56b;
+  --accent-text: #231506;
+  --text-link: #8dc4ff;
+  --border: #4c5154;
+  --success: #9ad278;
+  --danger: #ff9291;
+  --radius: 4px;
+}

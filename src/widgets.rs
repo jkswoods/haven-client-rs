@@ -1,4 +1,5 @@
 //! Small shared native controls. Keep hit areas larger than their glyphs.
+pub(crate) mod dialog;
 mod edit;
 use crate::{
     eg,
@@ -120,17 +121,25 @@ pub fn labeled(
     let (rect, r) = ui.allocate_exact_size(eg::vec2(width, height), eg::Sense::click());
     r.widget_info(|| eg::WidgetInfo::labeled(eg::WidgetType::Button, r.enabled(), label));
     let bg = if primary {
-        if r.hovered() {
+        if r.hovered() || r.has_focus() {
             p.accent.gamma_multiply(0.89)
         } else {
             p.accent
         }
-    } else if r.hovered() {
+    } else if r.hovered() || r.has_focus() {
         p.hover
     } else {
         p.input
     };
     ui.painter().rect_filled(rect, p.radius, bg);
+    if r.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            p.radius,
+            eg::Stroke::new(1.5_f32, if primary { p.on_accent } else { p.accent }),
+            eg::StrokeKind::Inside,
+        );
+    }
     let fg = if primary { p.on_accent } else { p.text };
     let font = eg::FontId::new(14., eg::FontFamily::Name("Semibold".into()));
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);

@@ -1,0 +1,22 @@
+[
+  { "screen": "settings", "name": "account", "section": "account" },
+  { "screen": "settings", "name": "find-cache", "section": "menu", "query": "cache" },
+  { "screen": "settings", "name": "link-previews", "section": "links", "theme": "Linen" },
+  { "screen": "settings", "name": "voice-input", "section": "input", "theme": "Frost" },
+  { "screen": "settings", "name": "call-overlays", "section": "overlays" },
+  { "screen": "settings", "name": "notifications", "section": "notifications" },
+  { "screen": "themes", "name": "editor-themes", "theme": "Darcula" },
+  { "screen": "profile", "name": "picture-shape", "edit": true },
+  { "screen": "soundboard", "name": "server-sounds", "section": "library", "manage": true },
+  { "screen": "soundboard", "name": "play-sound", "section": "selected", "theme": "Frost" },
+  { "screen": "soundboard", "name": "sound-folder", "section": "library", "path": "Reactions", "theme": "Meadow" },
+  { "screen": "soundboard", "name": "wheel", "section": "wheel" },
+  { "screen": "soundboard", "name": "wheel-folder", "section": "wheel", "path": "Reactions" },
+  { "screen": "soundboard", "name": "in-game", "section": "game", "theme": "Linen" },
+  { "screen": "soundboard", "name": "voice-triggers", "section": "triggers" },
+  { "screen": "soundboard", "name": "trigger-list", "section": "trigger-list" },
+  { "screen": "soundboard", "name": "trigger-setup", "section": "trigger-setup" },
+  { "screen": "soundboard", "name": "edit-sound", "section": "edit" },
+  { "screen": "soundboard", "name": "trim-sound", "section": "trim", "manage": true },
+  { "screen": "soundboard", "name": "add-sound", "section": "add", "manage": true }
+]

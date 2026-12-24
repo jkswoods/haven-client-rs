@@ -18,6 +18,11 @@ enum Image {
 }
 
 impl Backdrop {
+    #[cfg(feature = "preview-examples")]
+    pub(crate) fn loading(&self) -> bool {
+        matches!(self.image, Image::Loading(_))
+    }
+
     pub fn texture(&mut self, ui: &eg::Ui, rect: eg::Rect) -> Option<&eg::TextureHandle> {
         if !ui.is_rect_visible(rect) {
             return None;

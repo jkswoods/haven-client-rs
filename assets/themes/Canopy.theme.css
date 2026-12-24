@@ -1,0 +1,24 @@
+/**
+ * @name Canopy
+ * @description Forest green with golden highlights
+ * @haven-theme-api 1
+ */
+:root {
+  --bg-primary: #102721;
+  --bg-secondary: #0b1e18;
+  --bg-tertiary: #081610;
+  --bg-card: #17332a;
+  --bg-input: #1c3c31;
+  --bg-hover: #24483a;
+  --bg-active: #3e4425;
+  --text-primary: #f2f9e8;
+  --text-secondary: #d3e6d6;
+  --text-muted: #a7c5b2;
+  --accent: #ffda79;
+  --accent-text: #352606;
+  --text-link: #8ae3c1;
+  --border: #2f5143;
+  --success: #7ce9a2;
+  --danger: #ffa39e;
+  --radius: 13px;
+}

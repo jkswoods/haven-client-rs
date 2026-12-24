@@ -1,0 +1,24 @@
+/**
+ * @name Onyx
+ * @description True black with lime highlights
+ * @haven-theme-api 1
+ */
+:root {
+  --bg-primary: #000000;
+  --bg-secondary: #090b0b;
+  --bg-tertiary: #000000;
+  --bg-card: #111313;
+  --bg-input: #181b1b;
+  --bg-hover: #202525;
+  --bg-active: #202f14;
+  --text-primary: #f6f9f6;
+  --text-secondary: #d6ded9;
+  --text-muted: #a0aba6;
+  --accent: #b7f66a;
+  --accent-text: #142305;
+  --text-link: #86d4ff;
+  --border: #2d3431;
+  --success: #71e4a8;
+  --danger: #ff8b97;
+  --radius: 5px;
+}

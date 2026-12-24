@@ -63,6 +63,33 @@ pub(super) struct Triggers {
     problem: Option<&'static str>,
 }
 impl Triggers {
+    #[cfg(feature = "preview-examples")]
+    pub(super) fn example(&mut self, clips: &[Clip], setup: bool) {
+        let find = |name| {
+            clips
+                .iter()
+                .find(|clip| clip.name == name)
+                .expect("sample clip")
+        };
+        if setup {
+            self.edit(None, Some(find("Jingles - Drum roll")));
+            self.draft.as_mut().unwrap().name = "Drum roll".into();
+        } else {
+            for (label, clip, enabled) in [
+                ("Victory lap", "Games - Victory", true),
+                ("Drum roll", "Jingles - Drum roll", true),
+                ("Let's go", "Air-horn", false),
+            ] {
+                self.book.rules.push(Rule {
+                    name: label.into(),
+                    word: Word::typed(label, Default::default()).expect("sample phrase"),
+                    path: find(clip).path.clone(),
+                    enabled,
+                });
+            }
+        }
+    }
+
     pub(super) fn load(scope: &str) -> Self {
         let path = crate::configuration()
             .join("profiles")

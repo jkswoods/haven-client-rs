@@ -513,6 +513,23 @@ fn typed_phrases_save_without_training_and_reject_ambiguous_or_invalid_rules() {
 }
 
 #[test]
+fn closing_by_shortcut_discards_a_pending_private_test_in_the_same_frame() {
+    use crate::widgets::dialog::harness::Dialog;
+    let mut app = App::default();
+    app.board.open_list();
+    app.board.tab = Tab::Triggers;
+    app.board.triggers.edit(None, Some(&clip("one")));
+    let (send, recv) = std::sync::mpsc::channel();
+    app.board.triggers.checking = Some(recv);
+    let mut ui = Dialog::new(app, eg::vec2(520., 480.), App::show_board);
+    ui.key(eg::Key::S, eg::Modifiers::ALT | eg::Modifiers::SHIFT);
+    assert!(!ui.item.board.open);
+    assert!(!ui.item.board.recording());
+    assert!(send.send(Ok(true)).is_err());
+    assert!(ui.item.board.triggers.draft.is_none());
+}
+
+#[test]
 fn cancelling_a_private_check_discards_a_queued_success() {
     let mut t = Triggers::default();
     t.edit(None, Some(&clip("one")));

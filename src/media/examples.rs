@@ -15,11 +15,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// Never render personal settings or ask the OS about a login registration.
+pub(crate) static STORAGE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 struct Gallery {
     app: App,
+    settings: Option<crate::desktop::Desktop>,
     news: crate::desktop::Guide,
     page: usize,
     frame: usize,
+    capturing: bool,
     cases: Vec<Value>,
     input: PathBuf,
     output: PathBuf,
@@ -47,9 +52,36 @@ impl Gallery {
             },
         );
     }
-    fn fixture(&mut self, ctx: &eg::Context) {
+    fn fixture(&mut self, ctx: &eg::Context, p: Palette) {
         self.app.media = Media::default();
+        self.settings = None;
         let case = self.cases[self.page].clone();
+        match s(&case, "screen") {
+            "settings" => {
+                self.settings = Some(crate::desktop::Desktop::example_settings(
+                    ctx,
+                    s(&case, "section"),
+                    s(&case, "query"),
+                    p,
+                ));
+                return;
+            }
+            "profile" => {
+                self.app
+                    .example_profile(case["edit"] == true, s(&case, "avatar"));
+                self.artwork(ctx, &case);
+                return;
+            }
+            "soundboard" => {
+                self.app.identity = json!({"id":1,"isAdmin":case["manage"] == true});
+                self.app
+                    .board
+                    .example_folder(s(&case, "path"), case["section"] == "wheel");
+                self.app.board.example_panel(s(&case, "section"));
+                return;
+            }
+            _ => {}
+        }
         if let Some(folder) = case["folder"].as_str() {
             self.app.board.example_folder(folder, case["wheel"] == true);
             return;
@@ -62,7 +94,7 @@ impl Gallery {
                 );
                 return;
             }
-            "health" | "startup" | "mic-capture" => return,
+            "health" | "startup" | "mic-capture" | "themes" => return,
             "soundcheck" | "soundcheck-results" => {
                 self.app
                     .devices
@@ -88,7 +120,10 @@ impl Gallery {
         let info = Card::parse(url, &case["card"]).expect("Card fixture");
         self.insert(Key::Preview(url.into()), Cached::Info(Arc::new(info)));
         self.app.prefs.provider_previews = case["simple"] != true;
-        let target = Target::detect(url).expect("Example URL");
+        let Some(target) = Target::detect(url) else {
+            self.artwork(ctx, &case);
+            return;
+        };
         let json = |name: &str| -> Value {
             serde_json::from_slice(&fs::read(file(&self.input, s(&case, name))).unwrap()).unwrap()
         };
@@ -113,9 +148,14 @@ impl Gallery {
                 Target::Steam(id) => {
                     Game::parse(*id, &json("details"), &json("ratings")).map(Data::Game)
                 }
-                Target::Github(repo) => {
-                    Repository::parse(repo, &json("details"), &case["issue"]).map(Data::Github)
+                Target::SteamTag(_) => {
+                    api::TagGames::parse(s(&case, "tag").into(), &json("details"))
+                        .map(Data::SteamTag)
                 }
+                Target::Github(repo) if repo.thread.is_some() => {
+                    api::Thread::parse(repo, &case["issue"]).map(Data::GithubThread)
+                }
+                Target::Github(repo) => Repository::parse(repo, &json("details")).map(Data::Github),
                 Target::Dictionary { term, .. } => {
                     api::definitions(term, &json("details")).map(Data::Word)
                 }
@@ -165,8 +205,10 @@ impl Gallery {
                     )
                     .unwrap(),
                 )
-            } else {
+            } else if case["screen"] == "photos" || files::valid(s(image, "src")) {
                 Key::Image(s(image, "src").into(), None, size)
+            } else {
+                Key::Artwork(s(image, "src").into(), size)
             };
             let bytes = fs::read(file(&self.input, s(image, "file"))).unwrap();
             let (image, _) = decode(&bytes, size).unwrap().remove(0);
@@ -214,6 +256,12 @@ impl eframe::App for Gallery {
         if let Some(point) = self
             .cases
             .get(self.page)
+            .filter(|case| {
+                !matches!(
+                    s(case, "screen"),
+                    "settings" | "soundboard" | "profile" | "themes"
+                )
+            })
             .and_then(|case| case["click"].as_array())
         {
             let pos = eg::pos2(
@@ -246,20 +294,34 @@ impl eframe::App for Gallery {
             self.write_png(&image, ctx.pixels_per_point());
             self.page += 1;
             self.frame = 0;
+            self.capturing = false;
         }
         if self.page >= self.cases.len() {
             ctx.send_viewport_cmd(eg::ViewportCommand::Close);
             return;
         }
         let case = &self.cases[self.page];
-        let p = if case["light"] == true {
+        let p = if case["screen"] == "themes" && self.frame > 0 {
+            self.app.addons.palette
+        } else if let Some(name) = case["theme"].as_str() {
+            let css = theme::presets()
+                .find(|(key, _)| name == *key)
+                .expect("Example theme")
+                .1;
+            Palette::from_css(css).unwrap_or_default()
+        } else if case["light"] == true {
             Palette::from_css(theme::BUILTINS[1].1).unwrap()
         } else {
             Palette::default()
         };
-        if self.frame == 0 {
+        if self.frame == 0 || case["screen"] == "themes" {
             p.apply(&ctx);
-            self.fixture(&ctx);
+        }
+        if self.frame == 0 {
+            if case["screen"] == "themes" {
+                self.app.addons.example_themes(p);
+            }
+            self.fixture(&ctx, p);
         }
         let case = &self.cases[self.page];
         let m = json!({"id":100+self.page,"user_id":12+self.page,"username":case["author"],"created_at":"2026-01-01 19:45:00",
@@ -268,6 +330,21 @@ impl eframe::App for Gallery {
         eg::CentralPanel::default()
             .frame(eg::Frame::new().fill(p.bg).inner_margin(20))
             .show_inside(root, |ui| {
+                if let Some(settings) = self.settings.as_mut() {
+                    settings.show_options(&ctx, p);
+                    self.bounds = ctx.content_rect().size();
+                    return;
+                }
+                if case["screen"] == "profile" {
+                    self.app.profile_dialog(&ctx, p);
+                    self.bounds = ctx.content_rect().size();
+                    return;
+                }
+                if case["screen"] == "themes" {
+                    self.app.addons.show(&ctx);
+                    self.bounds = ctx.content_rect().size();
+                    return;
+                }
                 if case["screen"] == "whats-new" {
                     self.news.show(&ctx, p, true);
                     self.bounds = ctx.content_rect().size();
@@ -278,7 +355,7 @@ impl eframe::App for Gallery {
                     self.bounds = ctx.content_rect().size();
                     return;
                 }
-                if case["folder"].is_string() {
+                if case["folder"].is_string() || case["screen"] == "soundboard" {
                     self.app.show_board(&ctx, p);
                     self.bounds = ctx.content_rect().size();
                     return;
@@ -303,7 +380,9 @@ impl eframe::App for Gallery {
                         case["link"].as_str().unwrap_or("connected"),
                     ),
                     "effects" | "input-mode" | "soundcheck" | "soundcheck-results" => {
-                        self.app.voice_page(&mut row, p)
+                        let refresh = !self.app.devices.in_soundcheck()
+                            && row.horizontal(|ui| self.app.voice_tabs(ui, p)).inner;
+                        self.app.voice_page(&mut row, p, refresh)
                     }
                     "mic-capture" => crate::call_ui::example_soundcheck(&mut row, p),
                     "startup" => crate::desktop::example_startup(&mut row, p),
@@ -329,7 +408,14 @@ impl eframe::App for Gallery {
                 }
             });
         self.frame += 1;
-        if self.frame == 6 {
+        // Overlay settings share the asynchronously decoded sign-in illustration.
+        // Take the screenshot only once it has actually been painted.
+        let loading = self
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.active.art.loading());
+        if self.frame >= 6 && !loading && !self.capturing {
+            self.capturing = true;
             ctx.send_viewport_cmd(eg::ViewportCommand::Screenshot(Default::default()));
         }
         assert!(self.frame < 240, "Framebuffer capture timed out");
@@ -346,7 +432,22 @@ pub(crate) fn capture() -> eframe::Result {
     let high_resolution = cases
         .first()
         .is_some_and(|v| v["screen"] == "mic-capture" && v["large"] == true);
-    let viewport = if high_resolution {
+    let compact = std::env::args_os().nth(4).is_some_and(|v| v == "--compact")
+        || cases.first().is_some_and(|v| v["compact"] == true);
+    let viewport = if compact {
+        [520., 480.]
+    } else if cases.first().is_some_and(|v| v["screen"] == "settings") {
+        [990., 756.]
+    } else if cases.first().is_some_and(|v| v["screen"] == "soundboard") {
+        [864., 730.]
+    } else if cases.first().is_some_and(|v| v["screen"] == "profile") {
+        [504., 750.]
+    } else if cases
+        .first()
+        .is_some_and(|v| v["screen"] == "themes" && v["compact"] != true)
+    {
+        [832., 746.]
+    } else if high_resolution {
         [1120., 660.]
     } else if cases
         .first()
@@ -360,18 +461,26 @@ pub(crate) fn capture() -> eframe::Result {
         )
     }) {
         [672., 760.]
-    } else if cases.first().is_some_and(|v| v["compact"] == true) {
-        [520., 480.]
     } else {
         [672., 600.]
     };
+    let root = std::env::temp_dir().join(format!(
+        "haven-examples-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).expect("Empty example settings");
+    STORAGE.set(root.clone()).unwrap();
     let app = App {
         connected: true,
         active: json!({"name":"Examples","code":"examples"}),
         identity: json!({"id":1}),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "Haven · Link examples",
         eframe::NativeOptions {
             viewport: eg::ViewportBuilder::default()
@@ -389,16 +498,20 @@ pub(crate) fn capture() -> eframe::Result {
             crate::emoji::preload(&cc.egui_ctx);
             Ok(Box::new(Gallery {
                 app,
+                settings: None,
                 news: Default::default(),
                 cases,
                 input,
                 output,
                 page: 0,
                 frame: 0,
+                capturing: false,
                 bounds: eg::Vec2::ZERO,
             }))
         }),
-    )
+    );
+    let _ = fs::remove_dir(root);
+    result
 }
 
 /// Invoked explicitly by a developer. Never run this in CI or on startup.
@@ -415,7 +528,25 @@ pub(crate) fn check_sources() {
     };
     let cases = [
         ("Steam", Query::Game(413150)),
+        (
+            "Steam Tags",
+            Query::SteamTag(links::SteamTag::Name("english", "City Builder".into())),
+        ),
         ("GitHub", Query::Repo(project.clone())),
+        (
+            "Issue",
+            Query::Repo(links::Repo {
+                slug: project.slug.clone(),
+                thread: Some((false, 154391)),
+            }),
+        ),
+        (
+            "PR",
+            Query::Repo(links::Repo {
+                slug: project.slug.clone(),
+                thread: Some((true, 123745)),
+            }),
+        ),
         ("README", Query::Readme(project.slug)),
         (
             "TikTok",
@@ -430,7 +561,11 @@ pub(crate) fn check_sources() {
         ("MusicBrainz", Query::Tracks(album.id)),
         ("Workshop", Query::Workshop(1752701943)),
     ];
+    let only = std::env::args().skip(2).collect::<Vec<_>>();
     for (name, query) in cases {
+        if !only.is_empty() && !only.iter().any(|wanted| wanted.eq_ignore_ascii_case(name)) {
+            continue;
+        }
         let summary = match query.fetch() {
             Ok(Data::Game(g)) => format!(
                 "price={} score={} images={} originals={}",
@@ -439,7 +574,13 @@ pub(crate) fn check_sources() {
                 g.gallery.len(),
                 g.originals.len()
             ),
+            Ok(Data::SteamTag(tag)) => format!(
+                "games={} covers={}",
+                tag.games.len(),
+                tag.games.iter().filter(|g| g.cover.is_some()).count()
+            ),
             Ok(Data::Github(g)) => format!("topics={} stars={}", g.tags.len(), g.stars > 0),
+            Ok(Data::GithubThread(t)) => format!("state={} comments={}", t.state, t.comments),
             Ok(Data::Readme(body)) => format!("characters={}", body.chars().count()),
             Ok(Data::TikTok(v)) => format!(
                 "poster={} caption={}",

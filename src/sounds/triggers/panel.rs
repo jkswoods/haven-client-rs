@@ -19,15 +19,6 @@ enum Action {
 }
 
 impl Triggers {
-    pub(in crate::sounds) fn height(&self, available: f32) -> f32 {
-        let rows = if self.draft.is_some() {
-            0
-        } else {
-            self.book.rules.len().saturating_sub(3)
-        };
-        let base = if self.draft.is_some() { 408. } else { 335. };
-        available.min(base + rows as f32 * 62.)
-    }
     pub(in crate::sounds) fn back(&mut self) -> bool {
         if self.draft.is_none() && self.remove.is_none() {
             return false;

@@ -1,7 +1,8 @@
 //! The guide is part of the signed build and is available offline. Only the
 //! real desktop entry point records a launch, never the updater's health check,
 //! a plugin worker or the example renderer.
-use super::{settings::region, *};
+use super::*;
+use crate::widgets::dialog::region;
 use semver::Version;
 use std::path::Path;
 

@@ -1,0 +1,24 @@
+/**
+ * @name Meadow
+ * @description Soft mint with evergreen accents
+ * @haven-theme-api 1
+ */
+:root {
+  --bg-primary: #f2fbf3;
+  --bg-secondary: #e2f4e6;
+  --bg-tertiary: #cce9d4;
+  --bg-card: #fbfffc;
+  --bg-input: #e4f3ea;
+  --bg-hover: #d9efdf;
+  --bg-active: #bfeacf;
+  --text-primary: #102f22;
+  --text-secondary: #304f3e;
+  --text-muted: #466955;
+  --accent: #09643b;
+  --accent-text: #ffffff;
+  --text-link: #04623e;
+  --border: #c9e6cf;
+  --success: #11653b;
+  --danger: #b31d43;
+  --radius: 10px;
+}

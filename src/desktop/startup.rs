@@ -1,10 +1,6 @@
 //! The OS registration is the only source of truth. No Haven account, token,
 //! server address or session flags belong in a login item.
-use crate::{
-    eg,
-    theme::{bold, Palette},
-    widgets as w,
-};
+use crate::{eg, theme::Palette, widgets as w};
 
 #[cfg(target_os = "linux")]
 #[path = "startup/linux.rs"]
@@ -43,6 +39,10 @@ pub(super) struct Startup {
 }
 impl Startup {
     pub(super) fn page(&mut self, ui: &mut eg::Ui, p: Palette) {
+        #[cfg(feature = "preview-examples")]
+        if crate::media::examples::STORAGE.get().is_some() {
+            return self.show(ui, p, || Ok(Status::Off), |_| Ok(()));
+        }
         self.show(ui, p, platform::read, platform::set);
     }
 
@@ -63,15 +63,16 @@ impl Startup {
         self.focused = focused;
         let state = *self.state.get_or_insert_with(&read);
         let mut change = None;
-        w::dim(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        w::dialog::group(ui, p, |ui| {
             let mut enabled = state == Ok(Status::On);
             #[cfg(target_os = "macos")]
             let pending = state == Ok(Status::NeedsApproval);
             #[cfg(not(target_os = "macos"))]
             let pending = false;
-            let toggle = eg::Checkbox::new(&mut enabled, bold("Start at login", 15.).color(p.text));
-            if w::hand(ui.add_enabled(state.is_ok() && !pending, toggle)).changed() {
+            let toggle = ui.add_enabled_ui(state.is_ok() && !pending, |ui| {
+                w::dialog::switch(ui, p, &mut enabled, "Start at login")
+            });
+            if toggle.inner.changed() {
                 change = Some(enabled);
             }
             match state {
@@ -84,11 +85,17 @@ impl Startup {
                 }
                 #[cfg(target_os = "macos")]
                 Ok(Status::Unlisted) => {
-                    ui.colored_label(p.secondary, "Ask macOS to open Haven Native when you sign in.");
+                    ui.colored_label(
+                        p.secondary,
+                        "Ask macOS to open Haven Native when you sign in.",
+                    );
                 }
                 #[cfg(target_os = "macos")]
                 Ok(Status::NeedsApproval) => {
-                    ui.colored_label(p.secondary, "Allow Haven Native in Login Items to finish setup.");
+                    ui.colored_label(
+                        p.secondary,
+                        "Allow Haven Native in Login Items to finish setup.",
+                    );
                     ui.horizontal_wrapped(|ui| {
                         if w::hand(ui.button("Open Login Items")).clicked() {
                             platform::open_settings();
@@ -106,10 +113,16 @@ impl Startup {
                     }
                 }
                 Ok(Status::On | Status::Off) => {
-                    ui.colored_label(p.secondary, "Open Haven Native when you sign in to this computer.");
+                    ui.colored_label(
+                        p.secondary,
+                        "Open Haven Native when you sign in to this computer.",
+                    );
                     #[cfg(target_os = "windows")]
                     if enabled {
-                        ui.colored_label(p.muted, "Windows can pause this in Settings → Apps → Startup.");
+                        ui.colored_label(
+                            p.muted,
+                            "Windows can pause this in Settings → Apps → Startup.",
+                        );
                     }
                 }
             }
@@ -156,7 +169,7 @@ mod platform {
 #[cfg(feature = "preview-examples")]
 pub(crate) fn example(ui: &mut eg::Ui, p: Palette) {
     // Screenshots must never read or change a real login registration.
-    ui.label(bold("Startup & updates", 22.).color(p.text));
+    ui.label(crate::theme::bold("Startup & updates", 22.).color(p.text));
     ui.add_space(9.);
     Startup::default().show(ui, p, || Ok(Status::Off), |_| Ok(()));
     ui.add_space(12.);

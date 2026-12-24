@@ -4,32 +4,7 @@ use super::{
     platform::{Binding, Gesture, Screen, Shortcuts},
     *,
 };
-use crate::SessionId;
-
-const WHEEL_TITLE: &str = "Haven · Soundboard";
-
-#[cfg(target_os = "windows")]
-fn transparent_background() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetWindowLongW, GetWindowThreadProcessId, SetLayeredWindowAttributes,
-        GWL_EXSTYLE, LWA_COLORKEY, WS_EX_LAYERED,
-    };
-    // Click-through winit windows are layered. Some Windows GL drivers present
-    // clear pixels as opaque black. Reserve pure black for the empty pixels
-    // outside the wheel and chips. The wheel itself uses opaque navy surfaces.
-    let title: Vec<u16> = WHEEL_TITLE.encode_utf16().chain([0]).collect();
-    let mut pid = 0;
-    // SAFETY: the title is NUL terminated. Only operate on our own layered
-    // viewport while it exists on the UI thread. Win32 owns the window handle.
-    unsafe {
-        let window = FindWindowW(std::ptr::null(), title.as_ptr());
-        !window.is_null()
-            && GetWindowThreadProcessId(window, &mut pid) != 0
-            && pid == std::process::id()
-            && GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0
-            && SetLayeredWindowAttributes(window, 0, 255, LWA_COLORKEY) != 0
-    }
-}
+use crate::{game::OverlayWindow, SessionId};
 
 #[derive(PartialEq, Eq, Clone)]
 struct Route {
@@ -137,8 +112,6 @@ impl Aim {
     }
 }
 struct Hud {
-    #[cfg(target_os = "windows")]
-    keyed: bool,
     aim: Aim,
     page: Page,
     dwell: Option<(usize, Instant)>,
@@ -163,8 +136,6 @@ impl Hud {
         let top = eg::Pos2::ZERO + centre.to_vec2() / dpi - extent * 0.5;
         let aim = Aim::new(screen.pointer, centre, 214. * 0.39 * factor * dpi);
         Self {
-            #[cfg(target_os = "windows")]
-            keyed: false,
             aim,
             page: Page::default(),
             dwell: None,
@@ -230,202 +201,168 @@ impl Hud {
         self.toast = Some((Instant::now(), text.into(), ok));
     }
     fn draw(&mut self, ctx: &eg::Context, app: &App, private: bool) {
-        let builder = eg::ViewportBuilder::default()
-            .with_title(WHEEL_TITLE)
-            .with_decorations(false)
-            .with_active(false)
-            .with_resizable(false)
-            .with_transparent(true)
-            .with_always_on_top()
-            .with_taskbar(false)
-            .with_mouse_passthrough(true)
-            .with_position(self.top)
-            .with_inner_size(self.extent);
-        ctx.show_viewport_immediate(
-            eg::ViewportId::from_hash_of("haven-game-wheel"),
-            builder,
-            |root, class| {
-                let ctx = &root.ctx().clone();
-                if class != eg::ViewportClass::Immediate {
-                    return;
-                }
-                if !self.drawn {
-                    #[cfg(target_os = "macos")]
-                    crate::game::prepare_window(WHEEL_TITLE);
-                    ctx.send_viewport_cmd(eg::ViewportCommand::MousePassthrough(true));
-                    ctx.send_viewport_cmd(eg::ViewportCommand::OuterPosition(self.top));
-                }
-                #[cfg(target_os = "windows")]
-                if !self.keyed {
-                    self.keyed = transparent_background();
-                }
-                let p = Palette::default();
-                eg::CentralPanel::default()
-                    .frame(eg::Frame::NONE)
-                    .show_inside(root, |ui| {
-                        let rect = ui.max_rect();
-                        let c = rect.center();
-                        let unit = (rect.width() / 530.).min(rect.height() / 565.);
-                        let chip = |y: f32, icon: char, caption: &str, tint: C| {
-                            let draw = ui.painter();
-                            let font = eg::FontId::new(
-                                14. * unit,
-                                eg::FontFamily::Name("Semibold".into()),
-                            );
-                            let mut job = eg::text::LayoutJob::simple_singleline(
-                                caption.into(),
-                                font,
-                                p.text,
-                            );
-                            job.wrap.max_width = rect.width() - 84. * unit;
-                            job.wrap.max_rows = 1;
-                            job.wrap.overflow_character = Some('…');
-                            let line = draw.layout_job(job);
-                            let bounds = eg::Rect::from_center_size(
-                                c + eg::vec2(0., y * unit),
-                                eg::vec2(line.size().x + 60. * unit, 36. * unit),
-                            );
-                            draw.rect_filled(
-                                bounds,
-                                20,
-                                C::from_rgba_unmultiplied(13, 18, 30, 245),
-                            );
-                            draw.rect_stroke(
-                                bounds,
-                                20,
-                                eg::Stroke::new(1_f32, tint.gamma_multiply(0.56)),
-                                eg::StrokeKind::Inside,
-                            );
-                            w::icon(
-                                draw,
-                                bounds.left_center() + eg::vec2(20. * unit, 0.),
-                                icon,
-                                17. * unit,
-                                tint,
-                            );
-                            draw.galley(
-                                bounds.left_center() + eg::vec2(37. * unit, -line.size().y * 0.5),
-                                line,
-                                p.text,
-                            );
-                            bounds.left_center() + eg::vec2(20. * unit, 0.)
-                        };
-                        if let Some((start, text, ok)) = &self.toast {
-                            let destination = chip(
-                                175.,
-                                if *ok { i::AUDIO_LINES } else { i::VOLUME_X },
-                                text,
-                                if *ok { p.accent } else { p.secondary },
-                            );
-                            if *ok
-                                && app.board.playing()
-                                && start.elapsed().as_secs_f32() < crate::motion::TRAVEL
-                            {
-                                let items = self.page.items(&app.board);
-                                radial::Wheel {
-                                    deck: &app.board,
-                                    items: &items,
-                                    caption: self.page.caption(&app.board),
-                                    live: true,
-                                    hover: self.aim.choice,
-                                    selected: None,
-                                    pointer: None,
-                                    theme: p,
-                                }
-                                .fold(
-                                    ctx,
-                                    c,
-                                    214. * unit,
-                                    destination,
-                                    *start,
-                                );
+        OverlayWindow::Wheel.show(ctx, Some(self.top), self.extent, |root| {
+            let ctx = &root.ctx().clone();
+            if !self.drawn {
+                ctx.send_viewport_cmd(eg::ViewportCommand::OuterPosition(self.top));
+            }
+            let p = Palette::default();
+            eg::CentralPanel::default()
+                .frame(eg::Frame::NONE)
+                .show_inside(root, |ui| {
+                    let rect = ui.max_rect();
+                    let c = rect.center();
+                    let unit = (rect.width() / 530.).min(rect.height() / 565.);
+                    let chip = |y: f32, icon: char, caption: &str, tint: C| {
+                        let draw = ui.painter();
+                        let font =
+                            eg::FontId::new(14. * unit, eg::FontFamily::Name("Semibold".into()));
+                        let mut job =
+                            eg::text::LayoutJob::simple_singleline(caption.into(), font, p.text);
+                        job.wrap.max_width = rect.width() - 84. * unit;
+                        job.wrap.max_rows = 1;
+                        job.wrap.overflow_character = Some('…');
+                        let line = draw.layout_job(job);
+                        let bounds = eg::Rect::from_center_size(
+                            c + eg::vec2(0., y * unit),
+                            eg::vec2(line.size().x + 60. * unit, 36. * unit),
+                        );
+                        draw.rect_filled(bounds, 20, C::from_rgba_unmultiplied(13, 18, 30, 245));
+                        draw.rect_stroke(
+                            bounds,
+                            20,
+                            eg::Stroke::new(1_f32, tint.gamma_multiply(0.56)),
+                            eg::StrokeKind::Inside,
+                        );
+                        w::icon(
+                            draw,
+                            bounds.left_center() + eg::vec2(20. * unit, 0.),
+                            icon,
+                            17. * unit,
+                            tint,
+                        );
+                        draw.galley(
+                            bounds.left_center() + eg::vec2(37. * unit, -line.size().y * 0.5),
+                            line,
+                            p.text,
+                        );
+                        bounds.left_center() + eg::vec2(20. * unit, 0.)
+                    };
+                    if let Some((start, text, ok)) = &self.toast {
+                        let destination = chip(
+                            175.,
+                            if *ok { i::AUDIO_LINES } else { i::VOLUME_X },
+                            text,
+                            if *ok { p.accent } else { p.secondary },
+                        );
+                        if *ok
+                            && app.board.playing()
+                            && start.elapsed().as_secs_f32() < crate::motion::TRAVEL
+                        {
+                            let items = self.page.items(&app.board);
+                            radial::Wheel {
+                                deck: &app.board,
+                                items: &items,
+                                caption: self.page.caption(&app.board),
+                                live: true,
+                                hover: self.aim.choice,
+                                selected: None,
+                                pointer: None,
+                                theme: p,
                             }
-                            return;
-                        }
-                        let muted = self.blocked;
-                        if private {
-                            chip(
-                                -249.,
-                                i::HEADPHONES,
-                                "Practice  ·  Only you can hear this",
-                                p.link,
-                            );
-                        } else if muted {
-                            chip(
-                                -249.,
-                                i::MIC_OFF,
-                                "Sharing paused  ·  Release to cancel",
-                                p.danger,
-                            );
-                        } else if let Some(call) = &app.call {
-                            chip(
-                                -249.,
-                                i::RADIO,
-                                &format!("Voice  ·  {}", crate::chat::preview(&call.name, 35)),
-                                p.accent,
+                            .fold(
+                                ctx,
+                                c,
+                                214. * unit,
+                                destination,
+                                *start,
                             );
                         }
-                        let items = self.page.items(&app.board);
-                        let wheel = radial::Wheel {
-                            deck: &app.board,
-                            items: &items,
-                            caption: self.page.caption(&app.board),
-                            live: true,
-                            hover: self.aim.choice,
-                            selected: None,
-                            pointer: Some(self.aim.delta),
-                            theme: p,
-                        };
-                        let t = crate::motion::progress(ctx, self.began, crate::motion::TAP);
-                        wheel.paint(ui, c, 214. * unit * (0.94 + 0.06 * crate::motion::ease(t)));
-                        let aim = &self.aim;
-                        let selected = aim.choice.and_then(|n| items[n].as_ref());
-                        let ready = selected
-                            .and_then(Item::sound)
-                            .and_then(|id| app.board.audio(id))
-                            .is_some();
-                        let hint = if aim.choice.is_none() {
-                            if self.page.nested() && self.numbers {
-                                if items[COUNT - 2] == Some(Item::More) {
-                                    "7 next page    ·    8 back    ·    Release to cancel"
-                                } else {
-                                    "8 back    ·    Release to cancel"
-                                }
-                            } else if aim.keyed {
-                                "Press 1–8 to choose    ·    Release to cancel"
-                            } else if self.numbers_busy {
-                                "Number keys busy    ·    Move to choose"
-                            } else if self.numbers {
-                                "Move or press 1–8    ·    0 stops    ·    Release to cancel"
+                        return;
+                    }
+                    let muted = self.blocked;
+                    if private {
+                        chip(
+                            -249.,
+                            i::HEADPHONES,
+                            "Practice  ·  Only you can hear this",
+                            p.link,
+                        );
+                    } else if muted {
+                        chip(
+                            -249.,
+                            i::MIC_OFF,
+                            "Sharing paused  ·  Release to cancel",
+                            p.danger,
+                        );
+                    } else if let Some(call) = &app.call {
+                        chip(
+                            -249.,
+                            i::RADIO,
+                            &format!("Voice  ·  {}", crate::chat::preview(&call.name, 35)),
+                            p.accent,
+                        );
+                    }
+                    let items = self.page.items(&app.board);
+                    let wheel = radial::Wheel {
+                        deck: &app.board,
+                        items: &items,
+                        caption: self.page.caption(&app.board),
+                        live: true,
+                        hover: self.aim.choice,
+                        selected: None,
+                        pointer: Some(self.aim.delta),
+                        theme: p,
+                    };
+                    let t = crate::motion::progress(ctx, self.began, crate::motion::TAP);
+                    wheel.paint(ui, c, 214. * unit * (0.94 + 0.06 * crate::motion::ease(t)));
+                    let aim = &self.aim;
+                    let selected = aim.choice.and_then(|n| items[n].as_ref());
+                    let ready = selected
+                        .and_then(Item::sound)
+                        .and_then(|id| app.board.audio(id))
+                        .is_some();
+                    let hint = if aim.choice.is_none() {
+                        if self.page.nested() && self.numbers {
+                            if items[COUNT - 2] == Some(Item::More) {
+                                "7 next page    ·    8 back    ·    Release to cancel"
                             } else {
-                                "Move to choose    ·    Release here to cancel"
+                                "8 back    ·    Release to cancel"
                             }
-                        } else if selected.is_some_and(|item| item.sound().is_none()) {
-                            "Keep pointing to open    ·    Release to cancel"
-                        } else if !ready {
-                            if selected.and_then(Item::sound).is_some_and(|id| {
-                                matches!(app.board.sample(id), None | Some(Sample::Loading(_)))
-                            }) {
-                                "Loading sound…    ·    Release to cancel"
-                            } else {
-                                "Sound unavailable    ·    Release to cancel"
-                            }
-                        } else if !private && muted {
-                            "Release and try again when unmuted"
                         } else if aim.keyed {
-                            if self.escape {
-                                "Release to play    ·    Esc cancels"
-                            } else {
-                                "Release to play    ·    Repeat number to cancel"
-                            }
+                            "Press 1–8 to choose    ·    Release to cancel"
+                        } else if self.numbers_busy {
+                            "Number keys busy    ·    Move to choose"
+                        } else if self.numbers {
+                            "Move or press 1–8    ·    0 stops    ·    Release to cancel"
                         } else {
-                            "Release to play    ·    Move back to centre to cancel"
-                        };
-                        chip(249., i::KEYBOARD, hint, p.secondary);
-                        self.drawn = true;
-                    });
-            },
-        );
+                            "Move to choose    ·    Release here to cancel"
+                        }
+                    } else if selected.is_some_and(|item| item.sound().is_none()) {
+                        "Keep pointing to open    ·    Release to cancel"
+                    } else if !ready {
+                        if selected.and_then(Item::sound).is_some_and(|id| {
+                            matches!(app.board.sample(id), None | Some(Sample::Loading(_)))
+                        }) {
+                            "Loading sound…    ·    Release to cancel"
+                        } else {
+                            "Sound unavailable    ·    Release to cancel"
+                        }
+                    } else if !private && muted {
+                        "Release and try again when unmuted"
+                    } else if aim.keyed {
+                        if self.escape {
+                            "Release to play    ·    Esc cancels"
+                        } else {
+                            "Release to play    ·    Repeat number to cancel"
+                        }
+                    } else {
+                        "Release to play    ·    Move back to centre to cancel"
+                    };
+                    chip(249., i::KEYBOARD, hint, p.secondary);
+                    self.drawn = true;
+                });
+        });
         let folding = self.toast.as_ref().is_some_and(|(start, _, ok)| {
             *ok && start.elapsed().as_secs_f32() < crate::motion::TRAVEL
         }) && !crate::motion::reduced(ctx);

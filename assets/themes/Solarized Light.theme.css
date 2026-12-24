@@ -1,0 +1,24 @@
+/**
+ * @name Solarized Light
+ * @description Cream, cobalt and ochre
+ * @haven-theme-api 1
+ */
+:root {
+  --bg-primary: #fdf6e3;
+  --bg-secondary: #f4eedc;
+  --bg-tertiary: #eee8d5;
+  --bg-card: #fffbee;
+  --bg-input: #f3edd9;
+  --bg-hover: #e7e1ce;
+  --bg-active: #d9e7de;
+  --text-primary: #183846;
+  --text-secondary: #36565c;
+  --text-muted: #506366;
+  --accent: #955400;
+  --accent-text: #fdf6e3;
+  --text-link: #085f9c;
+  --border: #d7ceba;
+  --success: #4f6805;
+  --danger: #b02535;
+  --radius: 5px;
+}

@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod runtime;
+mod themes;
 mod ui;
 use crate::{configuration, s, theme::Palette, App};
 use catalog::{Item, Kind, Layout, Origin};
@@ -41,6 +42,7 @@ pub struct Manager {
     pub open: bool,
     pub plugins: bool,
     pub search: String,
+    filter: themes::Filter,
     prefs: Preferences,
     host: String,
     path: PathBuf,
@@ -48,6 +50,7 @@ pub struct Manager {
     tx: Option<mpsc::Sender<Loaded>>,
     rx: Option<mpsc::Receiver<Loaded>>,
     loading: BTreeSet<String>,
+    loading_theme: Option<String>,
     scripts: BTreeMap<String, Process>,
     pub notice: String,
     pub draft: String,
@@ -78,6 +81,7 @@ impl Manager {
         self.layout = Layout::Standard;
         self.palette = Palette::default();
         self.loading.clear();
+        self.loading_theme = None;
         self.notice.clear();
         self.dirty = true;
         self.items = catalog::local_items();
@@ -102,7 +106,7 @@ impl Manager {
         if self.prefs.safe {
             return;
         }
-        if self.prefs.theme == key
+        if self.prefs.theme == key && self.loading_theme.is_none()
             || self.prefs.layout == key
             || self.prefs.enabled.contains_key(key)
         {
@@ -130,6 +134,9 @@ impl Manager {
         if item.blocked || self.prefs.safe {
             return;
         }
+        if item.kind == Kind::Theme {
+            self.loading_theme = item.source.is_none().then(|| key.to_owned());
+        }
         if item.kind == Kind::Wheel {
             self.prefs.hidden_wheel = !self.prefs.hidden_wheel;
             self.save();
@@ -150,6 +157,9 @@ impl Manager {
                 } {
                     Ok(p) => {
                         self.palette = p;
+                        if let Some(item) = self.items.iter_mut().find(|it| it.key == key) {
+                            item.preview = p;
+                        }
                         self.prefs.theme = key.into();
                         self.save();
                     }
@@ -243,6 +253,18 @@ impl Manager {
                 }
                 Loaded::Source(key, source, restore) => {
                     self.loading.remove(&key);
+                    if self
+                        .items
+                        .iter()
+                        .any(|it| it.key == key && it.kind == Kind::Theme)
+                    {
+                        // An earlier server choice must never replace the palette
+                        // the user picked while waiting for this download.
+                        if self.loading_theme.as_ref() != Some(&key) {
+                            continue;
+                        }
+                        self.loading_theme = None;
+                    }
                     match source {
                         Ok(code) => {
                             if restore

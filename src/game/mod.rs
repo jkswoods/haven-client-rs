@@ -3,11 +3,10 @@
 mod controls;
 mod display;
 pub use controls::{Pin, Return};
-#[cfg(target_os = "macos")]
-pub(crate) use display::prepare_window;
 pub(crate) use display::wheel_screen;
 mod paint;
 mod settings;
+mod window;
 use crate::{
     configuration, eg, flag, people::display as name, sounds::platform::Pointer, voice::Voice, App,
     Value,
@@ -19,8 +18,8 @@ use std::{
     sync::atomic::Ordering::Relaxed,
     time::{Duration, Instant},
 };
+pub(crate) use window::OverlayWindow;
 
-const TITLE: &str = "Haven · In call";
 const LIMIT: usize = 8;
 const ROW: f32 = 39.;
 const WIDTH: f32 = 196.;
@@ -247,7 +246,6 @@ pub struct Overlay {
     last: Option<(Instant, Mode, bool, Instant)>,
     screen: Option<(Display, bool)>,
     panel: controls::Panel,
-    window: Option<eg::Rect>,
 }
 impl Overlay {
     pub fn update(&mut self, ctx: &eg::Context, owner: Option<&mut App>) -> Option<Return> {
@@ -255,7 +253,6 @@ impl Overlay {
             self.failed = self.prefs.as_ref().is_some_and(|p| p.save().is_err());
             self.dirty = false;
         }
-        let previous = self.window.take();
         let Some(app) = owner.filter(|a| {
             a.connected
                 && a.call
@@ -307,7 +304,7 @@ impl Overlay {
                 && !call.screen.choosing()
                 && !call.screen.requesting()
             {
-                self.draw(ctx, app, call, screen, prefs, previous);
+                Self::draw(ctx, app, call, screen, prefs);
             }
         }
         self.panel.show(
@@ -318,15 +315,7 @@ impl Overlay {
             prefs.corner,
         )
     }
-    fn draw(
-        &mut self,
-        ctx: &eg::Context,
-        app: &App,
-        call: &Voice,
-        screen: Display,
-        prefs: Prefs,
-        previous: Option<eg::Rect>,
-    ) {
+    fn draw(ctx: &eg::Context, app: &App, call: &Voice, screen: Display, prefs: Prefs) {
         let mut list = callers(app, call);
         let extra = select(&mut list, prefs);
         if list.is_empty() {
@@ -336,38 +325,13 @@ impl Overlay {
         let Some(bounds) = prefs.place(screen, count, ctx.zoom_factor()) else {
             return;
         };
-        self.window = Some(bounds);
-        let builder = eg::ViewportBuilder::default()
-            .with_title(TITLE)
-            .with_decorations(false)
-            .with_active(false)
-            .with_resizable(false)
-            .with_transparent(true)
-            .with_always_on_top()
-            .with_taskbar(false)
-            .with_mouse_passthrough(true)
-            .with_position(bounds.min)
-            .with_inner_size(bounds.size());
-        ctx.show_viewport_immediate(
-            eg::ViewportId::from_hash_of("haven-call-overlay"),
-            builder,
-            |root, class| {
-                let ctx = &root.ctx().clone();
-                if class != eg::ViewportClass::Immediate {
-                    return;
-                }
-                if previous != Some(bounds) {
-                    #[cfg(target_os = "macos")]
-                    display::prepare_window(TITLE);
-                    ctx.send_viewport_cmd(eg::ViewportCommand::MousePassthrough(true));
-                }
-                eg::CentralPanel::default()
-                    .frame(eg::Frame::NONE)
-                    .show_inside(root, |ui| {
-                        paint::list(ui, ui.max_rect(), app, prefs, &list, extra);
-                    });
-            },
-        );
+        OverlayWindow::Callers.show(ctx, Some(bounds.min), bounds.size(), |root| {
+            eg::CentralPanel::default()
+                .frame(eg::Frame::NONE)
+                .show_inside(root, |ui| {
+                    paint::list(ui, ui.max_rect(), app, prefs, &list, extra);
+                });
+        });
     }
 }
 

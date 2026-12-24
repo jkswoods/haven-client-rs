@@ -590,6 +590,94 @@ impl Editor {
     }
 }
 impl Board {
+    fn choose_source(&mut self, ui: &mut eg::Ui, p: Palette, scope: &Scope<'_>) {
+        let mut pick = false;
+        let mut record = false;
+        let room = ui.available_height();
+        eg::ScrollArea::vertical()
+            .id_salt("choose-sound-source")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let width = ui.available_width() - 9.;
+                ui.set_width(width);
+                ui.add_space(((room - 308.) * 0.36).max(0.));
+                ui.label(bold("Where’s the audio coming from?", 18.));
+                w::dialog::hint(
+                    ui,
+                    p,
+                    "Trim the clip, adjust its volume and preview it privately before uploading.",
+                );
+                ui.add_space(7.);
+                ui.horizontal(|ui| {
+                    let cell = (width - ui.spacing().item_spacing.x) * 0.5;
+                    pick = w::dialog::choice(
+                        ui,
+                        p,
+                        cell,
+                        i::FOLDER_OPEN,
+                        "Choose audio",
+                        "Up to 5 minutes and 32 MiB",
+                    )
+                    .clicked();
+                    let caption = if scope.call.is_some() {
+                        "Mute & record"
+                    } else {
+                        "Record mic"
+                    };
+                    record = ui
+                        .add_enabled_ui(scope.mic.is_some(), |ui| {
+                            w::dialog::choice(
+                                ui,
+                                p,
+                                cell,
+                                i::MIC,
+                                caption,
+                                "Up to 30 seconds with your voice settings",
+                            )
+                        })
+                        .inner
+                        .clicked();
+                });
+                if scope.call.is_some_and(|call| call.audio.deaf.load(Relaxed)) {
+                    w::dialog::hint(ui, p, "Undeafen before recording.");
+                } else if scope.mic.is_none() {
+                    w::dialog::hint(
+                        ui,
+                        p,
+                        "Check Voice settings or finish the other call to record.",
+                    );
+                } else if scope.call.is_some() {
+                    w::dialog::hint(ui, p, "Your mic stays muted in the call until you unmute.");
+                }
+                ui.add_space(4.);
+                w::dialog::hint(
+                    ui,
+                    p,
+                    "Supported files include MP3, WAV, WebM, Ogg, Opus, FLAC and AAC.",
+                );
+                if !self.editor.note.is_empty() {
+                    ui.colored_label(p.danger, &self.editor.note);
+                }
+                ui.add_space(10.);
+                ui.separator();
+                let limit = if self.editor.limit.is_some() {
+                    "Server limit"
+                } else {
+                    "Default upload limit"
+                };
+                ui.label(
+                    bold(format!("{limit}  ·  {} KiB", self.editor.kb()), 13.).color(p.secondary),
+                );
+                w::dialog::hint(ui, p, "Only upload sounds you have permission to share.");
+            });
+        if scope.manage {
+            if pick {
+                self.editor.pick(ui.ctx());
+            } else if record && scope.mic.is_some() {
+                self.record(scope);
+            }
+        }
+    }
     pub(super) fn add_panel(
         &mut self,
         ui: &mut eg::Ui,
@@ -605,8 +693,11 @@ impl Board {
         }
         let width = ui.available_width();
         let busy = self.busy();
-        let mut record = false;
         let reading = self.editor.choosing.is_some();
+        if !busy && !reading && self.editor.cut.is_none() && self.editor.edit.is_none() {
+            self.choose_source(ui, p, scope);
+            return;
+        }
         let kb = self.editor.kb();
         let mut pick = false;
         let mut stop = false;
@@ -618,90 +709,111 @@ impl Board {
         let compact = width < 525.;
         let short = height < 355.;
         let mut mode = self.editor.edit.as_ref().map_or(Mode::Add, |e| e.mode);
-        eg::ScrollArea::vertical().auto_shrink([false,false]).max_height(height).id_salt(("clip-editor",self.editor.editing())).show(ui,|ui|{
-            ui.set_width(width-12.);
-            if short{ui.spacing_mut().item_spacing.y=4.;}
-            ui.add_enabled_ui(!busy&&!reading,|ui|{
-                if let Some(edit)=&mut self.editor.edit{
-                    if edit.target(ui,p,self.editor.cut.as_mut(),scope.manage){
-                        mode=edit.mode;
-                        stop=playing.is_some();
-                        self.editor.note.clear();
-                    }
+        eg::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .max_height(height)
+            .id_salt(("clip-editor", self.editor.editing()))
+            .show(ui, |ui| {
+                ui.set_width(width - 12.);
+                if short {
+                    ui.spacing_mut().item_spacing.y = 4.;
                 }
-                if let Some(cut)=self.editor.cut.as_mut(){
-                    if !short{ui.horizontal(|ui|{
-                        if mode==Mode::Add{
-                            ui.label(bold("Trim recording",16.));
+                ui.add_enabled_ui(!busy && !reading, |ui| {
+                    if let Some(edit) = &mut self.editor.edit {
+                        if edit.target(ui, p, self.editor.cut.as_mut(), scope.manage) {
+                            mode = edit.mode;
+                            stop = playing.is_some();
+                            self.editor.note.clear();
                         }
-                        ui.with_layout(eg::Layout::right_to_left(eg::Align::Center),|ui|{
-                            if mode.names(){pick=w::hand(ui.button("Change file")).clicked();}
-                            if !compact{ui.label(R::new("Drag the ends to trim, or move the selection.").size(13.).color(p.muted));}
-                        });
-                    });}
-                    let (changed,file)=cut.controls(ui,p,kb,playing,short,mode);
-                    pick|=file;
-                    if changed {
-                        stop|=playing.is_some();
-                        self.editor.note.clear();
-                        if let Some(edit)=&mut self.editor.edit{edit.confirm=false;}
                     }
-                    clean=if mode.names(){upload::clean_name(&cut.name)}else{cut.name.clone()};
-                    if clean!=cut.name {
-                        ui.label(R::new(format!("Server name  ·  {clean}")).size(12.).color(p.secondary));
-                    }
-                }else if !reading{
-                    if !short{ui.add_space((height*0.1).min(44.));}
-                    w::dim(p).show(ui,|ui|{
-                        ui.set_width(ui.available_width());
-                        ui.vertical_centered(|ui|{
-                            ui.add_space(10.);
-                            if !short {ui.label(w::glyph(i::AUDIO_LINES,32.,p.accent));}
-                            if let Some(edit)=&self.editor.edit{
-                                ui.label(bold(crate::chat::preview(&edit.original.name,35),18.));
-                                ui.label(R::new(if mode.names(){"Choose replacement audio to repair this sound."}else{"This recording could not be opened."}).color(p.secondary));
-                            }else{
-                                ui.label(bold("Add a sound",20.));
-                                ui.label(R::new("Trim and preview privately before uploading.").color(p.secondary));
-                            }
-                            if mode.names(){
-                                ui.add_space(6.);
-                                if self.editor.edit.is_none() {
-                                    ui.horizontal(|ui| {
-                                        let unit = ((ui.available_width()-10.)/2.).min(165.);
-                                        ui.add_space(((ui.available_width() - 2.*unit - 20.)/2.).max(0.));
-                                        pick = w::labeled(ui,p,i::FOLDER_OPEN,"Choose audio",true,unit,38.).clicked();
-                                        let caption = if scope.call.is_some() {"Mute & record"} else {"Record mic"};
-                                        record = ui.add_enabled_ui(scope.mic.is_some(),|ui| w::labeled(ui,p,i::MIC,caption,false,unit,38.))
-                                            .inner.on_hover_text("Use your selected microphone and voice settings for up to 30 seconds.").clicked();
-                                    });
-                                    let hint = if scope.call.is_some_and(|call| call.audio.deaf.load(Relaxed)) {
-                                        "Undeafen before recording.".to_owned()
-                                    } else if scope.mic.is_none() {
-                                        "Check Voice settings or finish the other call to record.".to_owned()
-                                    } else if scope.call.is_some() {
-                                        "Your mic stays muted in the call until you unmute.".to_owned()
-                                    } else {
-                                        "Record up to 30 seconds using your voice settings.".to_owned()
-                                    };
-                                    ui.label(R::new(hint).size(13.).color(p.secondary));
-                                } else {
-                                    pick=w::labeled(ui,p,i::FOLDER_OPEN,"Choose audio",true,164.,38.).clicked();
+                    if let Some(cut) = self.editor.cut.as_mut() {
+                        if !short {
+                            ui.horizontal(|ui| {
+                                if mode == Mode::Add {
+                                    ui.label(bold("Trim recording", 16.));
                                 }
-                                if !short {ui.label(R::new("MP3, WAV, WebM, Ogg, Opus, FLAC or AAC  ·  Up to 5 min and 32 MiB").size(12.).color(p.muted));}
+                                ui.with_layout(
+                                    eg::Layout::right_to_left(eg::Align::Center),
+                                    |ui| {
+                                        if mode.names() {
+                                            pick = w::hand(ui.button("Change file")).clicked();
+                                        }
+                                        if !compact {
+                                            ui.label(
+                                                R::new(
+                                                    "Drag the ends to trim, or move the selection.",
+                                                )
+                                                .size(13.)
+                                                .color(p.muted),
+                                            );
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                        let (changed, file) = cut.controls(ui, p, kb, playing, short, mode);
+                        pick |= file;
+                        if changed {
+                            stop |= playing.is_some();
+                            self.editor.note.clear();
+                            if let Some(edit) = &mut self.editor.edit {
+                                edit.confirm = false;
                             }
-                            ui.add_space(8.);
+                        }
+                        clean = if mode.names() {
+                            upload::clean_name(&cut.name)
+                        } else {
+                            cut.name.clone()
+                        };
+                        if clean != cut.name {
+                            ui.label(
+                                R::new(format!("Server name  ·  {clean}"))
+                                    .size(12.)
+                                    .color(p.secondary),
+                            );
+                        }
+                    } else if let Some(edit) = self.editor.edit.as_ref().filter(|_| !reading) {
+                        w::dialog::group(ui, p, |ui| {
+                            ui.label(bold(crate::chat::preview(&edit.original.name, 35), 18.));
+                            if mode.names() {
+                                w::dialog::hint(
+                                    ui,
+                                    p,
+                                    "Choose replacement audio to repair this sound.",
+                                );
+                                pick = w::labeled(
+                                    ui,
+                                    p,
+                                    i::FOLDER_OPEN,
+                                    "Choose audio",
+                                    true,
+                                    164.,
+                                    38.,
+                                )
+                                .clicked();
+                            } else {
+                                w::dialog::hint(ui, p, "This recording could not be opened.");
+                            }
+                        });
+                    }
+                });
+                if self.editor.limit.is_none() && mode != Mode::Local && !short {
+                    ui.colored_label(
+                        p.muted,
+                        "Using Haven’s default size limit until the server responds.",
+                    );
+                }
+                if busy || reading {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(if reading {
+                            "Reading audio…"
+                        } else {
+                            "Saving to Haven…"
                         });
                     });
                 }
             });
-            if self.editor.limit.is_none()&&mode!=Mode::Local&&!short{
-                ui.colored_label(p.muted,"Using Haven’s default size limit until the server responds.");
-            }
-            if busy||reading{
-                ui.horizontal(|ui|{ui.spinner();ui.label(if reading{"Reading audio…"}else{"Saving to Haven…"});});
-            }
-        });
         ui.add_space(6.);
         ui.separator();
 
@@ -772,7 +884,7 @@ impl Board {
             if chosen || edit.is_some() {
                 discard = w::hand(ui.add_enabled(
                     !busy,
-                    eg::Button::new(if edit.is_some() { "Back" } else { "Discard" }),
+                    eg::Button::new(if edit.is_some() { "Cancel" } else { "Discard" }),
                 ))
                 .clicked();
             } else {
@@ -836,16 +948,11 @@ impl Board {
         }
         if discard {
             if self.editor.editing() {
-                self.editor.close_edit();
-                self.tab = Tab::Library;
+                self.leave_edit();
             } else {
                 self.editor.cut = None;
                 self.editor.note.clear();
             }
-            return;
-        }
-        if record {
-            self.record(scope);
             return;
         }
         if pick {

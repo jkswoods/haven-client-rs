@@ -215,12 +215,14 @@ impl Updater {
             .clicked();
             ui.add_space(4.);
             ui.separator();
-            w::hand(ui.checkbox(&mut self.policy.automatic, "Check automatically"));
-            w::hand(ui.checkbox(
+            w::dialog::switch(ui, p, &mut self.policy.automatic, "Check automatically");
+            w::dialog::switch(
+                ui,
+                p,
                 &mut self.policy.download,
                 "Download verified releases automatically",
-            ));
-            w::hand(ui.checkbox(&mut self.policy.preview, "Include pre-releases"));
+            );
+            w::dialog::switch(ui, p, &mut self.policy.preview, "Include pre-releases");
         });
         if self.prefs_error {
             ui.colored_label(p.danger, "Couldn’t save these settings.");

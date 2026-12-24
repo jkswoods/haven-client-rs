@@ -56,7 +56,12 @@ pub(super) fn list(
                 eg::StrokeKind::Inside,
             );
         }
-        painter.circle_filled(center, 13.5 * unit, p.bg);
+        let shape = app.avatar_shape(row.user);
+        shape.fill(
+            &painter,
+            eg::Rect::from_center_size(center, eg::Vec2::splat(27. * unit)),
+            p.bg,
+        );
         app.avatar_at(
             ui,
             p,
@@ -66,7 +71,11 @@ pub(super) fn list(
             false,
         );
         if active {
-            painter.circle_stroke(center, 14.5 * unit, eg::Stroke::new(2.1 * unit, mint));
+            shape.outline(
+                &painter,
+                eg::Rect::from_center_size(center, eg::Vec2::splat(29. * unit)),
+                eg::Stroke::new(2.1 * unit, mint),
+            );
         }
         if prefs.names {
             let mut job = eg::text::LayoutJob::simple_singleline(

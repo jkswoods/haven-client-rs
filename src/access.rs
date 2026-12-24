@@ -242,7 +242,9 @@ fn validate(host: &str, slot: &Slot) -> Result<Value, &'static str> {
         }
     };
     let mut auth = json!({"user":{"id":saved.id,"username":saved.username,
-        "displayName":info["displayName"],"avatar":info["avatar"],"status":info["status"],"statusText":info["statusText"],
+        "displayName":info["displayName"],"avatar":info["avatar"],
+        "avatarShape":info.get("avatarShape").filter(|v|v.is_string()).unwrap_or(&info["avatar_shape"]),
+        "status":info["status"],"statusText":info["statusText"],
         "e2ePassphrase":saved.separate_dm_key,"isAdmin":saved.admin}});
     auth["token"] = Value::String(std::mem::take(&mut saved.token));
     Ok(auth)

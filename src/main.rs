@@ -47,6 +47,10 @@ fn configuration() -> std::path::PathBuf {
 }
 #[cfg(not(test))]
 fn configuration() -> std::path::PathBuf {
+    #[cfg(feature = "preview-examples")]
+    if let Some(root) = media::examples::STORAGE.get() {
+        return root.clone();
+    }
     directories::ProjectDirs::from("org", "HavenClient", "Haven Native")
         .unwrap()
         .config_dir()
@@ -554,7 +558,7 @@ fn main() -> eframe::Result {
             viewport: eg::ViewportBuilder::default()
                 // Glow picks one GL configuration for the main window and every
                 // overlay. Ask for alpha before the first surface is created.
-                // Windows uses a layered, colour-keyed wheel instead of requiring
+                // Windows uses layered, colour-keyed overlays instead of requiring
                 // WGL_TRANSPARENT_ARB support from the display driver.
                 .with_transparent(!cfg!(target_os = "windows"))
                 .with_inner_size([1260., 810.])

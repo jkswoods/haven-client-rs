@@ -1,4 +1,94 @@
 use super::*;
+use crate::widgets::dialog::harness::Dialog;
+
+#[test]
+fn wheel_controls_fit_during_playback_and_the_editor_returns_to_its_folder() {
+    for size in [eg::vec2(520., 480.), eg::vec2(1024., 768.)] {
+        let mut app = App {
+            board: board(&["Reactions - Laugh", "Bell"]),
+            ..Default::default()
+        };
+        let b = &mut app.board;
+        let pcm = decode(
+            include_bytes!("../../../tests/sound/note.ogg").to_vec(),
+            "note.ogg",
+        )
+        .unwrap();
+        b.cache
+            .insert(b.list[0].path.clone(), Sample::Ready(Audio::decode(pcm)));
+        b.open_list();
+        b.tab = Tab::Wheel;
+        b.wheel_navigate(&Item::Folder("Reactions".into()));
+        b.select(0);
+        b.playback = Some((0, Instant::now(), 8., true));
+        let mut dialog = Dialog::new(app, size, App::show_board);
+        let compact = size.x < 600.;
+        assert!(dialog.visible(if compact {
+            "Preview"
+        } else {
+            "Private preview"
+        }));
+        assert!(dialog.visible(if compact { "Play" } else { "Play to voice" }));
+        dialog.click(&i::SQUARE_STOP.to_string());
+        assert!(!dialog.item.board.playing());
+        dialog.click(&i::PENCIL.to_string());
+        assert_eq!(dialog.item.board.tab, Tab::Add);
+        assert!(dialog.item.board.editor.personal());
+        dialog.click("Cancel");
+        let board = &dialog.item.board;
+        assert_eq!(board.tab, Tab::Wheel);
+        assert!(board.folders.page.nested());
+        assert_eq!(board.selected, Some(0));
+        assert!(!board.playing() && !board.busy() && board.prefs.edits.is_empty());
+    }
+}
+
+#[test]
+fn compact_library_keeps_play_available_and_management_follows_live_rights() {
+    for size in [eg::vec2(520., 480.), eg::vec2(1024., 768.)] {
+        let mut app = App {
+            board: board(&[
+                "Games - Ready",
+                "Jingles - Fanfare",
+                "Reactions - Crowd - Laugh",
+                "Air horn",
+                "Doorbell",
+                "Crickets",
+            ]),
+            identity: serde_json::json!({"id":1, "isAdmin":true}),
+            ..Default::default()
+        };
+        app.board.open_list();
+        let mut dialog = Dialog::new(app, size, App::show_board);
+        let folders =
+            ["Games", "Jingles", "Reactions"].map(|label| dialog.matches(label)[0].center().y);
+        assert!(folders.iter().all(|&y| y == folders[0]));
+        assert_eq!(dialog.matches("Play").len(), 3);
+        dialog.click("Reactions");
+        dialog.click("Add sound");
+        assert_eq!(dialog.item.board.tab, Tab::Add);
+        assert!(dialog.visible("Choose audio"));
+        dialog.click(&i::ARROW_LEFT.to_string());
+        assert_eq!(dialog.item.board.folders.path, "Reactions");
+        dialog.click("Add sound");
+        dialog.item.identity["isAdmin"] = false.into();
+        assert!(!dialog.visible("Add sound"));
+        assert_eq!(dialog.item.board.tab, Tab::Library);
+        assert!(!dialog.item.board.manual_pending());
+        dialog.key(eg::Key::F, eg::Modifiers::COMMAND);
+        dialog.type_text("doorbell");
+        assert_eq!(dialog.matches("Play").len(), 1);
+        dialog.click(&i::ELLIPSIS.to_string());
+        assert!(dialog.visible("Move to folder…"));
+        dialog.click("Move to folder…");
+        assert!(dialog.item.board.folders.organizing());
+        dialog.key(eg::Key::Escape, eg::Modifiers::NONE);
+        assert!(!dialog.item.board.folders.organizing());
+        assert_eq!(dialog.item.board.query, "doorbell");
+        assert!(dialog.item.board.open);
+        assert!(!dialog.item.board.manual_pending());
+    }
+}
 
 fn board(names: &[&str]) -> Board {
     let mut b = Board::default();

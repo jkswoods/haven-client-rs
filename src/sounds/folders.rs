@@ -362,6 +362,10 @@ impl Board {
             "Air-horn",
             "Doorbell",
             "Crickets",
+            "Fanfare",
+            "Count me in",
+            "Mission complete",
+            "Time out",
         ]
         .into_iter()
         .enumerate()
@@ -391,6 +395,35 @@ impl Board {
                 self.wheel_navigate(&Item::Folder(folder.to_owned()))
             }
         }
+    }
+
+    pub(crate) fn example_panel(&mut self, panel: &str) {
+        self.editor.limit = Some(upload::DEFAULT_KIB);
+        self.triggers = triggers::Triggers::load("example");
+        self.tab = match panel {
+            "wheel" => Tab::Wheel,
+            "game" => Tab::Game,
+            "triggers" => Tab::Triggers,
+            "trigger-list" | "trigger-setup" => {
+                self.triggers.example(&self.list, panel == "trigger-setup");
+                Tab::Triggers
+            }
+            "add" => Tab::Add,
+            "edit" | "trim" => {
+                self.example_cut(panel == "edit");
+                Tab::Add
+            }
+            "selected" => {
+                self.select(
+                    self.list
+                        .iter()
+                        .position(|clip| clip.name == "Doorbell")
+                        .unwrap(),
+                );
+                Tab::Library
+            }
+            _ => Tab::Library,
+        };
     }
 }
 

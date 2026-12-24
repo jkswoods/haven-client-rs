@@ -161,7 +161,8 @@ impl App {
         };
         self.retry = None;
         self.tx = Some(tx);
-        self.media.start(self.host.clone(), self.token.clone());
+        self.media
+            .start(self.host.clone(), self.token.clone(), &self.identity);
         self.feedback.queue(Cue::Online);
         self.refresh_mutes();
         self.emit("get-server-settings", serde_json::json!({}));

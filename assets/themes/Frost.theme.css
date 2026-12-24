@@ -1,0 +1,24 @@
+/**
+ * @name Frost
+ * @description Ice blue with cobalt accents
+ * @haven-theme-api 1
+ */
+:root {
+  --bg-primary: #f1f8ff;
+  --bg-secondary: #e1efff;
+  --bg-tertiary: #cce3fd;
+  --bg-card: #fcfeff;
+  --bg-input: #e4f1ff;
+  --bg-hover: #d6e8fd;
+  --bg-active: #c5defd;
+  --text-primary: #0b2448;
+  --text-secondary: #274772;
+  --text-muted: #435f85;
+  --accent: #104ec4;
+  --accent-text: #ffffff;
+  --text-link: #064fc5;
+  --border: #c9dff4;
+  --success: #00664b;
+  --danger: #b1223a;
+  --radius: 7px;
+}

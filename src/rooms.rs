@@ -346,8 +346,11 @@ impl App {
                 false,
             );
             if speaking {
-                ui.painter()
-                    .circle_stroke(center, 11., eg::Stroke::new(1.5_f32, p.success));
+                self.avatar_shape(avatar).outline(
+                    ui.painter(),
+                    eg::Rect::from_center_size(center, eg::Vec2::splat(22.)),
+                    eg::Stroke::new(1.5_f32, p.success),
+                );
             }
             let mut area = rect;
             area.min.x = center.x + 17.;

@@ -1,6 +1,9 @@
 //! Bounded, per-session media. Preview permission and remote artwork go
 //! through Haven. Opt-in public lookups have a separate, credential-free
 //! request path and accept only validated provider identifiers.
+mod artwork;
+use artwork::disk;
+pub(crate) use artwork::CacheControls;
 #[cfg(feature = "preview-examples")]
 pub(crate) mod examples;
 pub(crate) mod links;
@@ -21,6 +24,8 @@ use std::{
 use url::Url;
 
 const MIB: usize = 1024 * 1024;
+pub(crate) const GALLERY_PREVIEW: u32 = 768;
+pub(crate) const GALLERY_THUMB: u32 = 192;
 // egui uploads RGBA textures. Keep the full budget for quick switches,
 // then release older photos and animation frames on inactive servers.
 const ACTIVE_PIXELS: usize = 20 * MIB;
@@ -264,15 +269,24 @@ fn decode_image(data: &[u8], size: u32, animate: bool) -> Result<Frames> {
 #[derive(Clone, Hash, Eq, PartialEq)]
 enum Key {
     Image(String, Option<[u8; 32]>, u32),
+    // Only artwork from a public, Haven-approved link card. Never promote
+    // uploads, DMs, search results, avatars or files into this cache.
+    Artwork(String, u32),
     Thumbnail(String, Option<[u8; 32]>),
     Preview(String),
     Lookup(Query),
     Tile(Tile),
     Custom,
 }
+impl Key {
+    fn metadata(&self) -> bool {
+        matches!(self, Self::Preview(_) | Self::Lookup(_))
+    }
+}
 struct Job {
     key: Key,
     cipher: Option<Cipher>,
+    cache_generation: u64,
 }
 enum Outcome {
     Image(Frames),
@@ -282,6 +296,8 @@ enum Outcome {
     Custom(Vec<(String, String)>),
 }
 struct Provider {
+    scope: Option<disk::Scope>,
+    artwork: Arc<artwork::Cache>,
     host: String,
     token: String,
     media: Mutex<Option<(Instant, String)>>,
@@ -310,6 +326,9 @@ impl Provider {
         if files::valid(src) {
             return files::download(&self.host, &self.token, src);
         }
+        self.remote(src).map(|(bytes, _)| bytes)
+    }
+    fn remote(&self, src: &str) -> Result<(Vec<u8>, Duration)> {
         let is_bridge = bridge(src);
         if !is_bridge && external(src).is_none() {
             return Err("Unsupported image address.".into());
@@ -331,17 +350,41 @@ impl Provider {
             if !res.status().is_success() {
                 return Err("This image is unavailable.".into());
             }
+            let ttl = disk::lifetime(res.headers());
             return res
                 .body_mut()
                 .with_config()
                 .limit(16 * MIB as u64)
                 .read_to_vec()
+                .map(|bytes| (bytes, ttl))
                 .map_err(|_| "Remote image exceeds 16 MiB.".into());
         }
         Err("Remote image unavailable.".into())
     }
     fn run(&self, job: &Job) -> Result<Outcome> {
         match &job.key {
+            Key::Artwork(src, size) => {
+                if job.cipher.is_some() || external(src).is_none() {
+                    return Err("Unsupported preview image.".into());
+                }
+                // A fresh session still needs Haven's media-proxy permission,
+                // even on a disk hit. Only a download needs an unexpired token.
+                let unchecked = self
+                    .media
+                    .lock()
+                    .map_err(|_| "Media unavailable.")?
+                    .is_none();
+                if unchecked {
+                    self.proxy(src, false)?;
+                }
+                let slot = self
+                    .scope
+                    .as_ref()
+                    .map(|s| s.slot(&disk::DISK, src, job.cache_generation));
+                self.artwork
+                    .load(src, *size, slot, || self.remote(src))
+                    .map(Outcome::Image)
+            }
             Key::Image(src, ..) | Key::Thumbnail(src, _) => {
                 let mut data = self.fetch(src)?;
                 if let Some(key) = &job.cipher {
@@ -468,9 +511,15 @@ impl Entry {
         }
     }
 }
+// A busy photo gallery or map must not evict hundreds of small permission
+// decisions, titles and provider summaries as it cycles through textures.
+const MAX_DETAILS: usize = 512;
+const MAX_MEDIA: usize = 320;
 fn trim(store: &mut HashMap<Key, Entry>, budget: usize, keep: Option<&Key>) {
     let mut pixels = store.values().map(Entry::pixels).sum::<usize>();
-    if pixels <= budget && store.len() <= 320 {
+    let mut details = store.keys().filter(|k| k.metadata()).count();
+    let mut media = store.len() - details;
+    if pixels <= budget && media <= MAX_MEDIA && details <= MAX_DETAILS {
         return;
     }
     let mut candidates = store
@@ -481,13 +530,19 @@ fn trim(store: &mut HashMap<Key, Entry>, budget: usize, keep: Option<&Key>) {
     candidates.sort_unstable_by_key(|(used, ..)| *used);
     let mut evict = Vec::new();
     for (_, key, weight) in candidates {
-        let count = store.len() - evict.len();
-        if pixels <= budget && count <= 320 {
+        if pixels <= budget && media <= MAX_MEDIA && details <= MAX_DETAILS {
             break;
         }
-        // Keep lightweight link metadata when only texture space is scarce.
-        if count <= 320 && weight == 0 {
-            continue;
+        if key.metadata() {
+            if details <= MAX_DETAILS {
+                continue;
+            }
+            details -= 1;
+        } else {
+            if media <= MAX_MEDIA && (pixels <= budget || weight == 0) {
+                continue;
+            }
+            media -= 1;
         }
         pixels = pixels.saturating_sub(weight);
         evict.push(key.clone());
@@ -505,6 +560,7 @@ enum Residency {
 }
 #[derive(Default)]
 pub struct Media {
+    artwork: Arc<artwork::Cache>,
     residency: Residency,
     wake: crate::connection::Wake,
     store: RefCell<HashMap<Key, Entry>>,
@@ -534,12 +590,14 @@ impl Media {
             self.close_viewers();
             Residency::Leaving(Instant::now() + PARK_AFTER)
         } else {
+            self.artwork.park(false);
             Residency::Active
         };
     }
     fn budget(&mut self, now: Instant) -> usize {
         if matches!(self.residency,Residency::Leaving(at) if at<=now) {
             self.residency = Residency::Parked;
+            self.artwork.park(true);
             trim(self.store.get_mut(), PARKED_PIXELS, None);
         }
         if matches!(self.residency, Residency::Parked) {
@@ -553,15 +611,23 @@ impl Media {
         self.queued = None;
         self.rx = None;
         self.preview_after = None;
-        self.store
-            .get_mut()
-            .retain(|_, entry| matches!(entry.value, Cached::Movie(_) | Cached::Info(_)));
+        self.store.get_mut().retain(|_, entry| {
+            matches!(
+                entry.value,
+                Cached::Movie(_) | Cached::Info(_) | Cached::Lookup(_)
+            )
+        });
     }
-    pub fn start(&mut self, host: String, token: String) {
+    pub fn start(&mut self, host: String, token: String, identity: &Value) {
         if self.queued.is_some() {
             return;
         }
         let provider = Arc::new(Provider {
+            scope: identity["id"]
+                .as_i64()
+                .filter(|&id| id > 0)
+                .and_then(|id| disk::Scope::new(&host, &id.to_string())),
+            artwork: self.artwork.clone(),
             host,
             token,
             media: Mutex::new(None),
@@ -603,9 +669,9 @@ impl Media {
         if let Some(item) = store.get_mut(key) {
             item.used = now;
             let expired = match &item.value {
-                Cached::Info(_) | Cached::Lookup(_) => {
-                    item.created.elapsed() > Duration::from_secs(600)
-                }
+                // A redraw isn't a freshness signal. Keep successful previews
+                // and negative results until refresh, retry or LRU eviction.
+                Cached::Error(_) if key.metadata() || matches!(key, Key::Artwork(..)) => false,
                 Cached::Error(_) => item.created.elapsed() > Duration::from_secs(120),
                 Cached::Pending(_) => item.created.elapsed() > Duration::from_secs(90),
                 Cached::RetryPreview(n) => {
@@ -652,6 +718,11 @@ impl Media {
             tx.try_send(Job {
                 key: key.clone(),
                 cipher: cipher.cloned(),
+                cache_generation: if matches!(key, Key::Artwork(..)) {
+                    disk::DISK.generation()
+                } else {
+                    0
+                },
             })
             .is_ok()
         }) {
@@ -759,6 +830,51 @@ impl Media {
         let animate = (request && ui.is_rect_visible(bounds)).then_some(ui.ctx());
         self.load_image(url, cipher, size, request, animate)
     }
+    pub(crate) fn artwork(
+        &self,
+        ui: &eg::Ui,
+        bounds: eg::Rect,
+        url: &str,
+        size: u32,
+        request: bool,
+    ) -> Load<eg::TextureHandle> {
+        let visible = request && ui.is_rect_visible(bounds);
+        self.preview_image(url, size, visible, visible.then_some(ui.ctx()))
+    }
+    fn preview_image(
+        &self,
+        url: &str,
+        size: u32,
+        request: bool,
+        animate: Option<&eg::Context>,
+    ) -> Load<eg::TextureHandle> {
+        // A gallery's thumbnail strip needs only stills. Reuse a previously
+        // opened image, or its pending request, before decoding a second copy.
+        if size == GALLERY_THUMB {
+            let large = if files::valid(url) {
+                Key::Image(url.to_owned(), None, GALLERY_PREVIEW)
+            } else {
+                Key::Artwork(url.to_owned(), GALLERY_PREVIEW)
+            };
+            if let Some(item) = self.store.borrow_mut().get_mut(&large) {
+                match &item.value {
+                    Cached::Movie(m) => {
+                        item.used = Instant::now();
+                        return Load::Ready(m.frames[0].0.clone());
+                    }
+                    Cached::Pending(_) if item.created.elapsed() <= Duration::from_secs(90) => {
+                        return Load::Waiting
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let animate = animate.filter(|_| size != GALLERY_THUMB);
+        if files::valid(url) {
+            return self.load_image(url, None, size, request, animate);
+        }
+        self.texture(Key::Artwork(url.to_owned(), size), None, request, animate)
+    }
     fn load_image(
         &self,
         url: &str,
@@ -768,6 +884,15 @@ impl Media {
         animate: Option<&eg::Context>,
     ) -> Load<eg::TextureHandle> {
         let key = Key::Image(url.to_owned(), cipher.map(Cipher::id), size);
+        self.texture(key, cipher, request, animate)
+    }
+    fn texture(
+        &self,
+        key: Key,
+        cipher: Option<&Cipher>,
+        request: bool,
+        animate: Option<&eg::Context>,
+    ) -> Load<eg::TextureHandle> {
         if request {
             self.queue(&key, cipher);
         }
@@ -822,6 +947,60 @@ impl Media {
             _ => Load::Waiting,
         }
     }
+    pub(crate) fn preview_age(&self, url: &str) -> Option<Duration> {
+        let store = self.store.borrow();
+        let entry = store.get(&Key::Preview(url.to_owned()))?;
+        matches!(entry.value, Cached::Info(_)).then(|| entry.created.elapsed())
+    }
+    /// Only invalidate this card. The next visible frame repeats the Haven
+    /// permission check before considering any optional lookups. Never queue
+    /// work from this action or cancel a matching request already in flight.
+    pub(crate) fn refresh_preview(&self, url: &str) {
+        let mut store = self.store.borrow_mut();
+        let key = Key::Preview(url.to_owned());
+        if !matches!(
+            store.get(&key).map(|v| &v.value),
+            Some(Cached::Info(_) | Cached::Error(_))
+        ) {
+            return;
+        }
+        let Some(entry) = store.remove(&key) else {
+            return;
+        };
+        let Some(mut target) = Target::detect(url) else {
+            return;
+        };
+        if let Cached::Info(info) = entry.value {
+            if let Some(actual) = &info.resolved {
+                target = actual.clone();
+            }
+        }
+        let mut invalidate = |q: Query| {
+            let key = Key::Lookup(q);
+            if matches!(store.get(&key).map(|v| &v.value), Some(Cached::Pending(_))) {
+                return None;
+            }
+            match store.remove(&key)?.value {
+                Cached::Lookup(data) => Some(data),
+                _ => None,
+            }
+        };
+        if let Some(Data::Resolved(item)) = target.lookup().and_then(&mut invalidate).as_deref() {
+            target = item.clone();
+            if let Some(q) = target.lookup() {
+                invalidate(q);
+            }
+        }
+        match target {
+            Target::Github(repo) if repo.thread.is_none() => {
+                invalidate(Query::Readme(repo.slug));
+            }
+            Target::Spotify(music) if music.kind == "album" => {
+                invalidate(Query::Tracks(music.id));
+            }
+            _ => {}
+        }
+    }
     pub(crate) fn lookup(&self, query: &Query, request: bool) -> Load<Arc<Data>> {
         let key = Key::Lookup(query.clone());
         if request {
@@ -859,7 +1038,7 @@ impl Media {
     }
     pub fn retry(&self, url: &str) {
         self.store.borrow_mut().retain(|k, v| {
-            !(matches!(k,Key::Image(path,..)|Key::Thumbnail(path,_)|Key::Preview(path) if path==url)
+            !(matches!(k,Key::Image(path,..)|Key::Artwork(path,_)|Key::Thumbnail(path,_)|Key::Preview(path) if path==url)
                 && matches!(v.value, Cached::Error(_)))
         })
     }
@@ -880,13 +1059,14 @@ impl Slide {
             Self::Ready(texture, _) => Load::Ready(texture.clone()),
             Self::Gallery { preview, original } => {
                 let Some(url) = original else {
-                    return media.image(ctx, preview, None, 768, true);
+                    return media.preview_image(preview, 768, true, Some(ctx));
                 };
-                let high = media.image(ctx, url, None, 1920, true);
+                let high = media.preview_image(url, 1920, true, Some(ctx));
                 if matches!(high, Load::Ready(_)) {
                     return high;
                 }
-                let low = media.image(ctx, preview, None, 768, matches!(high, Load::Failed(_)));
+                let low =
+                    media.preview_image(preview, 768, matches!(high, Load::Failed(_)), Some(ctx));
                 if matches!(low, Load::Ready(_)) || matches!(high, Load::Failed(_)) {
                     low
                 } else {
@@ -1090,8 +1270,11 @@ fn preview_and_authenticated_images() {
     const LINK: &str = "https://example.org/news?id=4&x=2";
     const PHOTO: &str = "https://example.org/header.png";
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
     let provider = Provider {
-        host: format!("http://{}", listener.local_addr().unwrap()),
+        scope: disk::Scope::new(&host, "example"),
+        artwork: Default::default(),
+        host,
         token: "fixture-only".into(),
         media: Mutex::new(None),
     };
@@ -1131,8 +1314,18 @@ fn preview_and_authenticated_images() {
                 "401 Unauthorized",
                 b"" as &[u8],
             ),
-            (token, true, "200 OK", br#"{"token":"new","enabled":true}"#),
-            (format!("{proxy}new"), false, "200 OK", png),
+            (
+                token.clone(),
+                true,
+                "200 OK",
+                br#"{"token":"new","enabled":true}"#,
+            ),
+            (
+                format!("{proxy}new"),
+                false,
+                "200 OK\r\nCache-Control: public, max-age=7200",
+                png,
+            ),
             ("/uploads/header.png".to_string(), true, "200 OK", png),
             (
                 "/uploads/denied.png".to_string(),
@@ -1145,6 +1338,13 @@ fn preview_and_authenticated_images() {
                 true,
                 "302 Found",
                 b"" as &[u8],
+            ),
+            (token.clone(), true, "200 OK", br#"{"enabled":false}"#),
+            (
+                token,
+                true,
+                "200 OK",
+                br#"{"token":"third","enabled":true}"#,
             ),
         ] {
             let (mut stream, _) = listener.accept().unwrap();
@@ -1183,7 +1383,13 @@ fn preview_and_authenticated_images() {
             stream.write_all(data).unwrap();
         }
     });
-    let get = |key| provider.run(&Job { key, cipher: None });
+    let get = |key| {
+        provider.run(&Job {
+            key,
+            cipher: None,
+            cache_generation: disk::DISK.generation(),
+        })
+    };
     assert!(
         matches!(get(Key::Preview(LINK.into())), Ok(Outcome::PreviewLimited(delay)) if delay == Duration::from_secs(7))
     );
@@ -1194,14 +1400,39 @@ fn preview_and_authenticated_images() {
     assert_eq!(card.title, "Photo of the day");
     assert_eq!(card.detail, "Our favourite view.");
     assert_eq!(card.images, [PHOTO]);
-    for url in [&card.images[0], "/uploads/header.png"] {
-        let Outcome::Image(pics) = get(Key::Image(url.into(), None, 96)).unwrap() else {
+    for key in [
+        Key::Artwork(card.images[0].clone(), 96),
+        Key::Image("/uploads/header.png".into(), None, 96),
+    ] {
+        let Outcome::Image(pics) = get(key).unwrap() else {
             panic!()
         };
         assert_eq!(pics[0].0.size, [96, 96]);
     }
     assert!(provider.fetch("/uploads/denied.png").is_err());
     assert!(provider.fetch("/uploads/moved.png").is_err());
+    let relaunch = || {
+        Provider {
+            scope: disk::Scope::new(&provider.host, "example"),
+            host: provider.host.clone(),
+            token: provider.token.clone(),
+            artwork: Default::default(),
+            media: Mutex::new(None),
+        }
+        .run(&Job {
+            key: Key::Artwork(PHOTO.into(), 120),
+            cipher: None,
+            cache_generation: disk::DISK.generation(),
+        })
+    };
+    assert!(
+        relaunch().is_err(),
+        "disabled proxy must also block cached artwork"
+    );
+    assert!(
+        matches!(relaunch(), Ok(Outcome::Image(_))),
+        "reuse approved artwork without a second image request"
+    );
     server.join().unwrap();
 }
 
@@ -1222,6 +1453,56 @@ mod stability {
             duration: 0,
             pixels: dims[0] * dims[1],
         })
+    }
+
+    #[test]
+    fn compact_and_full_profile_editors_share_one_photo_with_all_five_masks() {
+        let ctx = eg::Context::default();
+        theme::fonts(&ctx);
+        theme::Palette::default().apply(&ctx);
+        let path = "/uploads/avatar.png";
+        let mut app = App {
+            connected: true,
+            identity: json!({"id": 7, "username":"Avery", "avatar":path, "avatarShape":"hex"}),
+            ..App::default()
+        };
+        app.profiles.card = Some(app.identity.clone());
+        app.start_profile_edit();
+        let value = image(&ctx, [192, 128]);
+        let Cached::Movie(ref movie) = value else {
+            unreachable!()
+        };
+        let id = movie.frames[0].0.id();
+        let now = Instant::now();
+        app.media.store.get_mut().insert(
+            Key::Image(path.into(), None, 384),
+            Entry {
+                value,
+                used: now,
+                created: now,
+            },
+        );
+        for size in [eg::vec2(520., 480.), eg::vec2(990., 756.)] {
+            let mut render = || {
+                ctx.run_ui(
+                    eg::RawInput {
+                        screen_rect: Some(eg::Rect::from_min_size(eg::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |root| app.profile_dialog(root.ctx(), theme::Palette::default()),
+                )
+            };
+            for _ in 0..3 {
+                let _ = render();
+            }
+            let photos = render()
+                .shapes
+                .iter()
+                .filter(|s| s.shape.texture_id() == id)
+                .count();
+            assert_eq!(photos, 6, "header and five shape previews at {size:?}");
+            assert_eq!(app.media.store.borrow().len(), 1);
+        }
     }
 
     #[test]
@@ -1320,7 +1601,7 @@ mod stability {
             assert!(reference[0] > 90. && reference[1] - reference[0] > 130.);
             let photo = Key::Image(upload.into(), None, 1536);
             let preview = Key::Preview(url.into());
-            let thumb = Key::Image(remote.into(), None, 1536);
+            let thumb = Key::Artwork(remote.into(), 768);
             put(photo.clone(), image(&ctx, [48, 520]));
             put(preview.clone(), Cached::Info(Arc::new(Card::parse(url,&json!({"title":"A long title ".repeat(15),"description":"Details ".repeat(40),"image":remote})).unwrap())));
             assert_eq!(reference, measure(width));

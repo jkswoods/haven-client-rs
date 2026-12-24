@@ -88,13 +88,24 @@ The [renderer](src/media/examples.rs) calls the [real Call health UI](src/call_u
 
 To open the normal client, run `cargo run --locked`. **This uses your usual desktop profile** and may restore saved sessions. Use a disposable OS account for isolated testing. `cargo run --locked -- --safe-mode` disables extensions but still uses that profile.
 
+## Preview dialogs
+
+The [dialog examples](examples/dialogs/examples.json) use fictional data. Run both commands from the checkout on a desktop with a display. Each command writes 20 PNGs and exits without signing in. The soundboard examples exercise the editor and voice trigger forms without opening the microphone or playing audio.
+
+```sh
+cargo run --locked --features preview-examples -- --preview-examples examples/dialogs target/dialogs
+cargo run --locked --features preview-examples -- --preview-examples examples/dialogs target/dialogs-compact --compact
+```
+
+Compare the [Settings column](docs/settings.png), [picture shapes](docs/profile-shapes.png), [theme picker](docs/themes-darcula.png) and [soundboard](docs/soundboard.png) with the compact versions. Check that actions stay reachable at 520 × 480. The [dialog test harness](src/widgets/dialog/harness.rs) lets you exercise clicks, typing and keyboard navigation without a display.
+
 ## Start a fresh session
 
 Open the checkout containing [AGENTS.md](AGENTS.md) and `Cargo.toml`. Describe the action, expected result and a case that must keep working. For example, try the [first change](docs/adding-features.md#first-change) with this prompt.
 
 > Read AGENTS.md. Make “choppy audio” find Voice & audio in Settings. Keep the current Streamer Mode restrictions. Add a regression test, run the settings tests and show me the diff. Keep the change local.
 
-For a handoff, include the branch, any uncommitted work and the next check to run. The repo includes [Haven Ideas](.agents/skills/haven-ideas/SKILL.md) for brainstorming and [Haven Animations](.agents/skills/haven-animations/SKILL.md) for interaction design.
+For a handoff, include the branch, any uncommitted work and the next check to run. The repo includes [`$haven-ideas`](.agents/skills/haven-ideas/SKILL.md) for brainstorming, [`$haven-dialogs`](.agents/skills/haven-dialogs/SKILL.md) for menus and forms and [`$haven-animations`](.agents/skills/haven-animations/SKILL.md) for interaction design.
 
 ## Check a change
 

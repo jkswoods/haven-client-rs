@@ -1,0 +1,24 @@
+/**
+ * @name Linen
+ * @description Warm ivory with burnt orange
+ * @haven-theme-api 1
+ */
+:root {
+  --bg-primary: #fdf8ec;
+  --bg-secondary: #f6edda;
+  --bg-tertiary: #ecdfc6;
+  --bg-card: #fffdf7;
+  --bg-input: #f6eddf;
+  --bg-hover: #f0e3cc;
+  --bg-active: #f6d9bb;
+  --text-primary: #35211c;
+  --text-secondary: #63473b;
+  --text-muted: #72574b;
+  --accent: #9b3b15;
+  --accent-text: #fffbfa;
+  --text-link: #8a3e14;
+  --border: #e6d7be;
+  --success: #176740;
+  --danger: #a3233f;
+  --radius: 6px;
+}

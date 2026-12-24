@@ -111,7 +111,7 @@ pub(super) fn adjust(ui: &mut eg::Ui, p: Palette, options: &mut Settings) {
     let preset = options.preset;
     ui.label(R::new(preset.description()).size(13.).color(p.secondary));
     if preset == Preset::NeuralScouser {
-        w::hand(ui.checkbox(&mut options.pronunciation, "Change pronunciation")).on_hover_text(
+        w::dialog::switch(ui, p, &mut options.pronunciation, "Change pronunciation").on_hover_text(
             "Record one take, then switch this on and off to compare it. Try saying “Turn back at the first bus stop.”",
         );
         if options.pronunciation {

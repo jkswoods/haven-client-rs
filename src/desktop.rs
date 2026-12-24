@@ -193,6 +193,7 @@ impl History {
 pub struct Desktop {
     prefs: crate::preferences::Preferences,
     prefs_error: bool,
+    preview_cache: crate::media::CacheControls,
     pub active: App,
     parked: HashMap<String, App>,
     current: String,
@@ -215,7 +216,9 @@ pub struct Desktop {
 impl Desktop {
     pub fn new(badge: eg::TextureHandle) -> Self {
         let news = news::Guide::on_launch(&configuration());
-        let saved = Bookmarks::load();
+        Self::with_bookmarks(badge, Bookmarks::load(), news)
+    }
+    fn with_bookmarks(badge: eg::TextureHandle, saved: Bookmarks, news: news::Guide) -> Self {
         let current = saved.current.clone();
         let mut active = App {
             host: current.clone(),
@@ -226,6 +229,7 @@ impl Desktop {
         Self {
             prefs: crate::preferences::Preferences::load(),
             prefs_error: false,
+            preview_cache: Default::default(),
             active,
             current,
             saved,

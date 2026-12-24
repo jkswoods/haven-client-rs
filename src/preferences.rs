@@ -36,99 +36,158 @@ impl Preferences {
         fs::write(&temp, serde_json::to_vec(self)?)?;
         fs::rename(temp, root.join("chat.json"))
     }
-    pub fn page(&mut self, ui: &mut eg::Ui, p: Palette, shortcut_error: &str) {
-        let help = |ui: &mut eg::Ui, text: &str| {
-            ui.label(R::new(text).color(p.secondary).size(13.));
-        };
-        w::caption(ui, p, "Privacy");
-        w::dim(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let label = bold("Streamer Mode", 15.).color(p.text);
-            w::hand(ui.checkbox(&mut self.streamer, label));
-            help(
-                ui,
-                concat!(
-                    "Hide DMs, private channels, server details, profiles and caller names. ",
-                    "Silence notifications and spoken messages on all servers."
-                ),
-            );
-            let visible = "Public messages, author names and your public drafts stay visible.";
-            ui.label(R::new(visible).color(p.muted).size(12.));
-            ui.horizontal_wrapped(|ui| {
-                w::keycap(ui, p, &w::shortcut("Shift + Y"));
-                ui.label(
-                    R::new("Toggle while Haven is focused")
-                        .size(12.)
-                        .color(p.muted),
-                );
-            });
-        });
-        ui.add_space(10.);
-        w::caption(ui, p, "Messages");
-        w::dim(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(bold("Undo send", 15.).color(p.text));
-            help(
-                ui,
-                concat!(
-                    "Hold messages and attachments on this device before sending. ",
-                    "Leaving the conversation pauses the send. Commands run immediately."
-                ),
-            );
-            ui.add_space(3.);
-            ui.horizontal_wrapped(|ui| {
-                for delay in DELAYS {
-                    let label = if delay == 0 {
-                        "Off".into()
-                    } else {
-                        format!("{delay}s")
-                    };
-                    w::hand(ui.selectable_value(&mut self.undo_seconds, delay, label));
-                }
-            });
-        });
-        ui.add_space(10.);
-        w::dim(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            w::hand(ui.checkbox(&mut self.reduce_motion, bold("Reduce motion", 15.).color(p.text)));
-            help(ui, "Show actions immediately without movement. Keeps playback and mute indicators visible.");
-            if crate::motion::system_reduced(ui.ctx()) {
-                help(ui, "Your system is already reducing motion.");
+}
+
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub(crate) enum Panel {
+    #[default]
+    General,
+    Links,
+    Screenshots,
+}
+
+impl Panel {
+    pub(crate) fn from_query(query: &str) -> Self {
+        if query.is_empty() {
+            return Self::General;
+        }
+        let matches = |labels: &[&str]| labels.iter().any(|v| v.contains(query));
+        if matches(&[
+            "link previews",
+            "rich cards",
+            "clear cache",
+            "storage",
+            "public images",
+            "steam",
+            "youtube",
+            "tiktok",
+            "github",
+            "google maps",
+            "urban dictionary",
+            "twitch",
+            "spotify",
+            "twitter",
+            "reddit",
+            "workshop",
+            "load extra details automatically",
+            "x",
+        ]) {
+            Self::Links
+        } else if matches(&[
+            "screenshots",
+            "screen capture",
+            "global shortcut",
+            "other apps and games",
+        ]) {
+            Self::Screenshots
+        } else {
+            Self::General
+        }
+    }
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Links => "Link previews",
+            Self::Screenshots => "Screenshots",
+        }
+    }
+    pub(crate) fn tabs(&mut self, ui: &mut eg::Ui, p: Palette) -> bool {
+        let mut changed = false;
+        for panel in [Self::General, Self::Links, Self::Screenshots] {
+            changed |= w::dialog::tab(ui, p, self, panel, panel.title());
+        }
+        changed
+    }
+}
+
+impl Preferences {
+    pub fn page(
+        &mut self,
+        ui: &mut eg::Ui,
+        p: Palette,
+        section: Panel,
+        shortcut_error: &str,
+        cache: &mut crate::media::CacheControls,
+    ) {
+        use w::dialog::{group, hint, switch};
+        match section {
+            Panel::General => {
+                group(ui, p, |ui| {
+                    switch(ui, p, &mut self.streamer, "Streamer Mode");
+                    hint(ui,p,"Hide DMs, private channels, server details, profiles and caller names. Silence notifications and spoken messages on all servers.");
+                    ui.label(
+                        R::new(
+                            "Public messages, author names and your public drafts stay visible.",
+                        )
+                        .color(p.muted)
+                        .size(12.),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        w::keycap(ui, p, &w::shortcut("Shift + Y"));
+                        hint(ui, p, "Toggle while Haven is focused");
+                    });
+                });
+                group(ui, p, |ui| {
+                    ui.label(bold("Undo send", 15.).color(p.text));
+                    hint(ui,p,"Hold messages and attachments on this device before sending. Leaving the conversation pauses the send. Commands run immediately.");
+                    ui.horizontal(|ui| {
+                        for delay in DELAYS {
+                            let label = if delay == 0 {
+                                "Off".into()
+                            } else {
+                                format!("{delay}s")
+                            };
+                            w::dialog::tab(ui, p, &mut self.undo_seconds, delay, &label);
+                        }
+                    });
+                });
+                group(ui, p, |ui| {
+                    switch(ui, p, &mut self.reduce_motion, "Reduce motion");
+                    hint(
+                        ui,
+                        p,
+                        "Skip animations while keeping playback and mute indicators visible.",
+                    );
+                    if crate::motion::system_reduced(ui.ctx()) {
+                        hint(ui, p, "Your system is already reducing motion.");
+                    }
+                });
             }
-        });
-        ui.add_space(10.);
-        w::caption(ui, p, "Link previews");
-        w::dim(p).show(ui, |ui|{
-            ui.set_width(ui.available_width());
-            w::hand(ui.checkbox(&mut self.provider_previews,bold("Load extra details automatically",15.).color(p.text)));
-            help(ui,"Leave this off to choose on each public card. Extra details can contact Steam, GitHub, TikTok, Urban Dictionary, Twitch, Spotify and Google Maps. Each service can see your IP address and the item requested.");
-            help(ui,"Map tiles come from OpenStreetMap and are cached on this device. Only Browse tracks sends the album link to MusicBrainz. Direct lookups stay off in private conversations and Streamer Mode.");
-        });
-        ui.add_space(10.);
-        w::caption(ui, p, "Screenshots");
-        w::dim(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(bold("Take a screenshot", 15.).color(p.text));
-                w::keycap(ui, p, &w::shortcut("Shift + P"));
-            });
-            help(
-                ui,
-                concat!(
-                    "Pick a screen or window, edit it and attach it to the current chat. ",
-                    "You choose when to send."
-                ),
-            );
-            w::hand(ui.checkbox(
-                &mut self.global_screenshot,
-                "Use this shortcut in other apps and games",
-            ));
-            if self.global_screenshot && self.streamer {
-                ui.colored_label(p.muted, "Unavailable in Streamer Mode.");
-            } else if self.global_screenshot && !shortcut_error.is_empty() {
-                ui.colored_label(p.danger, shortcut_error);
+            Panel::Links => {
+                group(ui, p, |ui| {
+                    switch(
+                        ui,
+                        p,
+                        &mut self.provider_previews,
+                        "Load extra details automatically",
+                    );
+                    hint(ui,p,"Leave this off to choose on each public link. Steam, GitHub, TikTok, Urban Dictionary, Twitch, Spotify and Google Maps can see your IP address and the item requested.");
+                    hint(ui,p,"Direct lookups stay off in private conversations and Streamer Mode. Map tiles come from OpenStreetMap. Only Browse tracks sends an album link to MusicBrainz.");
+                });
+                group(ui, p, |ui| cache.show(ui, p));
             }
-        });
+            Panel::Screenshots => {
+                group(ui, p, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(bold("Take a screenshot", 15.).color(p.text));
+                        w::keycap(ui, p, &w::shortcut("Shift + P"));
+                    });
+                    hint(ui,p,"Pick a screen or window, edit it and attach it to the current chat. You choose when to send.");
+                    ui.separator();
+                    switch(
+                        ui,
+                        p,
+                        &mut self.global_screenshot,
+                        "Use this shortcut in other apps and games",
+                    );
+                    if self.global_screenshot && self.streamer {
+                        ui.colored_label(p.muted, "Unavailable in Streamer Mode.");
+                    } else if self.global_screenshot && !shortcut_error.is_empty() {
+                        ui.colored_label(p.danger, shortcut_error);
+                    }
+                });
+            }
+        }
     }
 }
 

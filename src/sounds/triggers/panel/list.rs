@@ -2,21 +2,7 @@
 use super::*;
 
 fn switch(ui: &mut eg::Ui, p: Palette, rule: &Rule) -> eg::Response {
-    let (rect, response) = ui.allocate_exact_size(eg::vec2(40., 30.), eg::Sense::click());
-    response.widget_info(|| {
-        eg::WidgetInfo::selected(eg::WidgetType::Checkbox, true, rule.enabled, &rule.name)
-    });
-    let track = rect.shrink2(eg::vec2(1., 4.));
-    let center = track.center() + eg::vec2(if rule.enabled { 8. } else { -8. }, 0.);
-    let (bg, fg) = if rule.enabled {
-        (p.accent, p.on_accent)
-    } else {
-        (p.line, p.secondary)
-    };
-    ui.painter().rect_filled(track, 11, bg);
-    ui.painter()
-        .circle_filled(center, if response.hovered() { 9. } else { 8. }, fg);
-    w::hand(response).on_hover_text(if rule.enabled {
+    w::dialog::row_switch(ui, p, rule.enabled, &rule.name).on_hover_text(if rule.enabled {
         "Disable trigger"
     } else {
         "Enable trigger"

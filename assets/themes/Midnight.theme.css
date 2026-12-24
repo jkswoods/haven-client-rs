@@ -1,0 +1,21 @@
+/**
+ * @name Midnight
+ * @description Dark indigo with lavender accents
+ * @haven-theme-api 1
+ */
+:root {
+  --bg-primary: #1b1b2d;
+  --bg-secondary: #161625;
+  --bg-tertiary: #10101e;
+  --bg-card: #25253d;
+  --bg-input: #2a2943;
+  --bg-hover: #34334d;
+  --bg-active: #3a315c;
+  --text-primary: #faf7ff;
+  --text-secondary: #d1cde4;
+  --text-muted: #aca6c6;
+  --accent: #beabff;
+  --accent-text: #201638;
+  --border: #34344d;
+  --text-link: #b9c9ff;
+}

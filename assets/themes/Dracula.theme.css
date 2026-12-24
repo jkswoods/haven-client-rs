@@ -1,0 +1,24 @@
+/**
+ * @name Dracula
+ * @description Cool graphite, violet and pink
+ * @haven-theme-api 1
+ */
+:root {
+  --bg-primary: #282a36;
+  --bg-secondary: #21222c;
+  --bg-tertiary: #191a21;
+  --bg-card: #313341;
+  --bg-input: #393b4b;
+  --bg-hover: #424556;
+  --bg-active: #44475a;
+  --text-primary: #f8f8f2;
+  --text-secondary: #e2dfef;
+  --text-muted: #b2b9db;
+  --accent: #ff85c6;
+  --accent-text: #2b1326;
+  --text-link: #bdabff;
+  --border: #47495d;
+  --success: #50fa7b;
+  --danger: #ff8888;
+  --radius: 8px;
+}

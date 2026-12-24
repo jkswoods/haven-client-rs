@@ -189,7 +189,7 @@ impl CallSettings {
     }
     fn talk_options(&mut self, ui: &mut eg::Ui, p: Palette) {
         let mut global = self.global_key.is_some();
-        if w::hand(ui.checkbox(&mut global, "Use push to talk in other apps")).changed() {
+        if w::dialog::switch(ui, p, &mut global, "Use push to talk in other apps").changed() {
             self.binding = false;
             self.global_key = global.then_some(8);
         }
@@ -391,8 +391,7 @@ impl CallSettings {
         call: Option<&Voice>,
         another_call: bool,
     ) {
-        w::dim(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        w::dialog::group(ui, p, |ui| {
             title(ui, p, i::MIC, "Microphone");
             select(ui, "input-device", &self.inputs, &mut self.devices.mic, p);
             volume(ui, p, "Input volume", &mut self.devices.input.gain, 250);
@@ -414,14 +413,15 @@ impl CallSettings {
             } else if !another_call {
                 self.mic_tests(ui, p, call);
             }
-            w::hand(ui.checkbox(
+            w::dialog::switch(
+                ui,
+                p,
                 &mut self.devices.join_muted,
                 "Join voice with my microphone muted",
-            ));
+            );
         });
         ui.add_space(4.);
-        w::dim(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        w::dialog::group(ui, p, |ui| {
             title(ui, p, i::HEADPHONES, "Speakers or headphones");
             select(
                 ui,
@@ -474,13 +474,14 @@ impl CallSettings {
         let help = |ui: &mut eg::Ui, text: &str| {
             ui.label(R::new(text).color(p.secondary).size(13.));
         };
-        w::dim(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        w::dialog::group(ui, p, |ui| {
             title(ui, p, i::SLIDERS_HORIZONTAL, "Speech and soundboard");
-            w::hand(ui.checkbox(
+            w::dialog::switch(
+                ui,
+                p,
                 &mut prefs.duck_soundboard,
                 "Lower soundboard volume during speech",
-            ));
+            );
             help(
                 ui,
                 concat!(
@@ -489,7 +490,12 @@ impl CallSettings {
                 ),
             );
             ui.add_space(4.);
-            w::hand(ui.checkbox(&mut prefs.auto_balance, "Automatically balance voices"));
+            w::dialog::switch(
+                ui,
+                p,
+                &mut prefs.auto_balance,
+                "Automatically balance voices",
+            );
             help(
                 ui,
                 concat!(
@@ -499,10 +505,14 @@ impl CallSettings {
             );
         });
         ui.add_space(3.);
-        w::dim(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        w::dialog::group(ui, p, |ui| {
             title(ui, p, i::VOLUME_2, "Games and other apps");
-            w::hand(ui.checkbox(&mut prefs.lower_apps, "Lower other apps when people speak"));
+            w::dialog::switch(
+                ui,
+                p,
+                &mut prefs.lower_apps,
+                "Lower other apps when people speak",
+            );
             if prefs.lower_apps {
                 #[cfg(not(target_os = "macos"))]
                 ui.horizontal_wrapped(|ui| {
@@ -533,8 +543,7 @@ impl CallSettings {
             }
         });
         ui.add_space(3.);
-        w::dim(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        w::dialog::group(ui, p, |ui| {
             title(ui, p, i::HEADSET, "If an audio device disconnects");
             help(
                 ui,
@@ -543,7 +552,12 @@ impl CallSettings {
                     "It stays muted after reconnecting until you unmute."
                 ),
             );
-            w::hand(ui.checkbox(&mut prefs.deafen_on_disconnect, "Also deafen on disconnect"));
+            w::dialog::switch(
+                ui,
+                p,
+                &mut prefs.deafen_on_disconnect,
+                "Also deafen on disconnect",
+            );
             help(ui, "Keep call audio silent until you choose Undeafen.");
         });
     }
@@ -707,8 +721,7 @@ impl CallSettings {
         ui.label(R::new(text).size(12.).color(p.secondary));
     }
     fn mode_tab(&mut self, ui: &mut eg::Ui, p: Palette, call: Option<&Voice>) {
-        w::dim(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        w::dialog::group(ui, p, |ui| {
             title(ui, p, i::RADIO, "Input mode");
             ui.horizontal_wrapped(|ui| {
                 w::hand(ui.selectable_value(&mut self.devices.input.push, false, "Voice activity"));
@@ -720,10 +733,12 @@ impl CallSettings {
             } else {
                 ui.add_space(4.);
                 self.meter(ui, p, call);
-                w::hand(ui.checkbox(
+                w::dialog::switch(
+                    ui,
+                    p,
                     &mut self.devices.input.automatic,
                     "Adjust sensitivity to background sound",
-                ));
+                );
                 if !self.devices.input.automatic {
                     ui.label(R::new("Voice threshold").size(13.).color(p.secondary));
                     ui.spacing_mut().slider_width = (ui.available_width() - 110.).max(110.);
@@ -748,13 +763,17 @@ impl CallSettings {
                         .suffix(" ms"),
                 );
                 ui.add_space(6.);
-                w::hand(ui.checkbox(&mut self.devices.warn_muted, "Warn me when I speak while muted"));
+                w::dialog::switch(
+                    ui,
+                    p,
+                    &mut self.devices.warn_muted,
+                    "Warn me when I speak while muted",
+                );
                 ui.label(R::new("Keeps the mic on locally while muted. Haven checks for speech without saving or sending it. Deafening stops the check.").size(12.).color(p.muted));
             }
         });
         ui.add_space(5.);
-        w::dim(p).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        w::dialog::group(ui, p, |ui| {
             title(ui, p, i::SLIDERS_HORIZONTAL, "Noise suppression");
             ui.horizontal_wrapped(|ui| {
                 for (mode, label) in [
@@ -796,14 +815,18 @@ impl CallSettings {
             };
             ui.label(R::new(hint).size(13.).color(p.muted));
             ui.add_space(4.);
-            w::hand(ui.checkbox(
+            w::dialog::switch(
+                ui,
+                p,
                 &mut self.devices.input.high_pass,
                 "Reduce low-frequency rumble",
-            ));
-            w::hand(ui.checkbox(
+            );
+            w::dialog::switch(
+                ui,
+                p,
                 &mut self.devices.input.auto_level,
                 "Automatically balance microphone volume",
-            ));
+            );
         });
         ui.add_space(7.);
         ui.horizontal_wrapped(|ui| {
@@ -1052,7 +1075,51 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(43));
         }
     }
-    pub fn voice_page(&mut self, ui: &mut eg::Ui, p: Palette) {
+    pub(crate) fn voice_section(&self) -> u8 {
+        self.devices.tab
+    }
+    pub(crate) fn voice_tabs(&mut self, ui: &mut eg::Ui, p: Palette) -> bool {
+        let prefs = &mut self.devices;
+        if prefs.soundcheck.is_some() {
+            return false;
+        }
+        let participants = self.call.is_some() && !self.prefs.streamer;
+        if prefs.tab == 4 && !participants {
+            prefs.tab = 0;
+        }
+        let narrow = ui.available_width() < 460. && participants;
+        let labels = if narrow {
+            ["Devices", "Input", "Effects", "Mix", "In call"]
+        } else {
+            ["Devices", "Input mode", "Effects", "Call mix", "In call"]
+        };
+        ui.spacing_mut().item_spacing.x = if narrow { 2. } else { 5. };
+        for (idx, label) in labels
+            .iter()
+            .enumerate()
+            .take(if participants { 5 } else { 4 })
+        {
+            if w::dialog::tab(ui, p, &mut prefs.tab, idx as u8, label) {
+                prefs.binding = false;
+                prefs.clear_test();
+                prefs.note.clear();
+            }
+        }
+        prefs.tab == 0
+            && ui
+                .with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                    w::tool(
+                        ui,
+                        p,
+                        i::REFRESH_CW,
+                        "Refresh and retry audio devices",
+                        false,
+                    )
+                    .clicked()
+                })
+                .inner
+    }
+    pub fn voice_page(&mut self, ui: &mut eg::Ui, p: Palette, mut refresh: bool) {
         let ctx = ui.ctx().clone();
         let prefs = &mut self.devices;
         let call = self.call.as_ref();
@@ -1073,37 +1140,6 @@ impl App {
             };
             prefs.test = None;
         }
-        let mut refresh = ui
-            .horizontal_wrapped(|ui| {
-                if prefs.tab == 4 && (call.is_none() || self.prefs.streamer) {
-                    prefs.tab = 0;
-                }
-                for (idx, label) in ["Devices", "Input mode", "Effects", "Call mix", "In call"]
-                    .iter()
-                    .enumerate()
-                    .take(if call.is_some() && !self.prefs.streamer {
-                        5
-                    } else {
-                        4
-                    })
-                {
-                    if w::hand(ui.selectable_value(&mut prefs.tab, idx as u8, *label)).changed() {
-                        prefs.binding = false;
-                        prefs.clear_test();
-                        prefs.note.clear();
-                    }
-                }
-                prefs.tab == 0
-                    && w::tool(
-                        ui,
-                        p,
-                        i::REFRESH_CW,
-                        "Refresh and retry audio devices",
-                        false,
-                    )
-                    .clicked()
-            })
-            .inner;
         if let Some(call) = call {
             if let Some(reason) = call.audio.device_notice() {
                 if call.audio.unavailable() {
@@ -1210,6 +1246,10 @@ impl App {
     pub fn open_voice_effects(&mut self) {
         self.open_voice();
         self.devices.tab = 2;
+    }
+    pub fn open_call_mix(&mut self) {
+        self.open_voice();
+        self.devices.tab = 3;
     }
     pub fn open_voice(&mut self) {
         self.devices.soundcheck = None;

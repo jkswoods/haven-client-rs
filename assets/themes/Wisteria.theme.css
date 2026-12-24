@@ -1,0 +1,24 @@
+/**
+ * @name Wisteria
+ * @description Lilac with violet accents
+ * @haven-theme-api 1
+ */
+:root {
+  --bg-primary: #f8f5ff;
+  --bg-secondary: #efe8ff;
+  --bg-tertiary: #e2d7f9;
+  --bg-card: #fefcff;
+  --bg-input: #eee8fa;
+  --bg-hover: #e8defb;
+  --bg-active: #ded2ff;
+  --text-primary: #27193b;
+  --text-secondary: #493760;
+  --text-muted: #68557f;
+  --accent: #6927b5;
+  --accent-text: #ffffff;
+  --text-link: #5723ae;
+  --border: #ded3f4;
+  --success: #086547;
+  --danger: #b12150;
+  --radius: 12px;
+}

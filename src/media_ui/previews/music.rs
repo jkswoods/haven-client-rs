@@ -32,7 +32,7 @@ impl Panel<'_> {
             match self
                 .app
                 .media
-                .image_in(self.ui, cover, source, None, 640, self.visible)
+                .artwork(self.ui, cover, source, 640, self.visible)
             {
                 Load::Ready(tex) => {
                     let ratio = side / tex.size_vec2().max_elem().max(1.);

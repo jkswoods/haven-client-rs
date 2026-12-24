@@ -1,0 +1,24 @@
+/**
+ * @name Blossom
+ * @description Rose pink with raspberry accents
+ * @haven-theme-api 1
+ */
+:root {
+  --bg-primary: #fff5f8;
+  --bg-secondary: #fce8ef;
+  --bg-tertiary: #f7d4e1;
+  --bg-card: #fffbfd;
+  --bg-input: #fbe8ee;
+  --bg-hover: #f8dfe8;
+  --bg-active: #f8d3e0;
+  --text-primary: #41182d;
+  --text-secondary: #65364d;
+  --text-muted: #7b4f65;
+  --accent: #aa174e;
+  --accent-text: #ffffff;
+  --text-link: #9c2255;
+  --border: #eecddb;
+  --success: #147047;
+  --danger: #ac153b;
+  --radius: 14px;
+}

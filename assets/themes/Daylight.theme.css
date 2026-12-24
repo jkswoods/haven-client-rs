@@ -1,0 +1,23 @@
+/**
+ * @name Daylight
+ * @description Cool white with teal accents
+ * @haven-theme-api 1
+ */
+:root {
+  --bg-primary: #f7f9fc;
+  --bg-secondary: #edf1f6;
+  --bg-tertiary: #e2e9f2;
+  --bg-card: #fff;
+  --bg-input: #fff;
+  --bg-hover: #dce6ee;
+  --bg-active: #ccebe4;
+  --text-primary: #142538;
+  --text-secondary: #384c66;
+  --text-muted: #596d84;
+  --accent: #087963;
+  --accent-text: #fff;
+  --text-link: #265cae;
+  --success: #0a7855;
+  --danger: #aa2743;
+  --border: #d6dee9;
+}

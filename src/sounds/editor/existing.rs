@@ -22,6 +22,7 @@ impl Mode {
 pub(super) struct Edit {
     pub original: Clip,
     pub mode: Mode,
+    origin: Tab,
     pub replacement: bool,
     pub confirm: bool,
     end: u32,
@@ -29,6 +30,17 @@ pub(super) struct Edit {
 }
 
 impl Edit {
+    fn new(original: Clip, mode: Mode, origin: Tab, local: Option<Adjustment>) -> Self {
+        Self {
+            original,
+            mode,
+            origin,
+            replacement: false,
+            confirm: false,
+            local,
+            end: 0,
+        }
+    }
     fn shared(clip: &Clip) -> Mode {
         if clip.path.starts_with("/uploads/") {
             Mode::Server
@@ -144,6 +156,41 @@ impl Editor {
     }
 }
 impl Board {
+    #[cfg(feature = "preview-examples")]
+    pub(in crate::sounds) fn example_cut(&mut self, editing: bool) {
+        let id = self
+            .list
+            .iter()
+            .position(|c| c.name == "Count me in")
+            .unwrap();
+        let clip = self.list[id].clone();
+        let samples = self.audio(id).unwrap().samples.clone();
+        let kb = self.editor.kb();
+        let mut cut = Cut::from_shared("Count me in.wav".into(), clip.name.clone(), samples, kb)
+            .expect("sample clip");
+        if editing {
+            let mut edit = Edit::new(clip, Mode::Local, Tab::Library, None);
+            edit.prepare(&mut cut, false, kb);
+            self.editor.edit = Some(edit);
+        } else {
+            cut.name = "Count me in (short)".to_owned();
+        }
+        cut.start = 220;
+        cut.end -= 320;
+        cut.level = 78;
+        self.editor.cut = Some(cut);
+    }
+
+    pub(in crate::sounds) fn leave_edit(&mut self) {
+        self.tab = self
+            .editor
+            .edit
+            .as_ref()
+            .map_or(Tab::Library, |edit| edit.origin);
+        self.editor.close_edit();
+        self.prepared = false;
+    }
+
     pub(in crate::sounds) fn edit_sound(
         &mut self,
         id: usize,
@@ -159,6 +206,7 @@ impl Board {
         };
         self.stop(scope.call);
         self.select(id);
+        let origin = self.tab;
         self.tab = Tab::Add;
         let local = self.prefs.edits.get(&original.path).copied();
         let mode = if !scope.manage || local.is_some() {
@@ -173,14 +221,7 @@ impl Board {
         let editor = &mut self.editor;
         editor.close_edit();
         editor.parked = editor.cut.take();
-        editor.edit = Some(Edit {
-            original: original.clone(),
-            mode,
-            replacement: false,
-            confirm: false,
-            local,
-            end: 0,
-        });
+        editor.edit = Some(Edit::new(original.clone(), mode, origin, local));
         editor.note.clear();
         editor.changing_file = false;
         let kb = editor.kb();
@@ -229,7 +270,6 @@ impl Board {
             self.hint = "Saved on this device.".into();
         }
         self.dirty = true;
-        self.editor.close_edit();
-        self.tab = Tab::Library;
+        self.leave_edit();
     }
 }

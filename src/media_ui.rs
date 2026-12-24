@@ -21,6 +21,8 @@ fn near(ui: &eg::Ui) -> bool {
 }
 fn public_links(ch: &Value, m: &Value, channels: &[Value]) -> bool {
     crate::chat::public_channel(ch, channels)
+        && !crate::messages::temporary(m)
+        && !flag(m, "nsfw")
         && !flag(m, "_opened")
         && !flag(m, "encrypted")
         && !dm::protected(m)
@@ -354,265 +356,6 @@ impl App {
         })
     }
 
-    /// Lay out the entire preview once. A slow provider, a tall portrait,
-    /// missing metadata or a thumbnail retry can only change the pixels inside.
-    fn link_card(&self, ui: &mut eg::Ui, p: Palette, url: &str) -> Option<Action> {
-        if let Some(item) = media::links::Target::detect(url) {
-            return self.provider_card(ui, p, url, item);
-        }
-        let id = ui.id().with("expand");
-        let folded = self.media.folded.borrow().contains(&id);
-        let width = ui.available_width().clamp(1., 470.);
-        let height = if folded {
-            34.
-        } else if width < 315. {
-            154.
-        } else {
-            136.
-        };
-        let request = !folded && near(ui);
-        let (card, _) = ui.allocate_exact_size(eg::vec2(width, height), eg::Sense::hover());
-        if !request && !ui.is_rect_visible(card) {
-            return None;
-        }
-        let state = self.media.preview(url, request);
-        let draw = ui.painter().with_clip_rect(card.intersect(ui.clip_rect()));
-        let origin = media::external(url)
-            .and_then(|u| u.host_str().map(str::to_owned))
-            .unwrap_or_default();
-        let header = card.left_top() + eg::vec2(15., 9.);
-        let fold = eg::Rect::from_center_size(
-            card.right_top() + eg::vec2(-17., 17.),
-            eg::Vec2::splat(28.),
-        );
-        let toggle = w::hand(ui.interact(fold, id, eg::Sense::click())).on_hover_text(if folded {
-            "Show preview"
-        } else {
-            "Hide preview"
-        });
-        if toggle.clicked() {
-            let mut set = self.media.folded.borrow_mut();
-            if !set.remove(&id) {
-                set.insert(id);
-            }
-        }
-        draw.rect_filled(card, p.radius, p.card);
-        draw.rect_filled(
-            eg::Rect::from_min_size(card.min + eg::vec2(0., 3.), eg::vec2(3., height - 6.)),
-            2,
-            p.link,
-        );
-        if toggle.hovered() {
-            draw.rect_filled(fold, 7, p.hover);
-        }
-        w::icon(
-            &draw,
-            fold.center(),
-            if folded {
-                i::CHEVRON_DOWN
-            } else {
-                i::CHEVRON_UP
-            },
-            14.,
-            p.secondary,
-        );
-        let text = |pos: eg::Pos2,
-                    value: &str,
-                    size: f32,
-                    colour: C,
-                    heavy: bool,
-                    max: f32,
-                    rows: usize| {
-            let font = if heavy {
-                eg::FontId::new(size, eg::FontFamily::Name("Semibold".into()))
-            } else {
-                eg::FontId::proportional(size)
-            };
-            let mut job = eg::text::LayoutJob::simple(value.to_owned(), font, colour, max.max(1.));
-            job.wrap.max_rows = rows;
-            job.wrap.overflow_character = Some('…');
-            let line = draw.layout_job(job);
-            let h = line.size().y;
-            draw.galley(pos, line, colour);
-            h
-        };
-        let (site, icon) = match &state {
-            Load::Ready(data) => {
-                let site = if data.site.is_empty() || data.site.eq_ignore_ascii_case(&data.host) {
-                    data.host.clone()
-                } else {
-                    format!("{}  ·  {}", data.site, data.host)
-                };
-                (
-                    site,
-                    if data.video {
-                        i::CLAPPERBOARD
-                    } else {
-                        i::LINK_2
-                    },
-                )
-            }
-            _ => (origin, i::LINK_2),
-        };
-        w::icon(&draw, header + eg::vec2(6., 8.), icon, 14., p.secondary);
-        text(
-            header + eg::vec2(20., 0.),
-            &site,
-            12.,
-            p.secondary,
-            true,
-            width - 68.,
-            1,
-        );
-        if folded {
-            return None;
-        }
-        let start = header + eg::vec2(0., 25.);
-        let bottom = card.right_bottom() - eg::vec2(12., 11.);
-        let body = eg::Rect::from_min_max(start, bottom);
-        let data = match state {
-            Load::Waiting => {
-                for (n, f) in [0.67, 0.91, 0.8].into_iter().enumerate() {
-                    let rect = eg::Rect::from_min_size(
-                        start + eg::vec2(0., 7. + 23. * n as f32),
-                        eg::vec2((width - 30.).max(1.) * f, if n == 0 { 14. } else { 10. }),
-                    );
-                    draw.rect_filled(rect, 5, p.line);
-                }
-                return None;
-            }
-            Load::Failed(reason) => {
-                let r = w::hand(ui.interact(body, id.with("retry"), eg::Sense::click()))
-                    .on_hover_text(reason);
-                w::icon(
-                    &draw,
-                    body.left_center() + eg::vec2(9., 0.),
-                    i::REFRESH_CW,
-                    18.,
-                    p.link,
-                );
-                text(
-                    body.left_center() + eg::vec2(25., -9.),
-                    "Retry preview",
-                    14.,
-                    p.link,
-                    true,
-                    width - 55.,
-                    1,
-                );
-                if r.clicked() {
-                    self.media.retry(url)
-                }
-                return None;
-            }
-            Load::Ready(data) => data,
-        };
-        let mut copy = body;
-        let mut action = None;
-        if !data.images.is_empty() && width > 175. {
-            let side = (body.width() * 0.35).clamp(54., 153.);
-            let image_height = (side * 0.85).min(body.height());
-            let area = eg::Rect::from_min_size(
-                eg::pos2(body.right() - side, body.top()),
-                eg::vec2(side, image_height),
-            );
-            copy.max.x = area.left() - 12.;
-            let mut slides = vec![];
-            let mut selected = None;
-            let count = data.images.len();
-            for (n, src) in data.images.iter().enumerate() {
-                let bounds = if count == 1 {
-                    area
-                } else {
-                    let h = if count == 2 {
-                        area.height()
-                    } else {
-                        (area.height() - 3.) / 2.
-                    };
-                    let w = if count == 3 && n == 2 {
-                        side
-                    } else {
-                        (side - 3.) / 2.
-                    };
-                    eg::Rect::from_min_size(
-                        area.min + eg::vec2((n % 2) as f32 * (w + 3.), (n / 2) as f32 * (h + 3.)),
-                        eg::vec2(w, h),
-                    )
-                };
-                let r = ui.interact(bounds, id.with(("thumb", n)), eg::Sense::click());
-                draw.rect_filled(bounds, 6, p.input);
-                match self.media.image_in(ui, bounds, src, None, 1536, request) {
-                    Load::Ready(tex) => {
-                        w::picture(&draw, bounds, &tex, 6);
-                        let r = r.on_hover_cursor(eg::CursorIcon::ZoomIn);
-                        if r.hovered() {
-                            draw.circle_filled(bounds.center(), 13., C::from_black_alpha(165));
-                            w::icon(&draw, bounds.center(), i::MAXIMIZE_2, 14., C::WHITE);
-                        }
-                        if r.clicked() {
-                            selected = Some((
-                                slides.len(),
-                                crate::motion::Photo::from_tile(ui, bounds, Some(r.id)),
-                            ));
-                        }
-                        slides.push(media::Slide::Ready(tex, None));
-                    }
-                    Load::Waiting => w::icon(&draw, bounds.center(), i::IMAGE, 18., p.muted),
-                    Load::Failed(reason) => {
-                        w::icon(&draw, bounds.center(), i::REFRESH_CW, 16., p.muted);
-                        if w::hand(r).on_hover_text(reason).clicked() {
-                            self.media.retry(src)
-                        }
-                    }
-                }
-            }
-            action = selected.map(|(current, motion)| {
-                Action::View(Viewer {
-                    motion,
-                    slides,
-                    current,
-                    zoom: 1.,
-                    pan: eg::Vec2::ZERO,
-                })
-            });
-        }
-        let link =
-            w::hand(ui.interact(copy, id.with("link"), eg::Sense::click())).on_hover_text(url);
-        let title = if data.title.is_empty() {
-            &data.host
-        } else {
-            &data.title
-        };
-        let title_h = text(
-            start,
-            title,
-            15.,
-            if link.hovered() { p.text } else { p.link },
-            true,
-            copy.width(),
-            2,
-        );
-        if !data.detail.is_empty() {
-            let remaining = (copy.height() - title_h - 5.).max(0.);
-            let lines = (remaining / 16.).floor() as usize;
-            if lines > 0 {
-                text(
-                    start + eg::vec2(0., title_h + 5.),
-                    &data.detail,
-                    13.5,
-                    p.secondary,
-                    false,
-                    copy.width(),
-                    lines,
-                );
-            }
-        }
-        if link.clicked() {
-            ui.ctx().open_url(eg::OpenUrl::new_tab(url))
-        }
-        action
-    }
-
     pub fn lightbox(&mut self, ctx: &eg::Context, p: Palette) {
         if self.media.browser.is_some() {
             self.show_browser(ctx, p);
@@ -775,6 +518,13 @@ fn encrypted_links_never_leave_the_client() {
     let m = json!({"content":"https://example.org/path"});
     assert!(public_links(&public, &m, &[]));
     assert!(!public_links(&public, &json!({"_opened":true}), &[]));
+    for message in [
+        json!({"burn_seconds":5}),
+        json!({"destruct_at":"later"}),
+        json!({"nsfw":true}),
+    ] {
+        assert!(!public_links(&public, &message, &[]));
+    }
     for field in [
         "is_private",
         "encrypted",

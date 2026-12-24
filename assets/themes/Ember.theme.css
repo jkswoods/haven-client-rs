@@ -1,0 +1,21 @@
+/**
+ * @name Ember
+ * @description Warm charcoal with peach accents
+ * @haven-theme-api 1
+ */
+:root {
+  --bg-primary: #231f22;
+  --bg-secondary: #1c191c;
+  --bg-tertiary: #141115;
+  --bg-card: #302a2c;
+  --bg-input: #332b30;
+  --bg-hover: #40343b;
+  --bg-active: #523633;
+  --text-primary: #fff6ee;
+  --text-secondary: #d9ccca;
+  --text-muted: #b5a4aa;
+  --accent: #ffb58e;
+  --accent-text: #411b13;
+  --border: #45363b;
+  --text-link: #ffd394;
+}

@@ -276,7 +276,7 @@ fn front(_: &Pointer) -> Option<(Display, bool)> {
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn prepare_window(title: &str) {
+pub(super) fn prepare_window(title: &str) {
     use objc2_app_kit::{NSApplication, NSStatusWindowLevel, NSWindowCollectionBehavior as B};
     let Some(mtm) = objc2_foundation::MainThreadMarker::new() else {
         return;

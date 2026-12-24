@@ -89,12 +89,60 @@ impl Default for Palette {
         }
     }
 }
-pub const BUILTINS:&[(&str,&str)]=&[
-    ("Harbour",""),
-    ("Daylight",":root{--bg-primary:#f7f9fc;--bg-secondary:#edf1f6;--bg-tertiary:#e2e9f2;--bg-card:#fff;--bg-input:#fff;--bg-hover:#dce6ee;--bg-active:#ccebe4;--text-primary:#142538;--text-secondary:#384c66;--text-muted:#596d84;--accent:#087963;--accent-text:#fff;--text-link:#265cae;--success:#0a7855;--danger:#aa2743;--border:#d6dee9}"),
-    ("Midnight",":root{--bg-primary:#1b1b2d;--bg-secondary:#161625;--bg-tertiary:#10101e;--bg-card:#25253d;--bg-input:#2a2943;--bg-hover:#34334d;--bg-active:#3a315c;--text-primary:#faf7ff;--text-secondary:#d1cde4;--text-muted:#aca6c6;--accent:#beabff;--accent-text:#201638;--border:#34344d;--text-link:#b9c9ff}"),
-    ("Ember",":root{--bg-primary:#231f22;--bg-secondary:#1c191c;--bg-tertiary:#141115;--bg-card:#302a2c;--bg-input:#332b30;--bg-hover:#40343b;--bg-active:#523633;--text-primary:#fff6ee;--text-secondary:#d9ccca;--text-muted:#b5a4aa;--accent:#ffb58e;--accent-text:#411b13;--border:#45363b;--text-link:#ffd394}"),
+// Preset names double as persisted catalogue keys. Keep Harbour first for
+// profiles that haven't made a selection.
+pub const BUILTINS: &[(&str, &str)] = &[
+    ("Harbour", ""),
+    (
+        "Daylight",
+        include_str!("../assets/themes/Daylight.theme.css"),
+    ),
+    (
+        "Midnight",
+        include_str!("../assets/themes/Midnight.theme.css"),
+    ),
+    ("Ember", include_str!("../assets/themes/Ember.theme.css")),
+    ("Onyx", include_str!("../assets/themes/Onyx.theme.css")),
+    ("Cobalt", include_str!("../assets/themes/Cobalt.theme.css")),
+    ("Canopy", include_str!("../assets/themes/Canopy.theme.css")),
+    ("Linen", include_str!("../assets/themes/Linen.theme.css")),
+    (
+        "Blossom",
+        include_str!("../assets/themes/Blossom.theme.css"),
+    ),
+    ("Frost", include_str!("../assets/themes/Frost.theme.css")),
+    (
+        "Wisteria",
+        include_str!("../assets/themes/Wisteria.theme.css"),
+    ),
+    ("Meadow", include_str!("../assets/themes/Meadow.theme.css")),
 ];
+pub const EDITORS: &[(&str, &str)] = &[
+    (
+        "Darcula",
+        include_str!("../assets/themes/Darcula.theme.css"),
+    ),
+    (
+        "Dracula",
+        include_str!("../assets/themes/Dracula.theme.css"),
+    ),
+    ("Nord", include_str!("../assets/themes/Nord.theme.css")),
+    (
+        "Gruvbox",
+        include_str!("../assets/themes/Gruvbox.theme.css"),
+    ),
+    (
+        "Solarized Dark",
+        include_str!("../assets/themes/Solarized Dark.theme.css"),
+    ),
+    (
+        "Solarized Light",
+        include_str!("../assets/themes/Solarized Light.theme.css"),
+    ),
+];
+pub fn presets() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    BUILTINS.iter().chain(EDITORS)
+}
 pub fn metadata<'a>(content: &'a str, key: &str) -> Option<&'a str> {
     let (_, after) = content.split_once("/**")?;
     let block = after.split_once("*/")?.0;
@@ -277,8 +325,55 @@ impl Palette {
     }
 }
 #[cfg(test)]
+pub(crate) fn contrast(a: C, b: C) -> f32 {
+    let luminance = |v: C| {
+        let linear = |c: u8| {
+            let n = f32::from(c) / 255.;
+            if n <= 0.04045 {
+                n / 12.92
+            } else {
+                ((n + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(v.r()) + 0.7152 * linear(v.g()) + 0.0722 * linear(v.b()) + 0.05
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    a.max(b) / a.min(b)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presets_have_distinct_readable_light_and_dark_surfaces() {
+        let mut backgrounds = std::collections::HashSet::new();
+        let mut names = std::collections::HashSet::new();
+        let mut modes = [0, 0];
+        for &(name, css) in presets() {
+            let p = if name == "Harbour" {
+                Palette::default()
+            } else {
+                assert_eq!(metadata(css, "name"), Some(name));
+                Palette::from_css(css).unwrap()
+            };
+            assert!(names.insert(name) && backgrounds.insert(p.bg));
+            modes[usize::from(light(p.bg))] += 1;
+            assert!(contrast(p.on_accent, p.accent) >= 4.5, "{name} button");
+            for surface in [p.bg, p.card, p.nav, p.input] {
+                for ink in [p.text, p.secondary, p.link] {
+                    assert!(
+                        contrast(ink, surface) >= 4.5,
+                        "{name} ink {ink:?} on {surface:?}"
+                    );
+                }
+            }
+            for ink in [p.accent, p.success, p.danger] {
+                assert!(contrast(ink, p.card) >= 4.5, "{name} accent {ink:?}");
+            }
+        }
+        assert!(modes.iter().all(|n| *n >= 6));
+    }
     #[test]
     fn palette_tokens() {
         let p=Palette::from_css("/** @name Moon @haven-theme-api 1 */ :root{/* ignored */ --x:#369;--bg-primary:var(--x);--accent:rgb(19, 28, 50);--radius:.5rem;--msg-gap:70px} .test{--accent:#fff}").unwrap();

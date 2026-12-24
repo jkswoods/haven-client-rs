@@ -12,7 +12,11 @@ const X_POST: &str = "https://x.com/author/status/1000123";
 const REDDIT: &str = "https://www.reddit.com/r/rust/comments/abc345/post/";
 const TWITCH: &str = "https://www.twitch.tv/example";
 const STEAM: &str = "https://store.steampowered.com/app/9/Example/";
+const STEAM_TAG: &str = "https://store.steampowered.com/tags/en/City%20Builder/";
 const GITHUB: &str = "https://github.com/example/project";
+const ISSUE: &str = "https://github.com/example/project/issues/27#issuecomment-300";
+const PULL: &str = "https://github.com/example/project/pull/42";
+const WEBSITE: &str = "https://example.org/page";
 const MAPS:&str="https://www.google.com/maps/place/Tower+Bridge/@51.50546,-0.07536,16z/data=!3d51.50546!4d-0.07536";
 const TIKTOK: &str = "https://www.tiktok.com/@example/video/123456789";
 const YOUTUBE: &str = "https://youtu.be/aqz-KE-bpKQ?t=78";
@@ -99,14 +103,25 @@ impl Example {
         );
     }
     fn details(&self) {
-        let Some(q) = Target::detect(self.url).unwrap().lookup() else {
+        let Some(q) = Target::detect(self.url).and_then(|target| target.lookup()) else {
             return;
         };
         let data=match &q{
+            Query::SteamTag(_) => {
+                let html = (1..=5).map(|id| format!(r#"<a data-ds-appid="{id}" class="search_result_row"><span class="title">New town {id}</span><div class="discount_final_price">Free</div></a>"#)).collect::<String>();
+                Data::SteamTag(api::TagGames::parse("City Builder".into(), &json!({"success":1,"results_html":html})).unwrap())
+            }
             Query::Workshop(id)=>Data::Workshop(api::Workshop::parse(*id,&json!({"response":{"publishedfiledetails":[{"publishedfileid":"42","result":1,"visibility":0,"banned":0,"title":"Example mod","description":"A useful mod."}]}})).unwrap()),
             Query::Spotify(item)=>Data::Spotify(api::Record::parse(item,&json!({"provider_name":"Spotify","title":"An album"})).unwrap()),
             Query::Twitch(_)=>Data::Twitch(api::Broadcast{name:"Example".into(),fans:350,..Default::default()}),
             Query::Game(_)=>Data::Game(Game{title:"Example".into(),gallery:(0..6).map(|n|format!("https://cdn.steamstatic.com/s{n}.jpg")).collect(),price:"£9.50".into(),reviews:"Very Positive".into(),positive:Some(95),total:3456,..Default::default()}),
+            Query::Repo(repo) if repo.thread.is_some()=>{
+                let (pull,n)=repo.thread.unwrap();
+                let v=json!({"number":n,"state":"open","draft":pull,"title":"Keep chat in place","body":"Preserve the anchor.","user":{"login":"riley"},"comments":3,
+                    "base":{"repo":{"full_name":repo.slug,"private":false}},"repository_url":"https://api.github.com/repos/example/project","html_url":self.url.split('#').next(),
+                    "changed_files":3,"additions":34,"deletions":8,"labels":[{"name":"bug"}]});
+                Data::GithubThread(api::Thread::parse(repo,&v).unwrap())
+            }
             Query::Repo(_)=>Data::Github(Repository{summary:"A useful library".into(),tags:vec!["compiler".into()],stars:90,forks:18,language:"Rust".into(),..Default::default()}),
             Query::Word(_)=>Data::Word(api::definitions("GG",&json!({"list":[{"word":"GG","definition":"Good [game]","example":"GG to both teams"},{"word":"GG","definition":"Second meaning"}]})).unwrap()),
             Query::TikTok(..)=>Data::TikTok(Video{title:"This is a caption.".into(),views:54,seconds:62,..Default::default()}),
@@ -121,7 +136,7 @@ impl Example {
             Default::default(),
         );
         self.put(
-            Key::Image(src.into(), None, size),
+            Key::Artwork(src.into(), size),
             Cached::Movie(Movie {
                 frames: vec![(tex, 0)],
                 duration: 0,
@@ -152,6 +167,18 @@ impl Example {
     fn show(&self) -> Shot {
         self.frame(vec![])
     }
+    fn arrow(&self, key: eg::Key) {
+        for pressed in [true, false] {
+            let response = self.frame(vec![eg::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers: eg::Modifiers::NONE,
+            }]);
+            assert!(response.opens().is_none());
+        }
+    }
     fn click(&self, label: &str) -> Shot {
         self.show();
         self.click_at(self.show().at(label))
@@ -176,7 +203,8 @@ impl Example {
 #[test]
 fn previews_keep_row_height_on_load_retry_and_failure() {
     for link in [
-        GITHUB, STEAM, TIKTOK, YOUTUBE, MAPS, URBAN, TWITCH, SPOTIFY, X_POST, REDDIT, WORKSHOP,
+        WEBSITE, ISSUE, PULL, GITHUB, STEAM, STEAM_TAG, TIKTOK, YOUTUBE, MAPS, URBAN, TWITCH,
+        SPOTIFY, X_POST, REDDIT, WORKSHOP,
     ] {
         let mut item = Example::new(link);
         for width in [250., 335., 410., 475., 620.] {
@@ -196,6 +224,193 @@ fn previews_keep_row_height_on_load_retry_and_failure() {
             assert_eq!(item.show().y, y, "{link}");
         }
     }
+}
+
+#[test]
+fn steam_tag_requests_are_opt_in_and_paging_is_local() {
+    let mut item = Example::new(STEAM_TAG);
+    let (tx, rx) = mpsc::sync_channel(10);
+    item.app.media.queued = Some(tx);
+    item.app.prefs.provider_previews = false;
+    item.info();
+    let height = item.show().y;
+    item.show().at("City Builder");
+    assert!(rx.try_iter().all(|j| !matches!(j.key, Key::Lookup(_))));
+    item.click("Load games");
+    item.show();
+    let request = rx.try_recv().unwrap();
+    assert!(matches!(request.key, Key::Lookup(Query::SteamTag(_))));
+    item.details();
+    for width in [620., 258.] {
+        item.width = width;
+        let first = item.show();
+        if width == 620. {
+            assert_eq!(first.y, height);
+        }
+        first.at("New town 1");
+        assert!(first.find("New town 4").is_none());
+        assert!(item
+            .click(&crate::icons::CHEVRON_RIGHT.to_string())
+            .opens()
+            .is_none());
+        let next = item.show();
+        assert_eq!(first.y, next.y);
+        assert!(next.find("New town 1").is_none());
+        item.arrow(eg::Key::ArrowLeft);
+        item.show().at("New town 1");
+        item.arrow(eg::Key::ArrowRight);
+        item.show().at("New town 4");
+        assert_eq!(
+            item.click("New town 4").opens(),
+            Some("https://store.steampowered.com/app/4/")
+        );
+        item.click(&crate::icons::CHEVRON_LEFT.to_string());
+    }
+    assert!(rx.try_recv().is_err());
+    item.app.prefs.streamer = true;
+    assert!(item.show().find("New town 1").is_none());
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn github_discussion_actions_keep_their_thread_and_change_views_locally() {
+    for (url, label, status) in [(ISSUE, "Open issue", "Open"), (PULL, "Open PR", "Draft")] {
+        let item = Example::new(url);
+        item.info();
+        let y = item.show().y;
+        item.details();
+        item.show().at(status);
+        item.show().at("Keep chat in place");
+        assert_eq!(item.click(label).opens(), Some(url));
+        assert!(item.click("Details").opens().is_none());
+        item.show().at("Preserve the anchor.");
+        assert_eq!(item.show().y, y);
+        item.click("Overview");
+        if url == PULL {
+            assert_eq!(
+                item.click("Files changed").opens(),
+                Some("https://github.com/example/project/pull/42/files")
+            );
+        } else {
+            assert!(item.show().find("Files changed").is_none());
+        }
+        assert!(item.show().find("README").is_none());
+    }
+}
+
+#[test]
+fn ordinary_websites_share_the_provider_controls_and_do_not_contact_a_provider() {
+    let mut item = Example::new(WEBSITE);
+    let (tx, rx) = mpsc::sync_channel(10);
+    item.app.media.queued = Some(tx);
+    item.info();
+    let first = item.show();
+    assert!(matches!(rx.try_recv().unwrap().key, Key::Artwork(_, 768)));
+    assert_eq!(item.click("Example title").opens(), Some(WEBSITE));
+    assert!(item.click(&crate::icons::COPY.to_string()).copies(WEBSITE));
+    item.click(&crate::icons::CHEVRON_UP.to_string());
+    assert!(item.show().y < first.y);
+    item.click(&crate::icons::CHEVRON_DOWN.to_string());
+    assert_eq!(item.show().y, first.y);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn old_cards_stay_local_until_refresh_rechecks_this_link() {
+    let mut item = Example::new(STEAM_TAG);
+    item.info();
+    item.details();
+    item.put(
+        Key::Preview(GITHUB.into()),
+        Cached::Error("Unavailable".into()),
+    );
+    let media = &mut item.app.media;
+    let (tx, rx) = mpsc::sync_channel(10);
+    media.queued = Some(tx);
+    for v in media.store.get_mut().values_mut() {
+        v.created -= Duration::from_secs(3650);
+    }
+    for _ in 0..4 {
+        item.show().at("New town 1");
+        assert!(matches!(
+            item.app.media.preview(GITHUB, true),
+            Load::Failed(_)
+        ));
+    }
+    assert!(rx.try_recv().is_err());
+    let y = item.show().y;
+    item.click(&crate::icons::REFRESH_CW.to_string());
+    assert_eq!(item.show().y, y);
+    assert!(matches!(rx.try_recv().unwrap().key,Key::Preview(url) if url == STEAM_TAG));
+    // Repeated redraws or a second click cannot skip the permission check.
+    item.app.media.refresh_preview(STEAM_TAG);
+    item.show();
+    assert!(matches!(
+        item.app.media.preview(GITHUB, true),
+        Load::Failed(_)
+    ));
+    assert!(rx.try_recv().is_err());
+    item.info();
+    item.show();
+    assert!(matches!(
+        rx.try_recv().unwrap().key,
+        Key::Lookup(Query::SteamTag(_))
+    ));
+    item.show();
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn switching_away_and_reconnecting_preserve_results_but_not_failed_jobs() {
+    let mut item = Example::new(STEAM_TAG);
+    item.info();
+    item.details();
+    let media = &mut item.app.media;
+    media.background(true);
+    media.budget(Instant::now() + PARK_AFTER);
+    media.suspend();
+    media.background(false);
+    let (tx, rx) = mpsc::sync_channel(10);
+    media.queued = Some(tx);
+    item.show().at("New town 1");
+    assert!(rx.try_recv().is_err());
+    item.app.disconnect();
+    assert!(item.app.media.store.borrow().is_empty());
+}
+
+#[test]
+fn texture_pressure_cannot_evict_metadata_and_metadata_has_its_own_lru_limit() {
+    let mut item = Example::new(STEAM_TAG);
+    item.info();
+    item.details();
+    let store = item.app.media.store.get_mut();
+    let now = Instant::now();
+    for i in 0..MAX_MEDIA + 8 {
+        store.insert(
+            Key::Artwork(format!("cover{i}"), 320),
+            Entry {
+                value: Cached::Error("offline".into()),
+                used: now,
+                created: now,
+            },
+        );
+    }
+    trim(store, ACTIVE_PIXELS, None);
+    assert_eq!(store.len(), MAX_MEDIA + 2);
+    assert!(store.contains_key(&Key::Preview(STEAM_TAG.into())));
+    for i in 0..MAX_DETAILS {
+        store.insert(
+            Key::Preview(format!("link{i}")),
+            Entry {
+                value: Cached::Error("offline".into()),
+                used: now,
+                created: now,
+            },
+        );
+    }
+    trim(store, ACTIVE_PIXELS, None);
+    assert_eq!(store.len(), MAX_MEDIA + MAX_DETAILS);
+    assert!(!store.contains_key(&Key::Preview(STEAM_TAG.into())));
 }
 
 #[test]
@@ -279,8 +494,14 @@ fn gallery_pages_without_opening_a_browser() {
     }
     let first = item.show();
     first.at("1 / 6");
+    item.arrow(eg::Key::ArrowRight);
+    item.show().at("1 / 6");
     let next = item.click(&crate::icons::CHEVRON_RIGHT.to_string());
     assert!(next.opens().is_none());
+    item.show().at("2 / 6");
+    item.arrow(eg::Key::ArrowRight);
+    item.show().at("3 / 6");
+    item.arrow(eg::Key::ArrowLeft);
     item.show().at("2 / 6");
     item.click(&crate::icons::CHEVRON_LEFT.to_string());
     item.click(&crate::icons::CHEVRON_LEFT.to_string());
@@ -288,6 +509,48 @@ fn gallery_pages_without_opening_a_browser() {
     last.at("6 / 6");
     assert_eq!(first.y, last.y);
     assert_eq!(item.click("View store").opens(), Some(STEAM));
+}
+
+#[test]
+fn galleries_only_queue_visible_artwork_and_reuse_previously_opened_slides() {
+    let mut item = Example::new(STEAM);
+    let (tx, rx) = mpsc::sync_channel(20);
+    item.app.media.queued = Some(tx);
+    item.info();
+    item.show();
+    let first = rx.try_iter().collect::<Vec<_>>();
+    assert_eq!(
+        first.len(),
+        1,
+        "avoid a second poster while fetching game details"
+    );
+    assert!(matches!(first[0].key, Key::Lookup(Query::Game(_))));
+    item.details();
+    item.image("https://cdn.steamstatic.com/s2.jpg", GALLERY_PREVIEW);
+    item.show();
+    item.show();
+    let images: Vec<_> = rx.try_iter().map(|j| j.key).collect();
+    assert_eq!(images.len(), 3);
+    assert!(images.contains(&Key::Artwork(
+        "https://cdn.steamstatic.com/s0.jpg".into(),
+        GALLERY_PREVIEW
+    )));
+    for n in [1, 3] {
+        assert!(images.contains(&Key::Artwork(
+            format!("https://cdn.steamstatic.com/s{n}.jpg"),
+            GALLERY_THUMB
+        )));
+    }
+    let _ = item.ctx.run_ui(Default::default(), |ui| {
+        let offscreen = ui
+            .clip_rect()
+            .translate(eg::vec2(0., ui.clip_rect().height() + 20.));
+        let _ = item
+            .app
+            .media
+            .artwork(ui, offscreen, "https://example.org/unused.jpg", 640, true);
+    });
+    assert!(rx.try_recv().is_err());
 }
 
 #[test]
@@ -533,7 +796,7 @@ fn full_size_gallery_requests_only_the_active_slide_and_uses_its_small_image_whi
         slide.load(&item.app.media, &item.ctx),
         Load::Ready(_)
     ));
-    assert!(matches!(rx.try_recv().unwrap().key,Key::Image(src,None,1920) if src==original));
+    assert!(matches!(rx.try_recv().unwrap().key,Key::Artwork(src,1920) if src==original));
     assert!(rx.try_recv().is_err());
 }
 
@@ -541,7 +804,8 @@ fn full_size_gallery_requests_only_the_active_slide_and_uses_its_small_image_whi
 fn real_rows_fit_with_author_gutter_and_wrapped_links_at_every_stage() {
     use crate::extensions::catalog::Layout;
     for url in [
-        STEAM, GITHUB, MAPS, YOUTUBE, TIKTOK, URBAN, TWITCH, SPOTIFY, WORKSHOP, X_POST, REDDIT,
+        WEBSITE, ISSUE, PULL, STEAM, STEAM_TAG, GITHUB, MAPS, YOUTUBE, TIKTOK, URBAN, TWITCH,
+        SPOTIFY, WORKSHOP, X_POST, REDDIT,
     ] {
         let mut item = Example::new(url);
         let msg = json!({"id":101,"user_id":42,"username":"Example","content":format!("Have a look at this one.\n{url}")});

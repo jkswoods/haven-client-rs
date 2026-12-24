@@ -1,0 +1,24 @@
+/**
+ * @name Cobalt
+ * @description Deep ocean blue with electric cyan
+ * @haven-theme-api 1
+ */
+:root {
+  --bg-primary: #0d2143;
+  --bg-secondary: #0a1835;
+  --bg-tertiary: #061029;
+  --bg-card: #142f56;
+  --bg-input: #193963;
+  --bg-hover: #204471;
+  --bg-active: #164870;
+  --text-primary: #f2f8ff;
+  --text-secondary: #d0e5ff;
+  --text-muted: #aac3e7;
+  --accent: #70deff;
+  --accent-text: #062545;
+  --text-link: #8ddbff;
+  --border: #2a4a71;
+  --success: #6ee5bc;
+  --danger: #ff9eab;
+  --radius: 8px;
+}

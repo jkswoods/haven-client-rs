@@ -489,7 +489,8 @@ impl App {
             "channels-list" => {
                 if !self.connected {
                     if !self.token.is_empty() {
-                        self.media.start(self.host.clone(), self.token.clone());
+                        self.media
+                            .start(self.host.clone(), self.token.clone(), &self.identity);
                     }
                     self.addons.start(&self.host, &self.user);
                     self.status.clear();

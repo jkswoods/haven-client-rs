@@ -60,7 +60,7 @@ impl Panel<'_> {
         }
         if loaded || source.is_none() {
             let c = b.center();
-            let radius = if r.hovered() { 24. } else { 22. };
+            let radius = 22. + self.hover(&r) * 2.;
             if youtube {
                 self.draw.rect_filled(
                     eg::Rect::from_center_size(c, eg::vec2(radius * 2.7, radius * 1.89)),
@@ -213,7 +213,9 @@ impl Panel<'_> {
         }
         let width = (b.right() - share.right() - 6.).min(137.);
         let action = rect(b.right() - width, bottom, width, 32.);
-        let play = if secs > 0 {
+        let play = if width < 111. {
+            "Play".into()
+        } else if secs > 0 {
             format!("Play at {time}")
         } else {
             "Watch video".into()

@@ -1,6 +1,6 @@
 use super::*;
-use crate::widgets::EditMenu as _;
-use crate::{eg, theme::bold};
+use crate::widgets::dialog;
+use crate::{eg, icons as i, theme::bold, widgets as w};
 
 impl Manager {
     pub fn controls(&mut self, ui: &mut eg::Ui) {
@@ -47,30 +47,8 @@ impl Manager {
                     ui.horizontal(|ui| {
                         if theme {
                             let (rect, _) =
-                                ui.allocate_exact_size(eg::vec2(66., 49.), eg::Sense::hover());
-                            let v = item.preview;
-                            ui.painter().rect_filled(rect, 7, v.rail);
-                            let mut a = rect.shrink(3.);
-                            a.set_left(a.left() + 13.);
-                            ui.painter().rect_filled(a, 4, v.bg);
-                            ui.painter().rect_filled(
-                                eg::Rect::from_min_size(
-                                    a.min + eg::vec2(5., 7.),
-                                    eg::vec2(22., 4.),
-                                ),
-                                2,
-                                v.accent,
-                            );
-                            for y in [18., 26., 34.] {
-                                ui.painter().rect_filled(
-                                    eg::Rect::from_min_size(
-                                        a.min + eg::vec2(5., y),
-                                        eg::vec2(34., 2.),
-                                    ),
-                                    1,
-                                    v.secondary,
-                                );
-                            }
+                                ui.allocate_exact_size(eg::vec2(84., 52.), eg::Sense::hover());
+                            themes::sample(ui.painter(), rect, item.preview);
                         }
                         let width = (ui.available_width() - 113.).max(150.);
                         ui.vertical(|ui| {
@@ -131,7 +109,7 @@ impl Manager {
                                     !working
                                         && !item.blocked
                                         && !self.prefs.safe
-                                        && !(theme && enabled),
+                                        && !(theme && enabled && self.loading_theme.is_none()),
                                     eg::Button::new(bold(label, 13.).color(if enabled {
                                         p.accent
                                     } else {
@@ -237,53 +215,195 @@ impl Manager {
             }
         });
     }
+    fn import(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Haven theme or plugin", &["css", "js"])
+            .pick_file()
+        else {
+            return;
+        };
+        match catalog::install(&path) {
+            Ok(item) => {
+                self.plugins = item.kind != Kind::Theme;
+                self.filter = themes::Filter::All;
+                self.search.clone_from(&item.name);
+                self.notice = format!("Installed {} locally.", item.name);
+                if !self.items.iter().any(|i| i.key == item.key) {
+                    self.items.push(item);
+                }
+            }
+            Err(e) => self.notice = e,
+        }
+    }
+    fn catalogue(&mut self, ui: &mut eg::Ui, available: f32) {
+        let query = self.search.trim().to_lowercase();
+        let mut tiles = vec![];
+        let mut rows = vec![];
+        for (index, item) in self.items.iter().enumerate() {
+            let theme = item.kind == Kind::Theme;
+            if self.plugins == theme || (theme && !self.filter.accepts(item)) {
+                continue;
+            }
+            if !query.is_empty()
+                && ![&item.name, &item.author, &item.detail]
+                    .iter()
+                    .any(|text| text.to_lowercase().contains(&query))
+            {
+                continue;
+            }
+            if theme && item.origin == Origin::BuiltIn {
+                tiles.push(index);
+            } else {
+                rows.push(index);
+            }
+        }
+        if tiles.is_empty() && rows.is_empty() {
+            ui.label(if self.plugins {
+                "No matching plugins."
+            } else {
+                "No matching themes."
+            });
+            return;
+        }
+        if !tiles.is_empty() {
+            tiles.sort_by_key(|&idx| {
+                let item = &self.items[idx];
+                (
+                    themes::Filter::Editor.accepts(item),
+                    crate::theme::light(item.preview.bg),
+                )
+            });
+            self.theme_grid(ui, &tiles, available);
+        }
+        rows.sort_by_key(|&idx| match self.items[idx].origin {
+            Origin::Local => 0,
+            Origin::Server => 1,
+            Origin::BuiltIn => 2,
+        });
+        if !self.plugins && !rows.is_empty() {
+            w::caption(ui, self.palette, "Local and server themes");
+        }
+        for index in rows {
+            let before = self.items.len();
+            self.card(ui, index);
+            if self.items.len() != before {
+                break;
+            }
+        }
+    }
+    fn toolbar(&mut self, ui: &mut eg::Ui) {
+        let p = self.palette;
+        ui.horizontal(|ui| {
+            ui.label(bold("Customise Haven", 22.).color(p.text));
+            ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                if dialog::done(ui, p) {
+                    self.open = false;
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            for (value, label) in [(false, "Themes"), (true, "Plugins")] {
+                if dialog::tab(ui, p, &mut self.plugins, value, label) {
+                    self.search.clear();
+                }
+            }
+            ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                if w::hand(ui.button("Import file…")).clicked() {
+                    self.import()
+                }
+                if w::tool(ui, p, i::REFRESH_CW, "Reload themes and plugins", false).clicked() {
+                    self.refresh()
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            let reserve = if self.plugins { 0. } else { 234. };
+            dialog::search(
+                ui,
+                p,
+                &mut self.search,
+                ui.available_width() - reserve,
+                if self.plugins {
+                    "Find plugins"
+                } else {
+                    "Find themes"
+                },
+            );
+            if !self.plugins {
+                use themes::Filter;
+                ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    for (filter, label) in [
+                        (Filter::Editor, "Editor"),
+                        (Filter::Dark, "Dark"),
+                        (Filter::Light, "Light"),
+                        (Filter::All, "All"),
+                    ] {
+                        w::hand(ui.selectable_value(&mut self.filter, filter, bold(label, 13.)));
+                    }
+                });
+            }
+        });
+    }
     pub fn show(&mut self, ctx: &eg::Context) {
         if !self.open {
             return;
         }
         let p = self.palette;
-        let response=eg::Modal::new("appearance".into()).frame(eg::Frame::new().fill(p.bg).corner_radius(16).inner_margin(22).stroke(eg::Stroke::new(1.0f32,p.line))).show(ctx,|ui|{
-            ui.set_width((ctx.content_rect().width()-100.).clamp(410.,660.));
-            if let Some(key)=self.ask.clone(){return self.approval(ui,key)}
-            ui.horizontal(|ui|{
-                ui.label(bold("Customise Haven",23.));
-                ui.with_layout(eg::Layout::right_to_left(eg::Align::Center),|ui|{if ui.button("Done").clicked(){self.open=false;}});
-            });
-            ui.add_space(5.);
-            ui.horizontal(|ui|{
-                for (value,label) in [(false,"Themes"),(true,"Plugins")]{
-                    if ui.selectable_label(self.plugins==value,bold(label,15.)).clicked(){self.plugins=value;self.search.clear()}
+        let response = dialog::modal(ctx, "appearance".into(), p)
+            .frame(w::panel(p).inner_margin(18))
+            .show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 74.).clamp(350., 694.));
+                if let Some(key) = self.ask.clone() {
+                    return self.approval(ui, key);
                 }
-                ui.with_layout(eg::Layout::right_to_left(eg::Align::Center),|ui|{
-                    if ui.button("Import file…").clicked(){
-                        if let Some(path)=rfd::FileDialog::new().add_filter("Haven theme or plugin",&["css","js"]).pick_file(){
-                            match catalog::install(&path){
-                                Ok(item)=>{self.plugins=item.kind!=Kind::Theme;self.search.clear();self.notice=format!("Installed {} locally.",item.name);if !self.items.iter().any(|i|i.key==item.key){self.items.push(item);}}
-                                Err(e)=>self.notice=e
-                            }
-                        }
+                self.toolbar(ui);
+                let hint = if self.prefs.safe {
+                    "Safe mode is active. Turn it off to restore your choices."
+                } else if self.plugins {
+                    "Scripts run only after approval."
+                } else {
+                    ""
+                };
+                let mut reserve = 226.;
+                if !self.notice.is_empty() {
+                    ui.add(
+                        eg::Label::new(eg::RichText::new(&self.notice).color(p.accent)).truncate(),
+                    )
+                    .on_hover_text(&self.notice);
+                    reserve += 25.;
+                }
+                if !hint.is_empty() {
+                    ui.label(eg::RichText::new(hint).size(13.).color(p.muted));
+                    reserve += 25.;
+                }
+                let height = (ctx.content_rect().height() - reserve).clamp(115., 494.);
+                let scroll = eg::ScrollArea::vertical()
+                    .max_height(height)
+                    .id_salt((self.plugins, self.filter))
+                    .auto_shrink([false, false]);
+                scroll.show(ui, |ui| self.catalogue(ui, height));
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    if w::hand(ui.checkbox(&mut self.prefs.safe, "Safe mode")).changed() {
+                        self.save();
+                        self.refresh();
                     }
-                    if ui.button("Reload").clicked(){self.refresh()}
+                    ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                        if w::hand(ui.button("Restore defaults")).clicked() {
+                            self.prefs = Preferences::default();
+                            self.save();
+                            self.refresh();
+                        }
+                        if w::hand(ui.button("Copy folder path")).clicked() {
+                            ui.ctx().copy_text(
+                                catalog::folder(!self.plugins).to_string_lossy().to_string(),
+                            );
+                            self.notice = "Folder path copied.".into();
+                        }
+                    });
                 });
             });
-            ui.edit(eg::TextEdit::singleline(&mut self.search).hint_text(if self.plugins{"Find plugins"}else{"Find themes"}).desired_width(f32::INFINITY).margin(9));
-            if !self.notice.is_empty(){ui.colored_label(p.accent,&self.notice);}
-            let hint=if self.prefs.safe{"Safe mode is active. Turn it off to restore your choices."}else if self.plugins{"Native layouts adapt the sidebar and message spacing. Scripts run only after approval."}else{"Apply a server palette or import a local .theme.css file. Native widgets use Haven’s colour and size tokens."};
-            ui.label(eg::RichText::new(hint).size(13.).color(p.muted));
-            let query=self.search.to_lowercase();
-            eg::ScrollArea::vertical().max_height((ctx.content_rect().height()-340.).clamp(145.,465.)).id_salt(self.plugins).auto_shrink([false,false]).show(ui,|ui|{
-                let mut rows=self.items.iter().enumerate().filter(|(_,i)|self.plugins!=(i.kind==Kind::Theme)&&format!("{} {} {}",i.name,i.author,i.detail).to_lowercase().contains(&query)).map(|(idx,it)|(idx,match it.origin{Origin::Local=>0,Origin::Server=>1,Origin::BuiltIn=>2})).collect::<Vec<_>>();
-                rows.sort_by_key(|(_,rank)|*rank);
-                if rows.is_empty(){ui.label("No matching files.");}
-                for (idx,_) in rows{let before=self.items.len();self.card(ui,idx);if self.items.len()!=before{break}}
-            });
-            ui.separator();
-            ui.horizontal(|ui|{
-                if ui.checkbox(&mut self.prefs.safe,"Safe mode").changed(){self.save();self.refresh();}
-                if ui.button("Restore defaults").clicked(){self.prefs=Preferences::default();self.save();self.refresh();}
-                if ui.button("Copy folder path").clicked(){ui.ctx().copy_text(catalog::folder(!self.plugins).to_string_lossy().to_string());self.notice="Folder path copied.".into();}
-            });
-        });
         if response.should_close() && self.ask.take().is_none() {
             self.open = false
         }

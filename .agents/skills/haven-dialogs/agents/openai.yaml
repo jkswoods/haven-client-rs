@@ -1,0 +1,4 @@
+interface:
+  display_name: "Haven Dialogs"
+  short_description: "Design and test native Haven dialogs and modal forms"
+  default_prompt: "Use $haven-dialogs to design this Haven Native dialog around the most common tasks, then verify it at compact and desktop sizes."

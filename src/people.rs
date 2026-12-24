@@ -1,5 +1,6 @@
 //! Server-authoritative member lists. Channel membership is for mentions,
 //! never a substitute for a presence event.
+mod avatar;
 use crate::widgets::EditMenu as _;
 use crate::{
     chat::preview,
@@ -9,6 +10,7 @@ use crate::{
     theme::{self, bold, Palette},
     widgets as w, App, C, R,
 };
+use avatar::Shape;
 use serde_json::{json, Value};
 use std::{cell::OnceCell, collections::HashMap, sync::mpsc, time::Instant};
 
@@ -28,7 +30,10 @@ pub struct Profiles {
     status: String,
     text: String,
     bio: String,
-    shape: String,
+    // No draft until the person makes a choice. A late server response can
+    // update an untouched field without overwriting a selection in progress.
+    shape: Option<Shape>,
+    pending_shape: Option<(Shape, Instant)>,
     upload: Option<mpsc::Receiver<Result<String, String>>>,
     note: String,
 }
@@ -192,8 +197,16 @@ pub fn tint(name: &str, p: Palette) -> C {
         p.link,
         p.success,
         p.danger,
-        C::from_rgb(171, 153, 242),
-        C::from_rgb(245, 178, 105),
+        if theme::light(p.bg) {
+            C::from_rgb(83, 50, 147)
+        } else {
+            C::from_rgb(171, 153, 242)
+        },
+        if theme::light(p.bg) {
+            C::from_rgb(128, 54, 7)
+        } else {
+            C::from_rgb(245, 178, 105)
+        },
     ];
     colors[name
         .bytes()
@@ -227,36 +240,6 @@ fn role_color(role: &Value, p: Palette) -> Option<C> {
         mix(c.b(), p.text.b()),
     ))
 }
-fn portrait(painter: &eg::Painter, rect: eg::Rect, tex: &eg::TextureHandle, shape: &str) {
-    if matches!(shape, "hex" | "diamond") {
-        let uv = w::cover(tex.size_vec2(), rect.size());
-        let mut mesh = eg::Mesh::with_texture(tex.id());
-        let n = if shape == "hex" { 6 } else { 4 };
-        mesh.vertices.push(eg::epaint::Vertex {
-            pos: rect.center(),
-            uv: uv.center(),
-            color: C::WHITE,
-        });
-        for j in 0..n {
-            let d = eg::Vec2::angled(std::f32::consts::TAU * (j as f32 / n as f32 - 0.25)) * 0.5;
-            mesh.vertices.push(eg::epaint::Vertex {
-                pos: rect.center() + rect.size() * d,
-                uv: uv.center() + uv.size() * d,
-                color: C::WHITE,
-            });
-            mesh.add_triangle(0, j + 1, (j + 1) % n + 1);
-        }
-        painter.add(mesh);
-    } else {
-        let factor = match shape {
-            "rounded" => 0.21,
-            "squircle" => 0.34,
-            "square" => 0.05,
-            _ => 0.5,
-        };
-        w::picture(painter, rect, tex, (rect.width() * factor).round() as u8);
-    }
-}
 fn role_tag(ui: &mut eg::Ui, p: Palette, r: &Value) {
     let color = role_color(r, p).unwrap_or(p.muted);
     eg::Frame::new()
@@ -277,6 +260,22 @@ fn role_tag(ui: &mut eg::Ui, p: Palette, r: &Value) {
             });
         });
 }
+// A status-only delta can arrive between choosing a shape and its receipt.
+// An omitted portrait is unchanged, while an explicit null removes the photo.
+fn with_portrait(mut update: Value, previous: &Value) -> Value {
+    if update["id"] == previous["id"] {
+        if Shape::record(&update).is_none() {
+            if let Some(shape) = Shape::record(previous) {
+                shape.set(&mut update);
+            }
+        }
+        if update.get("avatar").is_none() && previous["avatar"].is_string() {
+            update["avatar"] = previous["avatar"].clone();
+        }
+    }
+    update
+}
+
 fn update_list(list: &mut Vec<Value>, event: &str, data: &Value) {
     if data["visibilityMode"] == "none" {
         list.clear();
@@ -292,7 +291,7 @@ fn update_list(list: &mut Vec<Value>, event: &str, data: &Value) {
         list.retain(|v| !remove.contains(&v["id"]));
         for next in data["upsert"].as_array().into_iter().flatten() {
             if let Some(u) = list.iter_mut().find(|u| u["id"] == next["id"]) {
-                *u = next.clone()
+                *u = with_portrait(next.clone(), u);
             } else {
                 list.push(next.clone())
             }
@@ -345,7 +344,11 @@ impl App {
                             .flatten()
                             .find(|v| v["id"] == *target)
                         {
-                            self.profiles.dm.insert(code.into(), u.clone());
+                            let next = with_portrait(
+                                u.clone(),
+                                self.profiles.dm.get(code).unwrap_or(&ch["dm_target"]),
+                            );
+                            self.profiles.dm.insert(code.into(), next);
                         }
                     }
                 }
@@ -356,6 +359,16 @@ impl App {
                 update_list(&mut self.people, event, data);
                 self.profiles.members.take();
                 if let Some(me) = self.people.iter().find(|u| u["id"] == self.identity["id"]) {
+                    if let Some(shape) = Shape::record(me) {
+                        shape.set(&mut self.identity);
+                        if self
+                            .profiles
+                            .pending_shape
+                            .is_some_and(|(next, _)| next == shape)
+                        {
+                            self.profiles.pending_shape = None;
+                        }
+                    }
                     for key in ["status", "statusText", "displayName", "role", "roles"] {
                         if !me[key].is_null()
                             && !(key == "status"
@@ -368,7 +381,13 @@ impl App {
                 }
                 if let Some(card) = &mut self.profiles.card {
                     if let Some(next) = self.people.iter().find(|u| u["id"] == card["id"]) {
-                        for key in ["online", "status", "statusText", "avatar", "avatarShape"] {
+                        if let Some(shape) = Shape::record(next) {
+                            shape.set(card);
+                        }
+                        for key in ["online", "status", "statusText", "avatar"] {
+                            if key == "avatar" && next.get(key).is_none() {
+                                continue;
+                            }
                             card[key] = next[key].clone()
                         }
                     } else {
@@ -386,9 +405,33 @@ impl App {
                         .is_some_and(|u| u["id"] == data["id"]) =>
             {
                 self.profiles.requested = None;
-                self.profiles.card = Some(data.clone());
+                let card = with_portrait(data.clone(), self.profiles.card.as_ref().unwrap());
+                if data["id"] == self.identity["id"] {
+                    // Settings can open the editor while this request is in flight.
+                    // Fill untouched controls without replacing a local draft.
+                    for (field, draft) in [
+                        ("status", &mut self.profiles.status),
+                        ("statusText", &mut self.profiles.text),
+                        ("bio", &mut self.profiles.bio),
+                    ] {
+                        if let Some(value) = data[field].as_str() {
+                            if self.profiles.editing && draft == s(&self.identity, field) {
+                                *draft = value.to_owned();
+                            }
+                            self.identity[field] = data[field].clone();
+                        }
+                    }
+                    if let Some(url) = data.get("avatar") {
+                        self.identity["avatar"] = url.clone();
+                    }
+                }
+                if Shape::record(data).is_some() {
+                    self.confirm_shape(data);
+                }
+                self.profiles.card = Some(card);
             }
-            "status-updated" | "bio-updated" | "avatar-shape-updated" => {
+            "avatar-shape-updated" => self.confirm_shape(data),
+            "status-updated" | "bio-updated" => {
                 let own = &self.identity["id"].clone();
                 for u in std::iter::once(&mut self.identity)
                     .chain(self.people.iter_mut())
@@ -397,7 +440,6 @@ impl App {
                 {
                     match event {
                         "bio-updated" => u["bio"] = data["bio"].clone(),
-                        "avatar-shape-updated" => u["avatarShape"] = data["shape"].clone(),
                         _ => {
                             u["status"] = data["status"].clone();
                             u["statusText"] = data["statusText"].clone();
@@ -482,6 +524,22 @@ impl App {
         self.profiles.editing = false;
         self.emit("get-user-profile", json!({"userId":id}))
     }
+    pub(crate) fn start_profile_edit(&mut self) {
+        if self.prefs.streamer
+            || !self
+                .profiles
+                .card
+                .as_ref()
+                .is_some_and(|u| u["id"].is_i64() && u["id"] == self.identity["id"])
+        {
+            return;
+        }
+        self.profiles.editing = true;
+        self.profiles.text = s(&self.identity, "statusText").to_owned();
+        self.profiles.status = s(&self.identity, "status").to_owned();
+        self.profiles.bio = s(&self.identity, "bio").to_owned();
+        self.profiles.shape = None;
+    }
     pub fn start_dm(&mut self, id: i64) {
         if id <= 0 {
             return;
@@ -514,19 +572,35 @@ impl App {
         if !ui.is_rect_visible(rect) {
             return;
         }
+        let size = if rect.width() > 52. { 384 } else { 128 };
+        let photo = self.profile_picture(ui.ctx(), s(u, "avatar"), size);
+        self.draw_avatar(ui, p, u, rect, self.avatar_shape(u), photo.as_ref());
+        if presence {
+            self.paint_presence(ui, p, u, rect, back);
+        }
+    }
+    fn paint_presence(&self, ui: &eg::Ui, p: Palette, u: &Value, rect: eg::Rect, back: C) {
+        let size = rect.width();
+        let at = rect.center() + eg::Vec2::splat(size * 0.36);
+        self.status_of(u)
+            .paint(ui.painter(), at, (size * 0.15).clamp(3., 9.), p, back);
+    }
+    fn draw_avatar(
+        &self,
+        ui: &eg::Ui,
+        p: Palette,
+        u: &Value,
+        rect: eg::Rect,
+        shape: Shape,
+        photo: Option<&eg::TextureHandle>,
+    ) {
         let name = display(u);
         let size = rect.width();
         let color = tint(name, p);
-        let shape = u["avatarShape"]
-            .as_str()
-            .unwrap_or_else(|| s(u, "avatar_shape"));
-        let img =
-            self.profile_picture(ui.ctx(), s(u, "avatar"), if size > 52. { 384 } else { 128 });
-        if let Some(tex) = img {
-            portrait(ui.painter(), rect, &tex, shape);
+        if let Some(tex) = photo {
+            shape.portrait(ui.painter(), rect, tex);
         } else {
-            ui.painter()
-                .circle_filled(rect.center(), size * 0.5, color.gamma_multiply(0.16));
+            shape.fill(ui.painter(), rect, color.gamma_multiply(0.20));
             let initial = name
                 .chars()
                 .next()
@@ -548,11 +622,6 @@ impl App {
                 eg::Rect::from_min_max(eg::Pos2::ZERO, eg::pos2(1., 1.)),
                 C::WHITE,
             );
-        }
-        if presence {
-            let at = rect.center() + eg::Vec2::splat(size * 0.36);
-            self.status_of(u)
-                .paint(ui.painter(), at, (size * 0.15).clamp(3., 9.), p, back);
         }
     }
     pub fn profile_picture(
@@ -704,6 +773,7 @@ impl App {
         chosen
     }
     pub fn poll_avatar(&mut self) {
+        self.check_shape();
         let Some(done) = self
             .profiles
             .upload
@@ -803,13 +873,43 @@ impl App {
                     ui.disable();
                 }
                 ui.set_width(width);
+                let editing = own && self.profiles.editing;
+                let compact = editing && available < 550.;
+                let actions = editing && self.retry.is_none();
+                if compact {
+                    ui.spacing_mut().item_spacing.y = 5.;
+                }
+                let footer = if actions {
+                    37. + ui.spacing().item_spacing.y
+                } else {
+                    0.
+                };
                 let mut content = |ui: &mut eg::Ui| {
                     ui.set_width(width);
                     let (rect, _) = ui.allocate_exact_size(
-                        eg::vec2(ui.available_width(), 92.),
+                        eg::vec2(ui.available_width(), if compact { 62. } else { 92. }),
                         eg::Sense::hover(),
                     );
-                    if let Some(tex) = self.profile_picture(ctx, s(&u, "banner"), 820) {
+                    if compact {
+                        let mut info = w::dialog::region(
+                            ui,
+                            eg::Rect::from_min_max(
+                                rect.min + eg::vec2(68., 8.),
+                                rect.max - eg::vec2(42., 0.),
+                            ),
+                            "editor-heading",
+                        );
+                        info.spacing_mut().item_spacing.y = 2.;
+                        info.add(eg::Label::new(bold(display(&u), 18.).color(p.text)).truncate());
+                        info.add(
+                            eg::Label::new(
+                                R::new(format!("@{}", s(&u, "username")))
+                                    .size(13.)
+                                    .color(p.secondary),
+                            )
+                            .truncate(),
+                        );
+                    } else if let Some(tex) = self.profile_picture(ctx, s(&u, "banner"), 820) {
                         w::picture(ui.painter(), rect, &tex, 11);
                     } else {
                         let color = theme::color(s(&u, "bannerColor"))
@@ -818,7 +918,11 @@ impl App {
                         ui.painter()
                             .rect_filled(rect, 11, color.gamma_multiply(0.45));
                     }
-                    let at = rect.right_top() + eg::vec2(-19., 19.);
+                    let at = if compact {
+                        rect.right_center() - eg::vec2(17., 0.)
+                    } else {
+                        rect.right_top() + eg::vec2(-19., 19.)
+                    };
                     let r = ui.interact(
                         eg::Rect::from_center_size(at, eg::Vec2::splat(30.)),
                         ui.id().with("close"),
@@ -830,42 +934,69 @@ impl App {
                         C::from_black_alpha(if r.hovered() { 195 } else { 130 }),
                     );
                     w::icon(ui.painter(), at, i::X, 17., C::WHITE);
-                    close = w::hand(r).on_hover_text("Close").clicked();
-                    let face = eg::Rect::from_center_size(
-                        rect.left_bottom() + eg::vec2(51., 0.),
-                        eg::Vec2::splat(77.),
-                    );
-                    ui.painter().circle_filled(face.center(), 43., p.bg);
-                    self.avatar_at(ui, p, &u, face, p.bg, true);
-                    if let Some(tex) = self.profile_picture(ctx, s(&u, "avatar"), 384) {
+                    r.widget_info(|| {
+                        eg::WidgetInfo::labeled(
+                            eg::WidgetType::Button,
+                            r.enabled(),
+                            "Close profile",
+                        )
+                    });
+                    close = w::hand(r).on_hover_text("Close profile").clicked();
+                    let face = if compact {
+                        eg::Rect::from_center_size(
+                            rect.left_center() + eg::vec2(28., 0.),
+                            eg::Vec2::splat(52.),
+                        )
+                    } else {
+                        eg::Rect::from_center_size(
+                            rect.left_bottom() + eg::vec2(51., 0.),
+                            eg::Vec2::splat(77.),
+                        )
+                    };
+                    let shape = if editing {
+                        self.edit_shape()
+                    } else {
+                        self.avatar_shape(&u)
+                    };
+                    shape.fill(ui.painter(), face.expand(4.5), p.bg);
+                    // The header, picker and zoom share one texture at both window sizes.
+                    let picture = self.profile_picture(ctx, s(&u, "avatar"), 384);
+                    self.draw_avatar(ui, p, &u, face, shape, picture.as_ref());
+                    if !editing {
+                        self.paint_presence(ui, p, &u, face, p.bg);
+                    }
+                    if let Some(tex) = &picture {
                         let r = ui
                             .interact(face, ui.id().with("photo"), eg::Sense::click())
                             .on_hover_cursor(eg::CursorIcon::ZoomIn);
                         if r.clicked() {
-                            zoom = Some((tex, motion::Photo::from_tile(ui, face, Some(r.id))))
+                            zoom =
+                                Some((tex.clone(), motion::Photo::from_tile(ui, face, Some(r.id))))
                         }
                     }
-                    ui.add_space(33.);
-                    ui.label(bold(display(&u), 21.).color(p.text));
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            R::new(format!("@{}", s(&u, "username")))
-                                .size(13.)
-                                .color(p.secondary),
-                        );
-                        ui.label(R::new(self.status_of(&u).label()).size(13.).color(p.muted));
-                    });
+                    if !compact {
+                        ui.add_space(33.);
+                        ui.label(bold(display(&u), 21.).color(p.text));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                R::new(format!("@{}", s(&u, "username")))
+                                    .size(13.)
+                                    .color(p.secondary),
+                            );
+                            ui.label(R::new(self.status_of(&u).label()).size(13.).color(p.muted));
+                        });
+                    }
                     if self
                         .profiles
                         .requested
                         .is_some_and(|t| t.elapsed().as_secs() > 6)
-                        && ui.button("Retry profile").clicked()
+                        && w::hand(ui.button("Retry profile")).clicked()
                     {
                         self.profiles.requested = Some(Instant::now());
                         self.emit("get-user-profile", json!({"userId":id}));
                     }
-                    if own && self.profiles.editing {
-                        self.edit_profile(ui, p);
+                    if editing {
+                        self.edit_profile(ui, p, shape, picture.as_ref());
                     } else {
                         if !s(&u, "statusText").is_empty() {
                             rich::show(ui, &self.media, s(&u, "statusText"), p, 14.);
@@ -912,11 +1043,7 @@ impl App {
                             )
                             .clicked()
                             {
-                                self.profiles.editing = true;
-                                self.profiles.text = s(&self.identity, "statusText").to_owned();
-                                self.profiles.status = s(&self.identity, "status").to_owned();
-                                self.profiles.bio = s(&self.identity, "bio").to_owned();
-                                self.profiles.shape = s(&self.identity, "avatarShape").to_owned();
+                                self.start_profile_edit();
                             }
                             if w::labeled(
                                 ui,
@@ -952,17 +1079,21 @@ impl App {
                 };
                 // Let short profiles expand in full. Use a scroll container only
                 // when the measured content cannot fit anywhere on this screen.
-                if previous > available {
+                let height = if previous > available {
                     eg::ScrollArea::vertical()
-                        .id_salt(("overflow", id))
-                        .max_height(available)
+                        .id_salt(("overflow", id, editing))
+                        .max_height((available - footer).max(1.))
                         .auto_shrink([false, true])
                         .show(ui, content)
                         .content_size
                         .y
                 } else {
                     ui.vertical(|ui| content(ui)).response.rect.height()
+                };
+                if actions {
+                    self.profile_actions(ui, p);
                 }
+                height + footer
             });
         let height = modal.inner;
         if reveal < 1. {
@@ -1006,7 +1137,18 @@ impl App {
         }
     }
 
-    fn edit_profile(&mut self, ui: &mut eg::Ui, p: Palette) {
+    fn edit_shape(&self) -> Shape {
+        self.profiles
+            .shape
+            .unwrap_or_else(|| self.avatar_shape(&self.identity))
+    }
+    fn edit_profile(
+        &mut self,
+        ui: &mut eg::Ui,
+        p: Palette,
+        current: Shape,
+        picture: Option<&eg::TextureHandle>,
+    ) {
         if self.retry.is_some() {
             ui.label("Reconnect to edit your profile.");
             return;
@@ -1030,16 +1172,10 @@ impl App {
                 });
             }
         }
-        ui.horizontal(|ui| {
-            ui.label("Picture shape");
-            eg::ComboBox::from_id_salt("profile-shape")
-                .selected_text(&q.shape)
-                .show_ui(ui, |ui| {
-                    for t in ["circle", "rounded", "squircle", "hex", "diamond"] {
-                        ui.selectable_value(&mut q.shape, t.to_string(), t);
-                    }
-                });
-        });
+        let selected = current.picker(ui, p, picture);
+        if selected != current {
+            q.shape = Some(selected);
+        }
         w::caption(ui, p, "Status");
         ui.horizontal_wrapped(|ui| {
             for (key, st) in [
@@ -1068,6 +1204,10 @@ impl App {
                 .desired_rows(2)
                 .margin(8),
         );
+    }
+    fn profile_actions(&mut self, ui: &mut eg::Ui, p: Palette) {
+        let q = &mut self.profiles;
+        let w = ui.available_width();
         let mut save = false;
         ui.horizontal(|ui| {
             if w::labeled(ui, p, i::X, "Cancel", false, (w - 8.) * 0.42, 37.).clicked() {
@@ -1083,11 +1223,11 @@ impl App {
             {
                 self.emit("set-status", json!({"status":q.status,"statusText":q.text}));
             }
-            if !q.shape.is_empty() && q.shape != s(&self.identity, "avatarShape") {
-                self.emit("set-avatar-shape", json!({"shape":q.shape}));
-            }
             if q.bio != s(&self.identity, "bio") {
                 self.emit("set-bio", json!({"bio":q.bio}));
+            }
+            if let Some(shape) = q.shape {
+                self.save_shape(ui.ctx(), shape);
             }
         }
     }

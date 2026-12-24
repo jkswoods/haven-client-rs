@@ -29,3 +29,7 @@ Haven Native’s `speech/english-phones.bin` contains normalisation values, acou
 - [CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict), Carnegie Mellon University, used to derive training pronunciations. See the [dictionary terms](../THIRD-PARTY-NOTICES.txt).
 
 See [training and evaluation](../tools/pronunciation/README.md) for the source archives, preparation scripts and limitations.
+
+## Appearance
+
+The [built-in themes](themes/) use Haven Native colour and spacing variables. The editor-inspired palettes adapt colours for chat, status and focus indicators. Their references are [Darcula](https://www.jetbrains.com/help/idea/user-interface-themes.html), [Dracula](https://draculatheme.com/spec), [Nord](https://www.nordtheme.com/docs/colors-and-palettes), [Gruvbox](https://github.com/morhetz/gruvbox) and [Solarized](https://ethanschoonover.com/solarized/). The picker paints its sample conversations with native widgets.

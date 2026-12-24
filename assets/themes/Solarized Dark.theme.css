@@ -1,0 +1,24 @@
+/**
+ * @name Solarized Dark
+ * @description Deep teal with amber and sky blue
+ * @haven-theme-api 1
+ */
+:root {
+  --bg-primary: #002b36;
+  --bg-secondary: #00242e;
+  --bg-tertiary: #001e26;
+  --bg-card: #073642;
+  --bg-input: #103e49;
+  --bg-hover: #164650;
+  --bg-active: #194855;
+  --text-primary: #eee8d5;
+  --text-secondary: #c4d0c9;
+  --text-muted: #a6baba;
+  --accent: #f4c24d;
+  --accent-text: #172619;
+  --text-link: #77c8ff;
+  --border: #20515e;
+  --success: #a6cf65;
+  --danger: #ff9289;
+  --radius: 5px;
+}

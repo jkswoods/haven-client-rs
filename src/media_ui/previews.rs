@@ -17,10 +17,13 @@ use std::{
 mod broadcast;
 mod community;
 mod games;
+mod github;
 mod music;
 mod places;
 mod reading;
+mod steam_tags;
 mod video;
+mod web;
 mod workshop;
 
 #[derive(Default, Clone)]
@@ -41,7 +44,9 @@ struct State {
 
 #[derive(Clone, Copy)]
 enum Brand {
+    Web,
     Steam,
+    SteamTag,
     Twitch,
     Spotify,
     X,
@@ -57,6 +62,7 @@ impl Brand {
     fn for_item(item: &Target) -> Self {
         match item {
             Target::Steam(_) => Self::Steam,
+            Target::SteamTag(_) => Self::SteamTag,
             Target::Workshop(_) => Self::Workshop,
             Target::Twitch(_) => Self::Twitch,
             Target::Spotify(_) => Self::Spotify,
@@ -75,6 +81,14 @@ impl Brand {
     }
     fn height(self, width: f32) -> f32 {
         match self {
+            Self::Web => {
+                if width < 330. {
+                    178.
+                } else {
+                    158.
+                }
+            }
+            Self::SteamTag => 302.,
             Self::Twitch => {
                 if width < 420. {
                     358.
@@ -149,7 +163,9 @@ impl Brand {
     }
     fn brand(self, light: bool) -> (&'static str, char, C) {
         let (title, icon, dark, day) = match self {
+            Self::Web => ("Web", i::LINK_2, [122, 193, 255], [33, 91, 145]),
             Self::Steam => ("Steam", i::GAMEPAD_2, [114, 202, 255], [13, 100, 154]),
+            Self::SteamTag => ("Steam Tags", i::TAGS, [114, 202, 255], [13, 100, 154]),
             Self::Maps => ("Google Maps", i::MAP_PIN, [109, 218, 174], [14, 106, 81]),
             Self::Workshop => ("Steam Workshop", i::PUZZLE, [120, 206, 255], [10, 97, 150]),
             Self::Twitch => ("Twitch", i::RADIO, [190, 151, 255], [104, 45, 176]),
@@ -240,7 +256,7 @@ impl Panel<'_> {
     fn area(&self) -> eg::Rect {
         let padding = if self.rect.width() < 330. { 10. } else { 14. };
         eg::Rect::from_min_max(
-            self.rect.left_top() + eg::vec2(padding, 42.),
+            self.rect.left_top() + eg::vec2(padding, 52.),
             self.rect.right_bottom() - eg::vec2(padding, 12.),
         )
     }
@@ -303,21 +319,27 @@ impl Panel<'_> {
     }
     fn icon(&self, key: impl Hash, b: eg::Rect, icon: char, tip: &str) -> bool {
         let r = self.hit(key, b, tip);
-        if r.hovered() || r.has_focus() {
-            self.draw.rect_filled(b, 6, self.p.hover);
+        let amount = self.hover(&r);
+        if amount > 0. {
+            self.draw
+                .rect_filled(b, 7, self.ink.gamma_multiply(0.14 * amount));
         }
         w::icon(
             &self.draw,
             b.center(),
             icon,
             16.,
-            if r.hovered() {
-                self.ink
-            } else {
-                self.p.secondary
-            },
+            self.p.secondary.lerp_to_gamma(self.ink, amount),
         );
         r.clicked()
+    }
+    fn hover(&self, r: &eg::Response) -> f32 {
+        crate::motion::toggle(
+            self.ui.ctx(),
+            r.id.with("heat"),
+            r.hovered() || r.has_focus(),
+            crate::motion::HOVER,
+        )
     }
     fn button(
         &self,
@@ -329,21 +351,26 @@ impl Panel<'_> {
         primary: bool,
     ) -> bool {
         let r = self.hit(key, b, tip);
-        let hot = r.hovered() || r.has_focus();
+        let hot = self.hover(&r);
         let fill = if primary {
-            self.ink.gamma_multiply(if hot { 0.32 } else { 0.16 })
-        } else if hot {
-            self.p.hover
+            self.p.card.lerp_to_gamma(self.ink, 0.12 + hot * 0.1)
         } else {
-            self.p.input
+            self.p.input.lerp_to_gamma(self.p.hover, hot)
         };
         let fg = if primary { self.ink } else { self.p.text };
         self.draw.rect_filled(b, 7, fill);
-        if primary {
+        if primary || hot > 0. {
             self.draw.rect_stroke(
                 b,
                 7,
-                eg::Stroke::new(1_f32, self.ink.gamma_multiply(if hot { 0.75 } else { 0.3 })),
+                eg::Stroke::new(
+                    1_f32,
+                    self.ink.gamma_multiply(if primary {
+                        0.30 + hot * 0.36
+                    } else {
+                        hot * 0.4
+                    }),
+                ),
                 eg::StrokeKind::Inside,
             );
         }
@@ -370,11 +397,41 @@ impl Panel<'_> {
             .ctx()
             .request_repaint_after(Duration::from_millis(1500))
     }
-    fn header(&self, brand: Brand, state: &mut State, folded: bool) {
-        let (title, icon, _) = brand.brand(false);
+    fn header(
+        &self,
+        brand: Brand,
+        state: &mut State,
+        folded: bool,
+        info: Option<&media::Card>,
+    ) -> bool {
+        let (mut title, mut icon, _) = brand.brand(false);
         let p = self.p;
         let b = self.rect;
-        let centre = b.left_top() + eg::vec2(23., 18.);
+        let host = media::external(self.url)
+            .and_then(|u| {
+                u.host_str()
+                    .map(|v| v.trim_start_matches("www.").to_owned())
+            })
+            .unwrap_or_default();
+        if matches!(brand, Brand::Web) {
+            title = info
+                .map(|c| c.site.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&host);
+            if info.is_some_and(|c| c.video) {
+                icon = i::CLAPPERBOARD;
+            }
+        }
+        let head = b.with_max_y(b.top() + 40.);
+        let centre = head.left_center() + eg::vec2(22., 0.);
+        let radius = eg::CornerRadius {
+            nw: 12,
+            ne: 12,
+            sw: if folded { 12 } else { 0 },
+            se: if folded { 12 } else { 0 },
+        };
+        self.draw
+            .rect_filled(head, radius, p.card.lerp_to_gamma(self.ink, 0.065));
         if matches!(brand, Brand::YouTube) {
             self.draw.rect_filled(
                 eg::Rect::from_center_size(centre, eg::vec2(21., 15.)),
@@ -402,56 +459,17 @@ impl Panel<'_> {
         } else {
             w::icon(&self.draw, centre, icon, 19., self.ink);
         }
-        let host = media::external(self.url)
-            .and_then(|u| u.host_str().map(str::to_owned))
-            .unwrap_or_default();
-        let gap = if b.width() >= 255. { 92. } else { 62. };
-        let left = b.left() + 39.;
-        let title_width = w::text_width(self.ui, title, font(13., true));
-        self.text(
-            rect(left, b.top() + 6., b.right() - gap - left, 24.),
-            title,
-            13.,
-            p.text,
-            true,
-            1,
-        );
-        let x = left + title_width + 12.;
         let copied = state
             .copied
             .is_some_and(|t| t.elapsed() < Duration::from_millis(1450));
-        let host_label = if copied { "Copied" } else { &host };
-        if b.right() - gap - x >= w::text_width(self.ui, host_label, font(12., false)) + 2. {
-            self.text(
-                rect(x, b.top() + 6., b.right() - gap - x, 24.),
-                host_label,
-                12.,
-                if copied { p.success } else { p.muted },
-                false,
-                1,
-            );
-        }
-        if b.width() >= 255.
-            && self.icon(
-                "copy",
-                rect(b.right() - 90., b.top() + 4., 27., 27.),
-                if copied { i::CHECK } else { i::COPY },
-                "Copy link",
-            )
-        {
-            self.copy(state, self.url)
-        }
-        if self.icon(
-            "source",
-            rect(b.right() - 61., b.top() + 4., 27., 27.),
-            i::EXTERNAL_LINK,
-            self.url,
-        ) {
-            open(self.ui, self.url)
-        }
+        let mut right = b.right() - 5.;
+        let mut next = || {
+            right -= 30.;
+            rect(right, b.top() + 6., 28., 28.)
+        };
         if self.icon(
             "toggle",
-            rect(b.right() - 32., b.top() + 4., 27., 27.),
+            next(),
             if folded {
                 i::CHEVRON_DOWN
             } else {
@@ -468,6 +486,89 @@ impl Panel<'_> {
                 set.insert(self.id);
             }
         }
+        if b.width() >= 310. && self.icon("source", next(), i::EXTERNAL_LINK, self.url) {
+            open(self.ui, self.url)
+        }
+        if b.width() >= 160.
+            && self.icon(
+                "copy",
+                next(),
+                if copied { i::CHECK } else { i::COPY },
+                "Copy link",
+            )
+        {
+            self.copy(state, self.url)
+        }
+        let mut refreshing = false;
+        if b.width() >= 178. && !folded && info.is_some() {
+            let refresh = next();
+            let over = self.ui.rect_contains_pointer(refresh);
+            let age = if over {
+                self.app
+                    .media
+                    .preview_age(self.url)
+                    .map(|age| match age.as_secs() {
+                        0..60 => " · Loaded just now".to_owned(),
+                        n @ 60..3600 => format!(" · Loaded {} min ago", n / 60),
+                        n @ 3600..86400 => format!(" · Loaded {} hr ago", n / 3600),
+                        n => format!(" · Loaded {} d ago", n / 86400),
+                    })
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            refreshing = self.icon(
+                "refresh",
+                refresh,
+                i::REFRESH_CW,
+                &format!("Refresh preview{age}"),
+            );
+        }
+        let left = b.left() + 39.;
+        if matches!(brand, Brand::Web)
+            && w::text_width(self.ui, title, font(13., true))
+                + w::text_width(self.ui, &host, font(12., false))
+                + 18.
+                > right - left
+        {
+            title = &host;
+        }
+        let title_width = w::text_width(self.ui, title, font(13., true));
+        let link = self.hit("brand", head.with_max_x(right - 4.), self.url);
+        self.text(
+            rect(left, b.top(), right - left - 6., 40.),
+            title,
+            13.,
+            if link.hovered() || link.has_focus() {
+                self.ink
+            } else {
+                p.text
+            },
+            true,
+            1,
+        );
+        if link.clicked() {
+            open(self.ui, self.url)
+        }
+        let x = left + title_width + 12.;
+        let label = if copied {
+            "Copied"
+        } else if title.eq_ignore_ascii_case(&host) {
+            ""
+        } else {
+            &host
+        };
+        if right - x >= w::text_width(self.ui, label, font(12., false)) + 6. {
+            self.text(
+                rect(x, b.top(), right - x, 40.),
+                label,
+                12.,
+                if copied { p.success } else { p.muted },
+                false,
+                1,
+            );
+        }
+        refreshing
     }
     fn image(&self, b: eg::Rect, src: &str, size: u32, round: u8) -> Option<eg::TextureHandle> {
         self.artwork(b, src, size, round, false)
@@ -481,11 +582,7 @@ impl Panel<'_> {
         gallery: bool,
     ) -> Option<eg::TextureHandle> {
         self.draw.rect_filled(b, round, self.p.input);
-        match self
-            .app
-            .media
-            .image_in(self.ui, b, src, None, size, self.visible)
-        {
+        match self.app.media.artwork(self.ui, b, src, size, self.visible) {
             Load::Ready(t) => {
                 let frame = if gallery {
                     gallery_frame(b, t.size_vec2())
@@ -639,6 +736,7 @@ impl Panel<'_> {
         };
         match target {
             Target::Steam(id) => return self.steam(state, info, id, extra.as_deref(), &access),
+            Target::SteamTag(tag) => self.steam_tag(state, info, &tag, extra.as_deref(), &access),
             Target::Workshop(id) => {
                 return self.workshop(state, info, id, extra.as_deref(), &access)
             }
@@ -717,23 +815,18 @@ impl Panel<'_> {
 }
 
 impl App {
-    pub(super) fn provider_card(
-        &self,
-        ui: &mut eg::Ui,
-        p: Palette,
-        url: &str,
-        target: Target,
-    ) -> Option<Action> {
-        let brand = Brand::for_item(&target);
+    pub(super) fn link_card(&self, ui: &mut eg::Ui, p: Palette, url: &str) -> Option<Action> {
+        let target = Target::detect(url);
+        let brand = target.as_ref().map_or(Brand::Web, Brand::for_item);
         let id = ui.id().with(("provider", url));
         let folded = self.media.folded.borrow().contains(&id);
         let width = ui.available_width().clamp(1., 544.);
         let height = if folded {
-            36.
+            40.
         } else if width < 210. {
             136.
         } else {
-            brand.height(width)
+            brand.height(width) + 10.
         };
         let request = !folded && near(ui);
         let (rect, _) = ui.allocate_exact_size(eg::vec2(width, height), eg::Sense::hover());
@@ -743,9 +836,12 @@ impl App {
         }
         let mut state = ui.data(|d| d.get_temp::<State>(id)).unwrap_or_default();
         let draw = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        let ink = brand.brand(crate::theme::light(p.card)).2;
+        let ink = if target.is_some() {
+            brand.brand(crate::theme::light(p.card)).2
+        } else {
+            p.link
+        };
         draw.rect_filled(rect, 12, p.card);
-        draw.rect_stroke(rect, 12, w::stroke(p), eg::StrokeKind::Inside);
         let mut card = Panel {
             app: self,
             p,
@@ -757,13 +853,32 @@ impl App {
             ink,
             visible,
         };
-        card.header(brand, &mut state, folded);
+        let result = self.media.preview(url, request);
+        let info = match &result {
+            Load::Ready(data) => Some(data.as_ref()),
+            _ => None,
+        };
+        let refresh = card.header(brand, &mut state, folded, info);
+        card.draw.rect_stroke(
+            rect,
+            12,
+            eg::Stroke::new(1_f32, p.line.lerp_to_gamma(ink, 0.14)),
+            eg::StrokeKind::Inside,
+        );
         let mut action = None;
-        if !folded {
-            match self.media.preview(url, request) {
+        if refresh {
+            // Do not run the body with the previous permission on this frame.
+            self.media.refresh_preview(url);
+            card.status("", false);
+            card.ui.ctx().request_repaint();
+        } else if !folded {
+            match result {
                 Load::Ready(data) => {
                     if width >= 210. {
-                        action = card.body(&mut state, target, &data)
+                        action = match target {
+                            Some(target) => card.body(&mut state, target, &data),
+                            None => card.web(&data),
+                        }
                     } else {
                         let area = card.area();
                         card.text(area, &data.title, 14., p.text, true, 5);

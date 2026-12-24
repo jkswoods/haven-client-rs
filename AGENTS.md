@@ -10,6 +10,7 @@ This is the public Rust desktop client for self-hosted Haven. The repository nam
 
 Use the repo skills when relevant. Their Markdown instructions also work outside Codex.
 
+- [`$haven-dialogs`](.agents/skills/haven-dialogs/SKILL.md) covers native dialogs, settings navigation, searchable lists, editors and modal forms.
 - [`$haven-animations`](.agents/skills/haven-animations/SKILL.md) covers new interactions, overlays, motion, layout jumps and idle repaints.
 - [`$haven-ideas`](.agents/skills/haven-ideas/SKILL.md) covers brainstorming and saving selected ideas. [Saved ideas](docs/ideas.md) are proposals unless marked shipped. Saving an idea does not request implementation.
 

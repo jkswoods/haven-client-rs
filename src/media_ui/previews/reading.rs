@@ -52,13 +52,11 @@ impl Panel<'_> {
         let left = b.left();
         let top = b.top() + 3.;
         let bottom = b.bottom() - 32.;
-        let topic = github.and_then(|g| g.topic.as_ref());
+        if let Some((pull, n)) = repo.thread {
+            self.github_thread(state, info, (&repo.slug, pull, n), data, access);
+            return;
+        }
         let wide = b.width() >= 365.;
-        let name = if let Some((pull, n)) = repo.thread {
-            format!("{}   {} #{n}", repo.slug, if pull { "PR" } else { "Issue" })
-        } else {
-            repo.slug.clone()
-        };
         let avatar = rect(left, top, 43., 43.);
         if let Some(src) = github.and_then(|g| g.avatar.as_deref()) {
             self.image(avatar, src, 96, 10);
@@ -71,7 +69,7 @@ impl Panel<'_> {
         let r = self.hit("repository", title, &format!("Open {}", repo.slug));
         self.text(
             title,
-            &name,
+            &repo.slug,
             if wide { 18. } else { 15. },
             if r.hovered() { self.ink } else { p.text },
             true,
@@ -81,13 +79,7 @@ impl Panel<'_> {
             open(self.ui, &format!("https://github.com/{}", repo.slug))
         }
         let mut meta = Vec::new();
-        if let Some(issue) = topic {
-            meta.extend([
-                issue.state.to_uppercase(),
-                format!("@{}", issue.author),
-                format!("{} comments", issue.comments),
-            ]);
-        } else if let Some(repo) = github {
+        if let Some(repo) = github {
             for s in [&repo.language, &repo.license, &repo.branch] {
                 if !s.is_empty() {
                     meta.push(s.clone())
@@ -106,47 +98,31 @@ impl Panel<'_> {
         );
         let article = rect(left, top + 53., b.width(), bottom - top - 60.);
         if state.article && github.is_some() {
-            if let Some(issue) = topic {
-                self.scroll_text(
-                    article,
-                    if issue.body.is_empty() {
-                        &issue.title
-                    } else {
-                        &issue.body
-                    },
-                    "issue-body",
-                );
-            } else {
-                let key = Query::Readme(repo.slug.clone());
-                match self.app.media.lookup(&key, self.visible) {
-                    Load::Ready(data) => {
-                        if let Data::Readme(text) = data.as_ref() {
-                            self.scroll_text(article, text, "readme")
-                        }
+            let key = Query::Readme(repo.slug.clone());
+            match self.app.media.lookup(&key, self.visible) {
+                Load::Ready(data) => {
+                    if let Data::Readme(text) = data.as_ref() {
+                        self.scroll_text(article, text, "readme")
                     }
-                    Load::Failed(reason) => {
-                        if self.button(
-                            "retry-readme",
-                            rect(left, article.top() + 4., article.width().min(148.), 30.),
-                            i::REFRESH_CW,
-                            "Retry README",
-                            &reason,
-                            false,
-                        ) {
-                            self.app.media.retry_lookup(&key)
-                        }
+                }
+                Load::Failed(reason) => {
+                    if self.button(
+                        "retry-readme",
+                        rect(left, article.top() + 4., article.width().min(148.), 30.),
+                        i::REFRESH_CW,
+                        "Retry README",
+                        &reason,
+                        false,
+                    ) {
+                        self.app.media.retry_lookup(&key)
                     }
-                    Load::Waiting => {
-                        self.text(article, "Loading README…", 13., p.muted, false, 1);
-                    }
+                }
+                Load::Waiting => {
+                    self.text(article, "Loading README…", 13., p.muted, false, 1);
                 }
             }
         } else {
-            let summary = if let Some(issue) = topic {
-                &issue.title
-            } else if repo.thread.is_some() {
-                &info.title
-            } else if let Some(data) = github {
+            let summary = if let Some(data) = github {
                 &data.summary
             } else if !info.detail.is_empty() {
                 &info.detail
@@ -170,8 +146,7 @@ impl Panel<'_> {
             if !summary.is_empty() && self.hit("summary", link, summary).clicked() {
                 open(self.ui, self.url)
             }
-            if let Some(g) = github.filter(|_| repo.thread.is_none() && article.height() >= h + 30.)
-            {
+            if let Some(g) = github.filter(|_| article.height() >= h + 30.) {
                 self.related(
                     rect(left, article.top() + h + 8., b.width(), 24.),
                     &g.tags,
@@ -196,13 +171,7 @@ impl Panel<'_> {
         if let Some(g) = github {
             let read_width = if room < 204. { 32. } else { 104. };
             let read = rect(copy_area.left() - 7. - read_width, bottom, read_width, 32.);
-            let label = if state.article {
-                "Overview"
-            } else if topic.is_some() {
-                "Details"
-            } else {
-                "README"
-            };
+            let label = if state.article { "Overview" } else { "README" };
             if self.button(
                 "article",
                 read,
@@ -250,8 +219,12 @@ impl Panel<'_> {
                 bounds.left_center() + eg::vec2(9., 0.),
                 icon,
                 16.,
-                if path == "stargazers" && !crate::theme::light(self.p.card) {
-                    C::from_rgb(246, 193, 101)
+                if path == "stargazers" {
+                    if crate::theme::light(self.p.card) {
+                        C::from_rgb(145, 87, 0)
+                    } else {
+                        C::from_rgb(246, 193, 101)
+                    }
                 } else {
                     color
                 },

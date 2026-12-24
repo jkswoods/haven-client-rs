@@ -4,27 +4,23 @@ use crate::{eg, icons as i, theme::Palette, widgets as w, R};
 impl Notifications {
     pub fn page(&mut self, ui: &mut eg::Ui, p: Palette, device: &str) {
         let before = self.prefs.clone();
-        w::dim(p).inner_margin(10).show(ui, |ui| {
-            ui.set_width(ui.available_width());
+        w::dialog::group(ui, p, |ui| {
+            if w::dialog::switch(ui, p, &mut self.prefs.enabled, "Notification sounds").changed()
+                && !self.prefs.enabled
+            {
+                self.player.stop();
+            }
             ui.horizontal(|ui| {
-                let mut muted = !self.prefs.enabled;
-                if w::hand(ui.checkbox(&mut muted, "Mute all")).changed() {
-                    self.prefs.enabled = !muted;
-                    if muted {
-                        self.player.stop();
-                    }
+                ui.label(w::glyph(i::VOLUME_2, 17., p.secondary));
+                ui.label(R::new("Volume").color(p.secondary).size(13.));
+                ui.spacing_mut().slider_width = (ui.available_width() - 66.).max(80.);
+                if ui
+                    .add(eg::Slider::new(&mut self.prefs.volume, 0..=100).suffix("%"))
+                    .changed()
+                    && self.prefs.volume == 0
+                {
+                    self.player.stop();
                 }
-                ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                    ui.spacing_mut().slider_width = (ui.available_width() - 110.).clamp(96., 204.);
-                    if ui
-                        .add(eg::Slider::new(&mut self.prefs.volume, 0..=100).suffix("%"))
-                        .changed()
-                        && self.prefs.volume == 0
-                    {
-                        self.player.stop()
-                    }
-                    ui.label(w::glyph(i::VOLUME_2, 17., p.secondary));
-                });
             });
         });
         ui.add_space(4.);
@@ -34,15 +30,19 @@ impl Notifications {
                 w::caption(ui, p, "Preview")
             });
         });
-        if ui.available_width() < 400. {
-            ui.spacing_mut().item_spacing.y = 3.;
-        }
+        // Keep even the widest cue selector clear of the switch at 520 px.
+        let preview = 190.;
+        ui.spacing_mut().item_spacing.y = 5.;
         for (group, name) in Group::LIST {
             ui.push_id(group, |ui| {
                 ui.horizontal(|ui| {
                     let mut active = !self.prefs.disabled.contains(&group);
-                    ui.add_enabled_ui(self.prefs.enabled, |ui| {
-                        if w::hand(ui.checkbox(&mut active, name)).changed() {
+                    let size = eg::vec2((ui.available_width() - preview - 12.).max(110.), 30.);
+                    ui.allocate_ui_with_layout(size, eg::Layout::top_down(eg::Align::Min), |ui| {
+                        if !self.prefs.enabled {
+                            ui.disable();
+                        }
+                        if w::dialog::switch(ui, p, &mut active, name).changed() {
                             if active {
                                 self.prefs.disabled.remove(&group);
                             } else {
@@ -86,7 +86,12 @@ impl Notifications {
         }
         ui.separator();
         ui.add_enabled_ui(self.prefs.enabled, |ui| {
-            w::hand(ui.checkbox(&mut self.prefs.speech, "Read incoming /tts messages aloud"));
+            w::dialog::switch(
+                ui,
+                p,
+                &mut self.prefs.speech,
+                "Read incoming /tts messages aloud",
+            );
         });
         if self.prefs.speech {
             ui.label(R::new("Only in the channel you’re viewing. Uses the system output. Type /tts:stop to interrupt.").color(p.secondary).size(13.));

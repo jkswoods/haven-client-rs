@@ -36,19 +36,25 @@ Use **Ctrl** on Windows and Linux or **⌘** on macOS with **K** to jump, **F** 
 
 ## Settings
 
-Open the gear beside your name or press **Ctrl+,** (**⌘+,** on macOS). Search by task, such as “noise”, “mouse” or “roles”. On a small window, use the menu at the top to change pages.
+Open the gear beside your name or press **Ctrl+,** (**⌘+,** on macOS). The left column stays in place as you scroll. In a small window, choose a page by its icon or open **☰** to see the labels. **Ctrl+F** (**⌘+F** on macOS) focuses search. Try “picture shape”, “Darcula”, “noise suppression” or “clear cache”. Press **Enter** to open the first match.
 
-- **This device** groups your account, themes and plugins, chat and privacy, voice, notifications, call overlays, shortcuts, startup and updates.
+<img src="docs/settings.png" width="760" alt="Settings with a searchable left column, profile, current theme and account controls" />
+
+- **Personal** contains My account, Chat & privacy and Notifications. **Calls** covers Voice & audio and Call overlays. **This device** contains Shortcuts and Startup & updates.
 - The group named after your server follows your current permissions. Someone who can only invite people sees **Invite links**. Moderators and administrators may also see [members](docs/server-members.png), roles, media, AutoMod, integrations, audit logs and other server controls. Access and security, connectivity and server policies require the server’s administrator flag. Haven checks requests on the server.
 - Review pending settings before saving. If your permissions change, the client clears the affected controls and reloads your access. Keep the stock Haven admin interface available for tasks outside the native controls.
 
-The Haven icon in the system tray, or menu bar on macOS, restores a minimised window. In a call, its menu also offers mute, deafen, stop sharing and leave. Linux needs a desktop that displays StatusNotifier items.
+The Haven icon in the system tray, or menu bar on macOS, restores a minimised window. In a call, its menu also offers mute, deafen, stop sharing and leave. Check the icon’s status under **Startup & updates**. Linux needs a desktop that displays StatusNotifier items.
+
+### Profile picture shape
+
+Open **Settings → My account → Edit profile & status** (or [Edit profile in a small window](docs/profile-shapes-compact.png)). Choose **Circle**, **Rounded**, **Squircle**, **Hexagon** or **Diamond** under [Picture shape](docs/profile-shapes.png). Check your photo in the preview and choose **Save changes**. **Cancel** leaves the previous shape in place. The shape also applies to initials, messages, member lists, call rosters and the speaker outline in the overlay.
 
 ### Interaction animations
 
 Reactions animate when Haven confirms your change. Try a laughing face, a heart or a flame. Pinning a message sends a small pin to the channel header. Profiles open from the avatar you clicked, and photos expand from their thumbnails and return there on close. The microphone slash follows your mute state.
 
-Choose **Settings → Chat & privacy → Reduce motion** to skip these transitions on this device. Haven also follows your desktop’s reduced motion preference when available. The controls still work immediately.
+Choose **Settings → Chat & privacy → General → Reduce motion** to skip these transitions on this device. Haven also follows your desktop’s reduced motion preference when available. The controls still work immediately.
 
 ### What’s new
 
@@ -120,7 +126,7 @@ Haven stores message references, collection names, optional notes and times in a
 
 ## Chat and privacy
 
-Open [Settings → Chat & privacy](docs/chat-privacy.png). These preferences apply across servers on this device.
+Open [Settings → Chat & privacy](docs/chat-privacy.png). **General** covers Streamer Mode, Undo send and Reduce motion. [Link previews](docs/link-settings.png) controls provider requests and saved images. **Screenshots** covers capture shortcuts. These preferences apply across servers on this device.
 
 **Undo send** starts off. Choose 3, 5, 10 or 15 seconds to hold chat messages and attachments locally before uploading or sending. **Undo** restores the draft, including its reply and attachment. If you’ve started typing again, the cancelled message waits for you to choose **Restore**. The paper plane sends immediately. Leaving the conversation or losing your connection pauses queued sends for review. Closing Haven discards them. Commands run immediately.
 
@@ -130,17 +136,19 @@ Open [Settings → Chat & privacy](docs/chat-privacy.png). These preferences app
 
 ## Interactive link previews
 
-Haven Native recognises links from eleven services. The title bar lets you copy the original link, open it in your browser or collapse the card. Put angle brackets around a link to suppress its preview, for example `<https://github.com/rust-lang/rust>`.
+Haven Native recognises links from eleven services. The title bar lets you refresh the preview, copy the original link, open it in your browser or collapse the card. Ordinary websites use the same controls. Put angle brackets around a link to suppress its preview, for example `<https://github.com/rust-lang/rust>`.
 
 [![A native Steam preview with screenshots, price, discount and review score](docs/link-previews/steam.png)](docs/link-previews.md)
 
-[See all eleven previews and their controls](docs/link-previews.md)
+[Browse screenshot examples and controls for every provider](docs/link-previews.md)
 
 | Shared link | What you can do in the message |
 | --- | --- |
 | **Steam** store game | Check the regional price, discount and [review summary](https://partner.steamgames.com/doc/webapi/IUserReviewsService#GetAppReviews). Browse screenshots with arrows or thumbnails and click a screenshot to enlarge it. |
+| **Steam** [tag page](docs/link-previews/steam-tags.png) | Browse up to 12 games in groups of three. Compare prices, discounts and ratings where available. Select a game to visit its store page. |
 | **Google Maps** | Pan and zoom a shared point, copy coordinates, choose a travel mode and [open directions](https://developers.google.com/maps/documentation/urls/get-started). A place name alone gives you a search destination. |
-| **GitHub** | See project statistics, explore topics, read a README excerpt, inspect an issue or pull request and copy the HTTPS clone URL. |
+| **GitHub** repository | See project statistics, explore topics, read a README excerpt or copy the HTTPS clone URL. |
+| **GitHub** [issue](docs/link-previews/github-issue.png) or [pull request](docs/link-previews/github-pr.png) | Check the state, labels and comments. Choose **Details** to read the description, copy the reference or open the discussion. PRs can also show file and line counts and link to **Files changed**. |
 | **YouTube** | Adjust the shared start time in ten-second steps. Click the time to return to the beginning, copy a timed link or play from that point on YouTube. |
 | **TikTok** | Read the full caption, inspect the creator and available audio and engagement details, or open the post on TikTok. |
 | **Urban Dictionary** | Flip through definitions, look up related words, switch to an example or copy the displayed text. |
@@ -150,7 +158,15 @@ Haven Native recognises links from eleven services. The title bar lets you copy 
 | **Reddit** | Switch between a post and its gallery, visit the community, copy a short link or choose **Best**, **Top** or **New** before opening comments on Reddit. |
 | **Steam Workshop** | Browse photos and see file size and subscriptions. Choose the requirements button to inspect dependencies. Subscriptions happen on Steam. |
 
-**Privacy.** Haven checks the public link first and proxies preview images. Extra details are optional. Choose **Load** or **Explore map** on an individual card, or enable **Settings → Chat & privacy → Load extra details automatically**. The setting applies across servers on this device. Direct requests expose your IP address and the requested item to the provider. Google Maps, Spotify and TikTok short links may need a lookup. Maps with coordinates use map tiles [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright), cached on your device.
+**Freshness and storage**
+
+Cards keep their results in a bounded session cache across scrolling and reconnects. There is no periodic refresh. Hover over **Refresh preview** to see when Haven loaded a card. Click it to update that link, for example to check a price or PR status. After using the arrows on a gallery or Steam tag page, use **←** and **→** to keep browsing while the controls have focus.
+
+[Settings → Chat & privacy → Link previews](docs/link-settings.png) shows how much space public preview images use. **Clear cache** removes saved images for all servers on this device. Open cards stay visible. The disk cache holds up to 64 MiB and 512 images, split by server and account. Images can be reused for up to seven days. A new sign-in checks Haven’s permissions again. This cache excludes message text, provider responses, attachments and private conversations.
+
+**Privacy**
+
+Haven checks the public link first and proxies preview images. Extra details are optional. Choose **Load** or **Explore map** on an individual card, or enable **Settings → Chat & privacy → Link previews → Load extra details automatically**. The setting applies across servers on this device. Direct requests expose your IP address and the requested item to the provider. Google Maps, Spotify and TikTok short links may need a lookup. Maps with coordinates use map tiles [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright), cached on your device.
 
 Spotify album tracks are an extra step. Only **Browse tracks** sends a public album link to [MusicBrainz](https://musicbrainz.org/doc/MusicBrainz_API). Albums without a matching release still open in Spotify. X and Reddit use the text and artwork available from Haven. The client makes no direct calls to their social APIs.
 
@@ -197,7 +213,7 @@ Press **Play** on an audio attachment to load it, pause or seek along the wavefo
 
 Choose **+ → Take screenshot** or press **Ctrl+Shift+P** (**⌘+Shift+P** on macOS). Choose a window or display in the [system picker](#screen-sharing). A single frame opens in the [screenshot editor](docs/screenshot-editor.png). **Apply** attaches it to your current draft. Only **Send** posts it. **Cancel** leaves the draft alone.
 
-To use the shortcut from a game, enable **Use this shortcut in other apps and games** in **Chat & privacy**. Select a chat that permits uploads and clear any existing attachment first. Capture is unavailable in Streamer Mode and while sharing a screen. Global shortcuts need X11 on Linux. If the soundboard uses the same key, it keeps priority.
+To use the shortcut from a game, enable **Use this shortcut in other apps and games** in **Chat & privacy → Screenshots**. Select a chat that permits uploads and clear any existing attachment first. Capture is unavailable in Streamer Mode and while sharing a screen. Global shortcuts need X11 on Linux. If the soundboard uses the same key, it keeps priority.
 
 Attach or drop a picture, or use **Ctrl+Shift+I** (**⌘+Shift+I** on macOS) to paste one. Click the thumbnail or **Edit**.
 
@@ -296,21 +312,23 @@ Hold to speak and release to stop. A single press lasts up to 60 seconds. Muting
 
 ## Notification sounds
 
-**Settings → Notifications** has a volume control, **Mute all** and nine categories. Pick any of the 24 cues and press Play to hear it locally, even when the category is off. Ordinary channel activity starts off. DMs, mentions, replies and calls are on. A send sound waits for the server to echo your message.
+**Settings → Notifications** has a **Notification sounds** switch, volume control and nine categories. Pick any of the 24 cues and press Play to hear it locally, even when the category is off. Ordinary channel activity starts off. DMs, mentions, replies and calls are on. A send sound waits for the server to echo your message.
 
 Incoming DM calls have **Answer**, **Decline** and a local dismiss button. Ringing never opens your microphone. Answering uses your existing voice settings. Do Not Disturb silences incoming alerts. Mutes and silent messages are respected, and bursts of activity are rate limited.
 
 The sounds were made with [ElevenLabs](https://elevenlabs.io). They are embedded in the client, use the selected output device and never enter the soundboard or voice send path.
 
-<img src="docs/notifications.png" width="760" alt="Local sound settings with a mute switch, volume and individual previews" />
+<img src="docs/notifications.png" width="760" alt="Local sound settings with a master switch, volume and individual previews" />
 
 ## Soundboard in calls and games
+
+Open **Soundboard** from the call controls or press **Alt+Shift+S**. The [Sounds list](docs/soundboard.png) opens first. **My wheel** arranges slots, **In game** sets up the overlay and shortcut, and **Triggers** links words to clips. Use **Ctrl+F** (**⌘+F** on macOS) in Sounds to search. **Enter** opens a folder or selects a sound. Use **Play** to start it.
 
 In **Sounds**, a name like `Games - Reactions - Laugh` puts **Laugh** inside **Games → Reactions**. Keep the spaces around the dash. **Air-horn** stays one title. Click a folder to browse, use the back arrow to go up or search across all folders.
 
 Choose **New folder**, enter a name and select **Create folder**. In the empty folder, choose **Move sounds here**, select your clips, then choose **Move here**. Choose **Add sounds** to add more later.
 
-Use the folder icon on a sound to move it individually, return it to **Server sounds** or restore its original folder. Remove an empty personal folder with the bin icon. These choices belong to your account on this device and server. They leave everyone's shared sound names, edits and triggers alone.
+Open **⋯** or right-click a sound and choose **Move to folder…** to move it, return it to **Server sounds** or restore its original folder. The same menu has wheel assignments. Remove an empty personal folder with the bin icon. These choices belong to your account on this device and server. They leave everyone's shared sound names, edits and triggers alone.
 
 Pin a folder to any free or occupied slot and open it from **My wheel**. In a game, hold the shortcut and point at the folder briefly, then move to a sound and release. A number key opens a folder immediately. Inside, **8** returns, and **7** turns the page when labelled **Next page**. Releasing over a folder plays nothing. Existing saved wheels keep their assignments.
 
@@ -322,19 +340,19 @@ On **My wheel**, **Play to voice** folds the wheel back into the soundboard butt
 
 Choose **Edit** (the pencil in a narrow window) to trim a sound and adjust its volume on **This device**. Reset and save to restore playback. With Manage Soundboard permission, **Server** changes the name or volume for everyone. To replace uploaded audio, trim it or choose another file, then confirm **Replace**. **New copy** preserves the original. Built-in recordings can be copied or adjusted in volume.
 
-Choose **Add sound → Record mic** to record a new clip. In a call, choose **Mute & record**. The recording uses your input settings and active voice effect. It captures up to 30 seconds from your microphone, with a live waveform. Choose **Stop & trim** or **Cancel**. Your mic stays muted in the call until you unmute.
+With **Manage Soundboard** permission, choose [Add sound](docs/add-sound.png) above the list. Choose **Record mic** to record a new clip. In a call, choose **Mute & record**. The recording uses your input settings and active voice effect. It captures up to 30 seconds from your microphone, with a live waveform. Choose **Stop & trim** or **Cancel**. Your mic stays muted in the call until you unmute.
 
 Haven Native selects the audible part of the take. Drag either handle to bring back quiet edges. **Trim silence** also works on a selected section of an imported file. Give the clip a name and preview it before choosing **Upload sound**. The raw take stays in memory. Closing the recorder or switching servers during capture cancels it.
 
-[One-click playback](docs/play.png) · [Edit a sound](docs/edit-sound.png) · [Record a clip](docs/record.png) · [Trim on a small screen](docs/record-trim.png)
+[One-click playback](docs/play.png) · [Edit a sound on this device](docs/edit-sound.png) · [Trim on a small screen](docs/record-trim.png)
 
-**Alt+Shift+S** opens the soundboard outside a text field. In **Sounds**, select a clip and choose **Place on wheel**. Your eight slots and playback volume are saved for this server and account. You can rearrange them under **My wheel**. **Stop** ends playback.
+In **Sounds**, select a clip and choose **Place on wheel** (**Add to wheel** in a small window). Use **Move on wheel** to change its slot. Haven saves the eight slots and playback volume separately for each server and account. You can rearrange them under [My wheel](docs/my-wheel-light.png). **Stop** ends playback.
 
 ![Haven Native showing a waveform with a selected region, start and end times, volume and a private preview](docs/editor.png)
 
-With **Manage Soundboard** permission, open **Add sound** and choose an audio file up to 5 minutes and 32 MiB. Drag the handles or type start and end times, set the clip volume and preview the selection. The editor fits the selection to the server’s file size limit and the client’s 30-second playback limit. **Upload sound** shares the selected audio with the server.
+For a file, choose **Add sound → Choose audio**. The file can be up to 5 minutes and 32 MiB. Drag the handles or type start and end times, set the clip volume and preview the selection. The editor fits the selection to the server’s file size limit and the client’s 30-second playback limit. **Upload sound** shares the selected audio with the server.
 
-<img src="docs/soundboard.png" width="420" alt="Haven Native practising the in-game wheel with eight numbered sounds" />
+<img src="docs/my-wheel.png" width="720" alt="My wheel with a searchable sound library, pinned folders and numbered slots" />
 
 Enable the optional overlay under **In game**. The wheel opens in the centre of the display under your pointer with a transparent background. Hold **Alt+Q** (**Option+Q** on macOS), point towards a sound and release. Return to the centre to cancel. If the game captures the pointer, press **1–8** while holding the shortcut, repeat a number to cancel or press **0** to stop. Keep the **In game** tab open to practise privately. Close the soundboard and join voice to share while unmuted. You can change the shortcut and wheel size.
 
@@ -350,7 +368,7 @@ Play a sound hands-free when you say a particular word or phrase. Triggers start
 2. Choose **Match words** and type two or three distinct English words like “drum roll”. This works offline without training. For a nickname, a different language or a phrase that’s hard to catch, choose **Use recordings**, give it a name and record three examples. Use **Keep example** to teach up to two more variations.
 3. Start with **Balanced** and **Test privately**. Try **More** for missed words or **Strict** for accidental plays. Choose **Save & enable**. Recording or testing in a call mutes you and leaves you muted. Unmute when you’re ready.
 
-<img src="docs/voice-trigger-setup.png" width="390" alt="Teaching Haven the phrase Drum roll and choosing a snare roll sound" /> <img src="docs/voice-triggers.png" width="390" alt="Three voice triggers with individual switches, Edit, Delete and Pause all" />
+<img src="docs/voice-trigger-setup.png" width="390" alt="Matching the words Drum roll to a sound with Balanced sensitivity" /> <img src="docs/voice-triggers.png" width="390" alt="Three voice triggers with individual switches, Edit, Delete and Pause all" />
 
 Only your live microphone in a soundboard-enabled call feeds the matcher. With push-to-talk, hold the key through the phrase. Matching happens before voice effects. The call hears your mic with the selected effect and the matched sound with its own trim and volume settings. Triggers wait at least 2.5 seconds between plays. Use **⋯ → Pause voice triggers** in the call or **Pause all** in the soundboard. Resume when you want them back.
 
@@ -382,7 +400,11 @@ For older versions, [download the build for your system](#choose-a-build) and in
 
 **Plugin security update** · Alpha.12 and later include the patched QuickJS bindings for [RUSTSEC-2026-0709](https://rustsec.org/advisories/RUSTSEC-2026-0709.html). [Update Haven Native](#updating) before enabling new scripts.
 
-Open **Themes & plugins** for the server catalogue and local imports. The client reads Haven colour and size variables from `.theme.css` files and provides native versions of selected layouts. Styles that depend on web page selectors or CSS animations will look different.
+Open **Settings → My account → Themes & plugins**. Choose **All**, **Dark**, **Light** or **Editor** to browse 18 built-in palettes. Each tile previews the chat, navigation and accent colours. Click a tile to apply it. The current theme has a checkmark. [Darcula and Dracula](docs/themes-darcula.png) are separate choices alongside Nord, Gruvbox and both Solarized themes.
+
+<img src="docs/themes.png" width="720" alt="Theme picker with native chat previews and a checkmark on the active palette" />
+
+The same dialog includes the server catalogue and local imports. The client reads Haven colour and size variables from `.theme.css` files and provides native versions of selected layouts. Styles that depend on web page selectors or CSS animations will look different.
 
 To try a local script, import [ChannelNote.plugin.js](examples/ChannelNote.plugin.js), select **Review**, inspect the source and choose **Enable this version**. Use **Plugin actions → Draft a channel note** in a public channel. Review the draft before sending.
 
@@ -416,7 +438,7 @@ cargo test --locked
 
 Launch the client with `cargo run --locked`. It uses your usual desktop profile.
 
-For new interactions, invoke [`$haven-animations`](.agents/skills/haven-animations/SKILL.md) in Codex. The skill covers the shared native timings, accessibility and checks for stable message positions and idle rendering.
+Use [`$haven-dialogs`](.agents/skills/haven-dialogs/SKILL.md) in Codex for menus and modal forms. [Preview the dialogs](CONTRIBUTING.md#preview-dialogs) with fictional data at two window sizes. For new interactions, [`$haven-animations`](.agents/skills/haven-animations/SKILL.md) covers the shared native timings, accessibility and checks for stable message positions and idle rendering.
 
 ### Dependency checks
 
@@ -440,6 +462,8 @@ With the same setup and three test accounts, run `cargo test --locked mixed_call
 The [live tests](src/loopback.rs) are opt-in. Use only a disposable loopback Haven server with no external ICE servers, three disposable accounts in a shared voice-enabled channel, stock extensions, test images, custom emoji and soundboard clips. They create keys and a group, change presence, send and delete messages, upload files and join voice. The admin and composer cases require a full administrator as the first test account and `HAVEN_TEST_ADMIN=1`. They edit a server setting, roles, invites, custom emoji and stickers on the disposable server. Set `HAVEN_TEST_PORT`, `HAVEN_TEST_LOGIN`, `HAVEN_TEST_SECOND` and `HAVEN_TEST_THIRD`. The last three values are paths to private login JSON files outside this repository. Run `cargo test --locked loopback:: -- --ignored --test-threads=1` against an idle test server. The suite pauses between groups to respect Haven’s limit of 15 new connections per minute. To test the signed download separately, set `HAVEN_VERIFY_RELEASE` to a published version without its leading v and run `cargo test --locked live_signed_release -- --ignored`.
 
 See the [Rust checks](.github/workflows/checks.yml) for the separate Chrome media, Haven message, private session bus, credential store and audio mixer tests. For the message test, install Node.js, set `HAVEN_E2E_JS` to a trusted absolute path to Haven’s `public/js/e2e.js` beside `e2e-group.js` and run `cargo test --locked webcrypto_interop -- --ignored`. Chrome and Node.js are test tools only.
+
+To check picture shapes on the disposable server, allow full member visibility and run `cargo test --locked people::avatar::tests::avatar_shape_round_trip -- --exact --ignored`. Two native clients verify that the second account’s change reaches the first. The test restores the original shape on success.
 
 ### Releasing
 

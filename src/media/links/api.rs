@@ -6,9 +6,11 @@ use serde_json::{json, Value};
 use std::time::Duration;
 mod channels;
 mod music;
+mod steam_tags;
 mod workshop;
 pub(crate) use channels::{Broadcast, Social};
 pub(crate) use music::{Album, Record};
+pub(crate) use steam_tags::{SteamTag, TagGames};
 pub(crate) use workshop::Workshop;
 
 pub(in crate::media) const AGENT: &str = concat!(
@@ -44,16 +46,17 @@ pub(crate) struct Repository {
     pub license: String,
     pub branch: String,
     pub avatar: Option<String>,
-    pub topic: Option<Thread>,
     pub tags: Vec<String>,
 }
 #[derive(Debug)]
 pub(crate) struct Thread {
     pub title: String,
     pub author: String,
-    pub state: String,
+    pub state: &'static str,
     pub body: String,
     pub comments: u64,
+    pub labels: Vec<String>,
+    pub changes: Option<(u64, u64, u64)>,
 }
 #[derive(Default, Debug)]
 pub(crate) struct Video {
@@ -80,11 +83,13 @@ pub(crate) struct Definition {
 #[derive(Debug)]
 pub(crate) enum Data {
     Game(Game),
+    SteamTag(TagGames),
     Workshop(Workshop),
     Twitch(Broadcast),
     Spotify(Record),
     Tracks(Album),
     Github(Repository),
+    GithubThread(Thread),
     Readme(String),
     TikTok(Video),
     Word(Vec<Definition>),
@@ -229,7 +234,7 @@ impl Game {
 }
 
 impl Repository {
-    pub(in crate::media) fn parse(repo: &Repo, v: &Value, issue: &Value) -> Option<Self> {
+    pub(in crate::media) fn parse(repo: &Repo, v: &Value) -> Option<Self> {
         if !s(v, "full_name").eq_ignore_ascii_case(&repo.slug) || v["private"] != false {
             return None;
         }
@@ -244,7 +249,6 @@ impl Repository {
                 s(&v["owner"], "avatar_url"),
                 &["avatars.githubusercontent.com"],
             ),
-            topic: None,
             tags: v["topics"]
                 .as_array()
                 .into_iter()
@@ -259,23 +263,71 @@ impl Repository {
         if data.license == "NOASSERTION" {
             data.license.clear()
         }
-        if let Some((pull, n)) = repo.thread {
-            if count(&issue["number"]) == u64::from(n) && pull == issue["pull_request"].is_object()
-            {
-                data.topic = Some(Thread {
-                    title: clean(s(issue, "title"), 160),
-                    author: clean(s(&issue["user"], "login"), 39),
-                    state: if !issue["pull_request"]["merged_at"].is_null() {
-                        "merged".into()
-                    } else {
-                        clean(s(issue, "state"), 15)
-                    },
-                    body: excerpt(s(issue, "body")),
-                    comments: count(&issue["comments"]),
-                })
-            }
-        }
         Some(data)
+    }
+}
+
+impl Thread {
+    // One anonymous request per discussion. Verify the repository, number
+    // and resource type before displaying any returned text or statistics.
+    pub(in crate::media) fn parse(repo: &Repo, v: &Value) -> Option<Self> {
+        let (pull, number) = repo.thread?;
+        let kind = if pull { "pull" } else { "issues" };
+        if count(&v["number"]) != u64::from(number)
+            || !s(v, "html_url")
+                .eq_ignore_ascii_case(&format!("https://github.com/{}/{kind}/{number}", repo.slug))
+            || v["private"] == true
+            || v["repository"]["private"] == true
+        {
+            return None;
+        }
+        if pull {
+            let base = &v["base"]["repo"];
+            if base["private"] != false || !s(base, "full_name").eq_ignore_ascii_case(&repo.slug) {
+                return None;
+            }
+        } else if v["pull_request"].is_object()
+            || !s(v, "repository_url")
+                .eq_ignore_ascii_case(&format!("https://api.github.com/repos/{}", repo.slug))
+        {
+            return None;
+        }
+        let state = match s(v, "state") {
+            "closed" if pull && (v["merged"] == true || v["merged_at"].is_string()) => "Merged",
+            "closed" => "Closed",
+            "open" if pull && v["draft"] == true => "Draft",
+            "open" => "Open",
+            _ => return None,
+        };
+        let title = clean(s(v, "title"), 180);
+        let labels = v["labels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(4)
+            .map(|v| clean(s(v, "name"), 36))
+            .filter(|s| !s.is_empty())
+            .collect();
+        let changes = if pull {
+            v["changed_files"]
+                .as_u64()
+                .map(|files| (files, count(&v["additions"]), count(&v["deletions"])))
+        } else {
+            None
+        };
+        (!title.is_empty()).then(|| Self {
+            title,
+            state,
+            labels,
+            changes,
+            author: clean(s(&v["user"], "login"), 39),
+            body: excerpt(s(v, "body")),
+            comments: count(&v["comments"]).saturating_add(if pull {
+                count(&v["review_comments"])
+            } else {
+                0
+            }),
+        })
     }
 }
 
@@ -450,6 +502,7 @@ pub(in crate::media) fn definitions(term: &str, v: &Value) -> Option<Vec<Definit
 impl Query {
     pub(in crate::media) fn fetch(&self) -> Result<Data, String> {
         let data = match self {
+            Query::SteamTag(tag) => tag.get().map(Data::SteamTag),
             Query::Workshop(id) => Workshop::get(*id).map(Data::Workshop),
             Query::Twitch(source) => Broadcast::get(source).map(Data::Twitch),
             Query::Spotify(record) => Record::get(record).map(Data::Spotify),
@@ -465,12 +518,13 @@ impl Query {
             }
             Query::Repo(repo) => {
                 let base = format!("https://api.github.com/repos/{}", repo.slug);
-                let metadata = json_body(&base)?;
-                let issue = repo
-                    .thread
-                    .and_then(|(_, n)| json_body(&format!("{base}/issues/{n}")).ok())
-                    .unwrap_or_default();
-                Repository::parse(repo, &metadata, &issue).map(Data::Github)
+                if let Some((pull, n)) = repo.thread {
+                    let route = if pull { "pulls" } else { "issues" };
+                    Thread::parse(repo, &json_body(&format!("{base}/{route}/{n}"))?)
+                        .map(Data::GithubThread)
+                } else {
+                    Repository::parse(repo, &json_body(&base)?).map(Data::Github)
+                }
             }
             Query::Readme(slug) => {
                 let md = body(

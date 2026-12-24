@@ -119,7 +119,7 @@ pub(super) enum Sample {
     Ready(Audio),
     Failed(Problem),
 }
-#[derive(Default, PartialEq, Eq, Clone, Copy)]
+#[derive(Default, PartialEq, Eq, Clone, Copy, Hash, Debug)]
 pub(super) enum Tab {
     Wheel,
     #[default]
