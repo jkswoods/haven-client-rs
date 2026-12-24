@@ -16,6 +16,8 @@ fn fresh_installs_skip_the_guide_and_upgrades_show_it_once() {
     assert!(!launch("0.0.2-alpha.11"));
     assert!(launch("0.0.2-alpha.12"));
     assert!(!launch("0.0.2-alpha.12"));
+    assert!(launch("0.0.2-alpha.13"));
+    assert!(!launch("0.0.2-alpha.13"));
     assert!(launch("0.0.2"));
     assert!(!launch("0.0.2"));
 }
@@ -41,7 +43,7 @@ fn upgrades_from_before_the_marker_do_not_read_server_data() {
 #[test]
 fn every_highlight_has_a_valid_local_image_and_instructions() {
     assert_eq!(
-        VERSION, "0.0.2-alpha.12",
+        VERSION, "0.0.2-alpha.13",
         "review the What's new stories for this release"
     );
     for story in STORIES {
@@ -163,8 +165,8 @@ impl Window {
 #[test]
 fn navigate_zoom_and_dismiss_in_both_window_sizes() {
     for (size, tab) in [
-        (eg::vec2(850., 626.), "Soundboard"),
-        (eg::vec2(520., 480.), "Sounds"),
+        (eg::vec2(850., 626.), STORIES[1].name),
+        (eg::vec2(520., 480.), STORIES[1].tab),
     ] {
         let mut f = Window::new(size);
         assert!(f.label("What’s new").is_some());
@@ -179,22 +181,17 @@ fn navigate_zoom_and_dismiss_in_both_window_sizes() {
         f.key(eg::Key::ArrowLeft);
         assert_eq!(f.guide.index, 0);
         f.key(eg::Key::ArrowRight);
-        f.click("Next");
-        assert_eq!(f.guide.index, 2);
-        f.click("Next");
+        assert_eq!(f.guide.index, 1);
+        for _ in 2..STORIES.len() {
+            f.click("Next");
+        }
         f.click("Done");
         assert!(!f.guide.visible && f.guide.texture.is_none());
         assert_eq!(f.action, None);
         f.guide.open();
-        f.click("Open chat settings");
-        assert_eq!(f.action, Some(Action::Chat));
-        assert!(!f.guide.visible);
-        f.guide.open();
-        for _ in 1..STORIES.len() {
-            f.click("Next");
-        }
-        f.click("Open effects");
-        assert_eq!(f.action, Some(Action::Effects));
+        f.click("Next");
+        f.click("Voice settings");
+        assert_eq!(f.action, Some(Action::Voice));
         assert!(!f.guide.visible);
     }
 }
@@ -203,9 +200,10 @@ fn navigate_zoom_and_dismiss_in_both_window_sizes() {
 fn guide_respects_unavailable_settings_and_escape() {
     let mut f = Window::new(eg::vec2(520., 480.));
     f.voice = false;
-    assert!(f.label("Open chat settings").is_some());
-    f.click("Voice");
-    assert!(f.label("Open effects").is_none());
+    assert!(f.label("Stay in the call").is_some());
+    f.click("Call health");
+    assert!(f.label("Check one person’s connection").is_some());
+    assert!(f.label("Voice settings").is_none());
     f.key(eg::Key::Escape);
     assert!(!f.guide.visible);
 }

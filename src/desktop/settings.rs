@@ -903,9 +903,14 @@ impl Desktop {
         if let Some(action) = self.news.show(ctx, p, Page::Voice.visible(&self.active)) {
             self.options.search.clear();
             let page = match action {
-                news::Action::Chat => Page::Chat,
-                news::Action::Effects => {
-                    self.active.open_voice_effects();
+                news::Action::Voice => {
+                    if !self.active.prefs.streamer
+                        && self.active.call.as_ref().is_some_and(|c| c.joined())
+                    {
+                        self.active.open_call_health();
+                    } else {
+                        self.active.open_audio_devices();
+                    }
                     Page::Voice
                 }
             };
@@ -950,18 +955,12 @@ mod tests {
         assert!(!app.devices.in_soundcheck());
     }
     #[test]
-    fn release_shortcuts_open_the_expected_settings_before_sign_in() {
+    fn release_shortcut_opens_audio_devices_before_sign_in() {
         check_shortcut(
             Destination::News,
-            &["Open chat settings"],
-            Page::Chat,
-            "Reduce motion",
-        );
-        check_shortcut(
-            Destination::News,
-            &["Voice calls", "Open effects"],
+            &["Call health", "Voice settings"],
             Page::Voice,
-            "Voice changer",
+            "Microphone",
         );
     }
     #[test]

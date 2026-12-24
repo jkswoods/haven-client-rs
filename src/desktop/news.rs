@@ -12,8 +12,7 @@ mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
-    Chat,
-    Effects,
+    Voice,
 }
 
 struct Story {
@@ -33,56 +32,30 @@ struct Story {
 }
 const STORIES: &[Story] = &[
     Story {
-        name: "Chat",
-        tab: "Chat",
-        hint: "Reactions and photos",
-        icon: i::SMILE_PLUS,
-        heading: "See your reactions land",
-        summary: "Reactions animate when the server confirms them. Photos open from their thumbnails and return there when you close them.",
-        how: "React with a heart, a flame or a laugh. To skip animations, turn on Reduce motion in Chat & privacy.",
-        screenshot: include_bytes!("../../docs/chat-reactions.png"),
-        focus: [0.08, 0.24, 0.71, 0.67],
-        compact_y: [0.42, 0.67],
-        action: Some((Action::Chat, "Open chat settings")),
-    },
-    Story {
-        name: "Soundboard",
-        tab: "Sounds",
-        hint: "Playback controls",
-        icon: i::AUDIO_WAVEFORM,
-        heading: "Stop a sound in one click",
-        summary: "When you play a clip from the wheel, it folds back into the call controls. The ring around Stop shows how much time is left.",
-        how: "In a call, choose My wheel, select a clip and use Play to voice. Click the square to stop or right-click to reopen the library.",
-        screenshot: include_bytes!("../../docs/wheel-playback.png"),
-        focus: [0.55, 0.365, 1.0, 1.0],
-        compact_y: [0.87, 1.0],
-        action: None,
-    },
-    Story {
-        name: "Screen sharing",
-        tab: "Sharing",
-        hint: "Lower CPU usage",
-        icon: i::MONITOR,
-        heading: "Use less CPU on still screens",
-        summary: "Still screens refresh once a second. When something moves, Haven sends up to 15 frames per second.",
-        how: "In a call, open More call actions and choose Share screen. Pick a source, check the preview and choose Start sharing.",
-        screenshot: include_bytes!("../../docs/call-compact.png"),
-        focus: [0.127, 0.065, 0.983, 0.49],
-        compact_y: [0.075, 0.32],
-        action: None,
-    },
-    Story {
         name: "Voice calls",
-        tab: "Voice",
-        hint: "Lighter solo calls",
+        tab: "Voice calls",
+        hint: "Automatic retries",
         icon: i::HEADPHONES,
-        heading: "Try a voice while you wait",
-        summary: "When you’re alone in a call, Haven skips encoding audio for other people. Your mic meter and local voice effects still work.",
-        how: "Put on headphones, open Effects and pick a voice. Choose Hear myself to listen with a two-second delay.",
-        screenshot: include_bytes!("../../docs/effects.png"),
-        focus: [0.03, 0.416, 0.97, 0.85],
-        compact_y: [0.657, 0.85],
-        action: Some((Action::Effects, "Open effects")),
+        heading: "Stay in the call",
+        summary: "If you and one person can’t hear each other when you join, Haven now retries that connection. Everyone else can keep talking.",
+        how: "Give Haven a few seconds. To see who’s reconnecting, open More call actions and choose Call health.",
+        screenshot: include_bytes!("../../docs/call-reconnecting.png"),
+        focus: [0.0, 0.0, 1.0, 1.0],
+        compact_y: [0.46, 0.96],
+        action: None,
+    },
+    Story {
+        name: "Call health",
+        tab: "Call health",
+        hint: "Check a caller",
+        icon: i::ACTIVITY,
+        heading: "Check one person’s connection",
+        summary: "Call health now shows someone with an interrupted connection first. The chart starts updating again when audio returns.",
+        how: "Choose a name to see their readings. If they’re still unavailable after three retries, try leaving voice and rejoining.",
+        screenshot: include_bytes!("../../docs/call-health.png"),
+        focus: [0.0, 0.0, 1.0, 1.0],
+        compact_y: [0.0, 0.51],
+        action: Some((Action::Voice, "Voice settings")),
     },
 ];
 
@@ -375,10 +348,7 @@ impl Guide {
                 let mut controls = region(ui, footer, "release-actions");
                 controls.horizontal(|ui| {
                     let story = &STORIES[self.index];
-                    if let Some((dest, label)) = story
-                        .action
-                        .filter(|(action, _)| *action != Action::Effects || can_open_voice)
-                    {
+                    if let Some((dest, label)) = story.action.filter(|_| can_open_voice) {
                         if w::labeled(ui, p, story.icon, label, false, 177., 36.).clicked() {
                             action = Some(dest);
                             close = true;

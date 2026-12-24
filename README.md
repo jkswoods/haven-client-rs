@@ -2,9 +2,9 @@
 
 An independent desktop client for self-hosted Haven. Rust and egui draw the native interface. The client connects directly to Haven over HTTPS and Socket.IO. It uses WebRTC and Opus for voice. No Electron, browser or system WebView is required.
 
-**[Download Haven Native 0.0.2-alpha.12](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.12)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases) · [Contribute](CONTRIBUTING.md)
+**[Download Haven Native 0.0.2-alpha.13](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.13)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases) · [Contribute](CONTRIBUTING.md)
 
-**New in alpha.12** · [Reactions, photos and profiles](#interaction-animations) now animate in place. You can [stop a soundboard clip](#soundboard-in-calls-and-games) from the call controls. [Busy channels, screen sharing and voice calls](docs/performance.md) use less processing time.
+**New in alpha.13** · If you and one person can’t hear each other after you join voice, Haven Native now retries that connection while the rest of the call continues. [Call health](#call-quality) shows who’s reconnecting.
 
 After an update, [What’s new](#whats-new) shows you how to try the changes. All of them work with your existing Haven server.
 
@@ -16,12 +16,12 @@ After an update, [What’s new](#whats-new) shows you how to try the changes. Al
 
 | System | Installer or disk image | Portable or unpacked build |
 | --- | --- | --- |
-| Windows x64 | [Setup](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.12/Haven-Native-Windows-x64-Setup.exe) | [Portable EXE](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.12/Haven-Native-Windows-x64.exe) |
-| Mac with Apple silicon | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.12/Haven-Native-macOS-arm64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.12/Haven-Native-macOS-arm64.zip) |
-| Mac with Intel | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.12/Haven-Native-macOS-x86_64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.12/Haven-Native-macOS-x86_64.zip) |
-| Linux x86-64 | [Debian package](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.12/Haven-Native-Linux-x86_64.deb) | [Tarball](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.12/Haven-Native-Linux-x86_64.tar.gz) |
+| Windows x64 | [Setup](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-Windows-x64-Setup.exe) | [Portable EXE](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-Windows-x64.exe) |
+| Mac with Apple silicon | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-macOS-arm64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-macOS-arm64.zip) |
+| Mac with Intel | [Disk image](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-macOS-x86_64.dmg) | [ZIP](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-macOS-x86_64.zip) |
+| Linux x86-64 | [Debian package](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-Linux-x86_64.deb) | [Tarball](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/Haven-Native-Linux-x86_64.tar.gz) |
 
-The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare the file’s SHA-256 digest with the [published checksums](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.12/SHA256SUMS.txt). Linux builds target Ubuntu 24.04 and compatible distributions.
+The macOS apps are ad hoc signed and lack Apple notarisation. The Windows builds are unsigned. Your OS may warn or block the download. Compare the file’s SHA-256 digest with the [published checksums](https://github.com/jkswoods/haven-client-rs/releases/download/v0.0.2-alpha.13/SHA256SUMS.txt). Linux builds target Ubuntu 24.04 and compatible distributions.
 
 On Windows, run **Setup** to add Haven Native to the Start menu and create an optional desktop shortcut. The portable EXE runs directly from a writable folder. On macOS, drag the app out of the disk image before opening it.
 
@@ -52,11 +52,11 @@ Choose **Settings → Chat & privacy → Reduce motion** to skip these transitio
 
 ### What’s new
 
-Haven opens **What’s new** once when you launch a newer version. Use **Next** or the left and right arrow keys to browse. Select a screenshot to enlarge it. **Esc** returns to the guide or closes it. Use **Open chat settings** to find Reduce motion or **Open effects** to try a voice.
+Haven opens **What’s new** once when you launch a newer version. Use **Next** or the left and right arrow keys to browse. Select a screenshot to enlarge it. **Esc** returns to the guide or closes it. On the second page, **Voice settings** opens your audio devices or, during a call, the **In call** tab when available.
 
 On a fresh install, or to revisit the guide, choose **Settings → Startup & updates → What’s new**. The screenshots and instructions are built into the app and work offline.
 
-<img src="docs/whats-new.png" width="760" alt="What’s new in alpha.12 with a photo, animated reactions and a shortcut to Chat &amp; privacy" />
+<img src="docs/whats-new.png" width="760" alt="What’s new in alpha.13 showing how Haven reconnects to one caller while you stay in voice" />
 
 ### Start at login
 
@@ -278,6 +278,8 @@ Right-click a caller in the channel list to change their volume or mute them jus
 
 Open **Settings → Voice & audio → In call** to adjust everyone’s volume and check incoming audio for each participant. During a call, choose **⋯ → Call health** to open this tab directly. Choose a caller, then select **Latency**, **Packet loss** or **Jitter** to chart the last minute. Hover the chart to read an earlier value. Changing callers or closing the panel clears its history.
 
+Each caller has a separate audio connection. If one stalls, Haven Native retries that connection up to three times while the rest of the call continues. **Call health** prioritises callers with an interrupted connection and [shows when Haven is reconnecting](docs/call-reconnecting.png). If the caller is still unavailable after three retries, try rejoining voice. Muting or staying quiet won’t trigger a retry.
+
 ![Call health showing latency, packet loss and jitter for a fictional caller](docs/call-health.png)
 
 *Sample readings. [See what happens when packets go missing.](docs/call-loss.png)*
@@ -372,13 +374,13 @@ Private conversations use local search over loaded messages. Public links and re
 
 Open **Settings → Startup & updates** in alpha.8 and later, **Settings → Updates** in alpha.5 through alpha.7 or **Updates** in alpha.2 through alpha.4. Enable **Include pre-releases** and choose **Check for updates**. If automatic downloads are off, choose **Download update**. Automatic checks contact GitHub at startup and every six hours.
 
-For older versions, [download the build for your system](#choose-a-build) and install it manually once. The updater skips builds with the same version number. If you have a development build of alpha.12, download the release directly.
+For older versions, [download the build for your system](#choose-a-build) and install it manually once. The updater skips builds with the same version number. If you have a development build of alpha.13, download the release directly.
 
 **Install and restart** verifies the signed manifest, version, platform, size and SHA-256 digest, then tests the new executable before replacing the old one. Finish any calls and save drafts before restarting. Use a writable app folder on macOS, the per-user installation or portable executable on Windows, or a writable binary on Linux. For managed Linux installations, download and install the new package from Releases.
 
 ## Themes and plugins
 
-**Plugin security update** · Alpha.12 includes the patched QuickJS bindings for [RUSTSEC-2026-0709](https://rustsec.org/advisories/RUSTSEC-2026-0709.html). [Update Haven Native](#updating) before enabling new scripts.
+**Plugin security update** · Alpha.12 and later include the patched QuickJS bindings for [RUSTSEC-2026-0709](https://rustsec.org/advisories/RUSTSEC-2026-0709.html). [Update Haven Native](#updating) before enabling new scripts.
 
 Open **Themes & plugins** for the server catalogue and local imports. The client reads Haven colour and size variables from `.theme.css` files and provides native versions of selected layouts. Styles that depend on web page selectors or CSS animations will look different.
 
@@ -432,6 +434,8 @@ This check covers reports available to OSV for the locked Rust packages. The sep
 ### Integration tests
 
 On macOS or Linux, the [browser call test](src/loopback/browser.rs) also needs Node.js and Google Chrome. With the disposable server described below running, use `cargo test --locked haven_browser_shares_after_native_joins -- --ignored`. Chrome uses a temporary profile, the test server’s own voice module and synthetic media. The test joins an existing voice call, starts sharing from the browser and checks the decoded game picture, voice continuity and viewer list as the native client starts and stops watching.
+
+With the same setup and three test accounts, run `cargo test --locked mixed_call_recovers_a_missing_browser_answer -- --ignored` to drop one browser reply as a third person joins. The test checks that all three callers hear both other microphones without rejoining.
 
 The [live tests](src/loopback.rs) are opt-in. Use only a disposable loopback Haven server with no external ICE servers, three disposable accounts in a shared voice-enabled channel, stock extensions, test images, custom emoji and soundboard clips. They create keys and a group, change presence, send and delete messages, upload files and join voice. The admin and composer cases require a full administrator as the first test account and `HAVEN_TEST_ADMIN=1`. They edit a server setting, roles, invites, custom emoji and stickers on the disposable server. Set `HAVEN_TEST_PORT`, `HAVEN_TEST_LOGIN`, `HAVEN_TEST_SECOND` and `HAVEN_TEST_THIRD`. The last three values are paths to private login JSON files outside this repository. Run `cargo test --locked loopback:: -- --ignored --test-threads=1` against an idle test server. The suite pauses between groups to respect Haven’s limit of 15 new connections per minute. To test the signed download separately, set `HAVEN_VERIFY_RELEASE` to a published version without its leading v and run `cargo test --locked live_signed_release -- --ignored`.
 
