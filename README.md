@@ -2,7 +2,7 @@
 
 An independent desktop client for self-hosted Haven. Rust and egui draw the native interface. The client connects directly to Haven over HTTPS and Socket.IO. It uses WebRTC and Opus for voice. No Electron, browser or system WebView is required.
 
-**[Download Haven Native 0.0.2-alpha.12](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.12)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases)
+**[Download Haven Native 0.0.2-alpha.12](https://github.com/jkswoods/haven-client-rs/releases/tag/v0.0.2-alpha.12)** · [Update an existing install](#updating) · [All releases](https://github.com/jkswoods/haven-client-rs/releases) · [Contribute](CONTRIBUTING.md)
 
 **New in alpha.12** · [Reactions, photos and profiles](#interaction-animations) now animate in place. You can [stop a soundboard clip](#soundboard-in-calls-and-games) from the call controls. [Busy channels, screen sharing and voice calls](docs/performance.md) use less processing time.
 
@@ -400,14 +400,19 @@ See [feature ideas saved for later](docs/ideas.md) or use `$haven-ideas` in Code
 
 ## Build and test
 
-Use stable Rust, a C/C++ toolchain and CMake. On Ubuntu, install `libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev clang libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake build-essential`. See the [build workflow](.github/workflows/native.yml) for the platform matrix. To use the same verified speech libraries as CI, run `python3 packaging/speech-libs.py` and set `SHERPA_ONNX_ARCHIVE_DIR` to the directory it prints before building.
+Start with the [contributor guide](CONTRIBUTING.md) for Windows, macOS and Ubuntu setup, including the verified speech library. You can [render Call health](CONTRIBUTING.md#preview-call-health) with simulated readings before connecting to a server.
+
+The [feature guide](docs/adding-features.md) maps controls to Rust modules and focused tests. It includes a small first change you can try locally. For a fresh coding session, open the repository root and start with [AGENTS.md](AGENTS.md).
+
+After setup, run the local checks with stable Rust.
 
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked
-cargo run --locked
 ```
+
+Launch the client with `cargo run --locked`. It uses your usual desktop profile.
 
 For new interactions, invoke [`$haven-animations`](.agents/skills/haven-animations/SKILL.md) in Codex. The skill covers the shared native timings, accessibility and checks for stable message positions and idle rendering.
 

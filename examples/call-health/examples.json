@@ -1,0 +1,20 @@
+[
+  {
+    "name": "call-health",
+    "screen": "health",
+    "width": 646
+  },
+  {
+    "name": "call-loss",
+    "screen": "health",
+    "issue": true,
+    "width": 646
+  },
+  {
+    "name": "call-loss-compact",
+    "screen": "health",
+    "issue": true,
+    "light": true,
+    "width": 360
+  }
+]
