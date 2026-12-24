@@ -143,6 +143,9 @@ async function call(mode) {
 // its actual VoiceManager, Socket.IO and ICE config. Only replace physical
 // devices with predictable tracks. No code from Haven is bundled here.
 async function haven() {
+  // VoiceManager mounts one audio element per speaker here. Without it
+  // Chrome can receive RTP packets without ever decoding them for playout.
+  document.body.appendChild(document.createElement("div")).id = "audio-container";
   const next = async () => {
     for (;;) {
       const events = await fetch(location.pathname + "/events").then(r => r.json());
@@ -211,7 +214,26 @@ async function haven() {
   await report("joined");
   for (;;) {
     const [action] = await next();
-    if (action === "share") {
+    if (action === "check-two-mics") {
+      // Verify incoming audio from both native callers, including the late
+      // joiner whose first answer was dropped by the test harness.
+      const ids = Array.from(voice.peers.keys());
+      if (ids.length !== 2) throw new Error("Expected two native participants");
+      function audible(id) {
+        const analyser = voice.analysers.get(id)?.analyser;
+        if (!analyser) return false;
+        const pcm = new Float32Array(analyser.fftSize);
+        analyser.getFloatTimeDomainData(pcm);
+        return pcm.some(x => Math.abs(x) > 0.005);
+      }
+      let heard = 0;
+      for (let i = 0; i < 50 && heard < 3; i++) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        if (ids.every(audible)) heard++;
+      }
+      if (heard < 3) throw new Error("Missing native microphone audio");
+      await report("two-mics");
+    } else if (action === "share") {
       if (!(await voice.shareScreen())) throw new Error("Browser share rejected");
     } else if (action === "stop") {
       for (let i = 0; !unwatched && i < 80; i++) {

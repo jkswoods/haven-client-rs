@@ -38,7 +38,7 @@ fn round_trip(report: &RTCStatsReport) -> Option<Measurement> {
 
 impl Room {
     pub(in crate::voice) fn measure(&self, (id, reply): Request) {
-        let Some(peer) = self.peers.get(&id).cloned() else {
+        let Some(peer) = self.peers.get(&id).map(|link| link.pc.clone()) else {
             let _ = reply.send(None);
             return;
         };

@@ -71,10 +71,7 @@ pub(crate) fn check_game_frame(image: &crate::eg::ColorImage) {
     assert!(green * 4 > count * 3, "Chrome showed the wrong picture");
 }
 
-#[test]
-#[ignore = "needs a disposable local Haven server, Chrome, Node and two synthetic accounts"]
-fn haven_browser_shares_after_native_joins() {
-    reserve_sockets(2);
+fn join_browser() -> (Chrome, i64) {
     let port = std::env::var("HAVEN_TEST_PORT")
         .unwrap()
         .parse::<u16>()
@@ -94,6 +91,69 @@ fn haven_browser_shares_after_native_joins() {
         .recv_timeout(Duration::from_secs(30))
         .expect("Chrome did not join");
     assert_eq!(event, "joined", "Browser join failed: {body}");
+    (browser, author)
+}
+
+#[test]
+#[ignore = "needs a disposable local Haven server, Chrome, Node and three synthetic accounts"]
+fn mixed_call_recovers_a_missing_browser_answer() {
+    reserve_sockets(3);
+    let (mut browser, author) = join_browser();
+    let mut first = Endpoint::join("HAVEN_TEST_LOGIN");
+    let start = Instant::now();
+    while first.voice.snapshot().audible < 8 {
+        first.poll();
+        assert!(browser.running() && start.elapsed() < Duration::from_secs(15));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut third = Endpoint::join("HAVEN_TEST_THIRD");
+    let mut dropped = false;
+    let mut partial = false;
+    let mut checking = false;
+    let start = Instant::now();
+    loop {
+        first.poll();
+        third.poll_if(|event, body| {
+            if !dropped && event == "voice-answer" && body["from"]["id"] == author {
+                dropped = true;
+                return false;
+            }
+            true
+        });
+        let a = first.voice.snapshot();
+        let b = third.voice.snapshot();
+        partial |= dropped && b.last_sound.len() == 1 && !b.last_sound.contains_key(&author);
+        if !checking
+            && [&a, &b].iter().all(|s| {
+                s.last_sound.len() == 2
+                    && s.last_sound
+                        .values()
+                        .all(|t| t.elapsed() < Duration::from_secs(1))
+            })
+        {
+            browser.send(json!(["check-two-mics", {}]));
+            checking = true;
+        }
+        if let Ok((name, body)) = browser.events.try_recv() {
+            assert_eq!(name, "two-mics", "Browser audio check failed: {body}");
+            assert!(dropped && partial && checking);
+            break;
+        }
+        assert!(
+            browser.running() && start.elapsed() < Duration::from_secs(24),
+            "Mixed call failed, dropped={dropped} partial={partial} links={:?} / {:?}",
+            a.links,
+            b.links
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "needs a disposable local Haven server, Chrome, Node and two synthetic accounts"]
+fn haven_browser_shares_after_native_joins() {
+    reserve_sockets(2);
+    let (mut browser, author) = join_browser();
 
     let ctx = crate::eg::Context::default();
     let mut guest = Endpoint::join("HAVEN_TEST_LOGIN");

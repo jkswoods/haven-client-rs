@@ -73,13 +73,14 @@ On a desktop with a display, run the development renderer from the same director
 cargo run --locked --features preview-examples -- --preview-examples examples/call-health target/call-health
 ```
 
-The window closes after writing three PNGs under `target/call-health/`. Compare the first two with the README examples. Display scaling may change the pixel dimensions.
+The window closes after writing four PNGs under `target/call-health/`. Compare the results with the examples below. Display scaling may change the pixel dimensions.
 
 | File | What to check |
 | --- | --- |
 | [`call-health.png`](docs/call-health.png) | Latency selected, a steady line and 0.0% packet loss |
 | [`call-loss.png`](docs/call-loss.png) | Packet loss selected, a spike in the chart and advice about dropouts |
 | `call-loss-compact.png` | The same warning in the light theme at 360 points wide, with readable labels and wrapped advice |
+| [`call-reconnecting.png`](docs/call-reconnecting.png) | A gap at the end of the chart, blank readings and a message that Haven is reconnecting to this caller |
 
 Try changing `width`, `issue` or `light` in [examples.json](examples/call-health/examples.json) and run the command again. The renderer replaces files with the same names. Keep exploratory images under `target/`.
 

@@ -16,5 +16,11 @@
     "issue": true,
     "light": true,
     "width": 360
+  },
+  {
+    "name": "call-reconnecting",
+    "screen": "health",
+    "link": "retrying",
+    "width": 646
   }
 ]

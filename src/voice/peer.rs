@@ -1,6 +1,7 @@
 mod feedback;
 pub(super) mod latency;
 mod output;
+mod recovery;
 mod video;
 use super::{
     audio::{Controls, RATE},
@@ -8,16 +9,21 @@ use super::{
 };
 use crate::s;
 use output::Transmission;
+use recovery::Recovery;
 use rtc::{
     interceptor::Slot,
     media::Sample,
-    peer_connection::configuration::media_engine::{MIME_TYPE_OPUS, MIME_TYPE_VP8},
+    peer_connection::configuration::{
+        media_engine::{MIME_TYPE_OPUS, MIME_TYPE_VP8},
+        RTCOfferOptions,
+    },
     rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodecParameters, RtpCodecKind},
 };
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{atomic::Ordering::Relaxed, Arc},
+    sync::{atomic::Ordering::Relaxed, Arc, Mutex},
+    time::Instant,
 };
 use tokio::sync::broadcast;
 use webrtc::{
@@ -32,6 +38,8 @@ use webrtc::{
 
 type Peer = Arc<dyn PeerConnection>;
 pub(super) type Samples = broadcast::Sender<Arc<Sample>>;
+// Leave space for JSON escaping under Haven's 48 KiB signalling limit.
+const MAX_OFFER: usize = 46_000;
 
 // Chrome puts the game's video and sound in one MediaStream alongside
 // a separate microphone stream. Only treat that pairing as a hint when
@@ -141,6 +149,7 @@ pub fn track() -> Samples {
 
 struct Events {
     id: i64,
+    recovery: Arc<Mutex<Recovery>>,
     wire: Wire,
     state: Status,
     audio: Arc<Controls>,
@@ -159,13 +168,9 @@ impl PeerConnectionEventHandler for Events {
         }
     }
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
-        if let Ok(mut status) = self.state.lock() {
-            if state == RTCPeerConnectionState::Closed {
-                status.links.remove(&self.id);
-            } else {
-                status.links.insert(self.id, state.to_string());
-            }
-        }
+        let mut recovery = self.recovery.lock().unwrap();
+        recovery.changed(state, Instant::now());
+        recovery.report(self.id, &self.state);
     }
     async fn on_track(&self, remote: Arc<dyn TrackRemote>) {
         let Some(&ssrc) = remote.ssrcs().await.first() else {
@@ -187,19 +192,25 @@ impl PeerConnectionEventHandler for Events {
     }
 }
 
-// Only commit a new media layout once the far side accepts it. An established
-// peer stays stable during crossed screen-share offers, without SDP rollback.
+// Initial offers and ICE restarts start gathering immediately. Only a
+// change to an established media layout waits for the answer before commit.
 struct Proposal {
     id: String,
     pending: Option<RTCSessionDescription>,
+    sent: Instant,
+}
+
+struct Link {
+    pc: Peer,
+    mic: Transmission,
+    recovery: Arc<Mutex<Recovery>>,
 }
 
 pub struct Room {
     loopback: bool,
-    microphones: HashMap<i64, Transmission>,
     feedback: feedback::Target,
     cfg: RTCConfiguration,
-    peers: HashMap<i64, Peer>,
+    peers: HashMap<i64, Link>,
     queued: HashMap<i64, Vec<RTCIceCandidateInit>>,
     wire: Wire,
     state: Status,
@@ -226,7 +237,6 @@ impl Room {
     ) -> Self {
         Self {
             loopback,
-            microphones: HashMap::new(),
             feedback: Default::default(),
             cfg,
             peers: HashMap::new(),
@@ -243,8 +253,8 @@ impl Room {
         }
     }
     async fn connection(&mut self, id: i64, initiating: bool) -> Result<Peer, String> {
-        if let Some(pc) = self.peers.get(&id) {
-            return Ok(pc.clone());
+        if let Some(link) = self.peers.get(&id) {
+            return Ok(link.pc.clone());
         }
         if self.peers.len() >= 48 {
             return Err("The direct voice room is full.".into());
@@ -281,8 +291,10 @@ impl Room {
                 .with_answering_dtls_role(rtc::peer_connection::transport::RTCDtlsRole::Server);
         }
         let settings = settings.build();
+        let recovery = Arc::new(Mutex::new(Recovery::new(Instant::now())));
         let handler = Events {
             id,
+            recovery: recovery.clone(),
             wire: self.wire.clone(),
             audio: self.audio.clone(),
             state: self.state.clone(),
@@ -307,16 +319,21 @@ impl Room {
                 .await
                 .map_err(fail)?,
         );
-        match Transmission::attach(&pc, self.local.subscribe(), None).await {
-            Ok(mic) => {
-                self.microphones.insert(id, mic);
-            }
+        let mic = match Transmission::attach(&pc, self.local.subscribe(), None).await {
+            Ok(mic) => mic,
             Err(e) => {
                 let _ = pc.close().await;
                 return Err(e);
             }
-        }
-        self.peers.insert(id, pc.clone());
+        };
+        self.peers.insert(
+            id,
+            Link {
+                pc: pc.clone(),
+                mic,
+                recovery,
+            },
+        );
         Ok(pc)
     }
     pub async fn offer(&mut self, id: i64) -> Result<(), String> {
@@ -326,17 +343,20 @@ impl Room {
         self.connection(id, true).await?;
         self.renegotiate(id).await
     }
-    async fn send_offer(&mut self, id: i64, pc: Peer) -> Result<(), String> {
-        let offer = pc.create_offer(None).await.map_err(fail)?;
-        if offer.sdp.len() > 46_000 {
+    async fn send_offer(&mut self, id: i64, pc: Peer, restart: bool) -> Result<(), String> {
+        let options = restart.then_some(RTCOfferOptions { ice_restart: true });
+        let offer = pc.create_offer(options).await.map_err(fail)?;
+        if offer.sdp.len() > MAX_OFFER {
             return Err("Please rejoin voice to refresh the screen-sharing connection.".into());
         }
-        let initial = pc.current_local_description().await.is_none();
-        if initial {
-            // Initial negotiation starts trickling ICE candidates immediately.
+        let apply = restart || pc.current_local_description().await.is_none();
+        if apply {
             pc.set_local_description(offer.clone())
                 .await
                 .map_err(fail)?;
+        }
+        if self.audio.stop.load(Relaxed) {
+            return Ok(());
         }
         self.sequence += 1;
         let oid = format!(
@@ -355,7 +375,8 @@ impl Room {
             id,
             Proposal {
                 id: oid,
-                pending: (!initial).then_some(offer),
+                pending: (!apply).then_some(offer),
+                sent: Instant::now(),
             },
         );
         Ok(())
@@ -369,13 +390,16 @@ impl Room {
             else {
                 return Ok(());
             };
-            if let Some(pc) = self.peers.get(&id) {
-                if pc.remote_description().await.is_some() {
-                    let _ = pc.add_ice_candidate(ice).await;
+            if let Some(link) = self.peers.get(&id) {
+                // A restart has an old remote description. Wait for the
+                // new answer before adding early candidates to its route.
+                let awaiting_ice = self.offers.get(&id).is_some_and(|p| p.pending.is_none());
+                if !awaiting_ice && link.pc.remote_description().await.is_some() {
+                    let _ = link.pc.add_ice_candidate(ice).await;
                     return Ok(());
                 }
             }
-            if self.queued.len() < 64 {
+            if self.queued.len() < 64 || self.queued.contains_key(&id) {
                 let pending = self.queued.entry(id).or_default();
                 if pending.len() < 80 {
                     pending.push(ice)
@@ -384,15 +408,14 @@ impl Room {
             return Ok(());
         }
         let inbound = event == "voice-offer";
-        if inbound {
-            if let Some(ours) = self.offers.get(&id) {
-                // Haven's web client gives priority to the larger user ID.
-                // The other side answers first and retries its own changes.
-                if self.wire.local_id >= id || ours.pending.is_none() {
-                    return Ok(());
-                }
-                self.retry.insert(id);
-            }
+        // Haven's web client gives priority to the larger user ID. This
+        // also applies when a share or a reconnect crosses the first offer.
+        if inbound
+            && self.offers.contains_key(&id)
+            && self.wire.local_id >= id
+            && !self.peers[&id].recovery.lock().unwrap().exhausted()
+        {
+            return Ok(());
         }
         if !inbound
             && (!self.offers.contains_key(&id)
@@ -402,17 +425,29 @@ impl Room {
         {
             return Ok(());
         }
-        let pc = self.connection(id, false).await?;
         let desc = if inbound {
             RTCSessionDescription::offer(s(&data["offer"], "sdp").into())
         } else {
             RTCSessionDescription::answer(s(&data["answer"], "sdp").into())
         }
         .map_err(fail)?;
-        if !inbound {
-            if let Some(offer) = self.offers.get_mut(&id).and_then(|p| p.pending.take()) {
-                pc.set_local_description(offer).await.map_err(fail)?;
+        let pc = self.connection(id, false).await?;
+        if inbound {
+            if let Some(ours) = self.offers.get(&id) {
+                if ours.pending.is_none() {
+                    // Our offer has already started gathering ICE.
+                    // Yield the offer, keeping the microphone and transport.
+                    pc.set_local_description(RTCSessionDescription::rollback(None).map_err(fail)?)
+                        .await
+                        .map_err(fail)?;
+                }
+                if ours.pending.is_some() || self.sharing.is_some() {
+                    self.retry.insert(id);
+                }
+                self.offers.remove(&id);
             }
+        } else if let Some(offer) = self.offers.get_mut(&id).and_then(|p| p.pending.take()) {
+            pc.set_local_description(offer).await.map_err(fail)?;
         }
         // on_track can fire while applying the remote description.
         let paired = paired_audio(&desc);
@@ -432,9 +467,7 @@ impl Room {
                 json!({"targetUserId":id,"answer":answer,"offerId":data["offerId"]}),
             );
         }
-        if let Some(mic) = self.microphones.get(&id) {
-            mic.negotiated().await?;
-        }
+        self.peers[&id].mic.negotiated().await?;
         if let Some(out) = &self.sharing {
             out.negotiated(id).await?;
         }
@@ -452,12 +485,12 @@ impl Room {
         if let Some(out) = &mut self.sharing {
             out.remove(id);
         }
-        self.microphones.remove(&id);
         self.retry.remove(&id);
         self.queued.remove(&id);
         self.offers.remove(&id);
-        if let Some(p) = self.peers.remove(&id) {
-            let _ = p.close().await;
+        if let Some(link) = self.peers.remove(&id) {
+            drop(link.mic);
+            let _ = link.pc.close().await;
         }
         if let Ok(mut m) = self.audio.mixer.lock() {
             m.remove(id)
@@ -469,10 +502,13 @@ impl Room {
         }
     }
     pub async fn close(&mut self) {
-        self.microphones.clear();
+        self.offers.clear();
+        self.queued.clear();
+        self.retry.clear();
         self.sharing = None;
-        for (_, p) in self.peers.drain() {
-            let _ = p.close().await;
+        for (_, link) in self.peers.drain() {
+            drop(link.mic);
+            let _ = link.pc.close().await;
         }
     }
 }

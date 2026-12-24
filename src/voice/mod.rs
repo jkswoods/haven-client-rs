@@ -537,6 +537,8 @@ impl Worker {
         let mut activity = last_voice;
         let mut ticks = tokio::time::interval(Duration::from_millis(20));
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut recovery = tokio::time::interval(Duration::from_millis(500));
+        recovery.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let start = Instant::now();
         if self.audio.stop.load(Relaxed) {
             return Ok(());
@@ -545,6 +547,9 @@ impl Worker {
         while !self.audio.stop.load(Relaxed) {
             tokio::select! {
                 Some(request)=self.probes.recv()=>room.measure(request),
+                _=recovery.tick(), if joined=>{
+                    if let Err(e)=room.recover(Instant::now()).await{self.state.lock().unwrap().warning=e;}
+                }
                 change=self.video.source.changed()=>{
                     if change.is_err() {break}
                     let source=self.video.source.borrow_and_update().clone();

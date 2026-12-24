@@ -296,7 +296,12 @@ impl eframe::App for Gallery {
                         .layout(eg::Layout::top_down(eg::Align::Min)),
                 );
                 match s(case, "screen") {
-                    "health" => crate::call_ui::example_health(&mut row, p, case["issue"] == true),
+                    "health" => crate::call_ui::example_health(
+                        &mut row,
+                        p,
+                        case["issue"] == true,
+                        case["link"].as_str().unwrap_or("connected"),
+                    ),
                     "effects" | "input-mode" | "soundcheck" | "soundcheck-results" => {
                         self.app.voice_page(&mut row, p)
                     }

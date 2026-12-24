@@ -112,6 +112,197 @@ async fn exchange(clients: &mut [Client], phase: &str, done: impl Fn(&[Client]) 
     }
 }
 
+// A stream offer from an existing caller can cross a new joiner's first
+// voice offer. Haven gives the larger user ID priority, even on first contact.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn crossed_first_offers_establish_two_way_audio() {
+    let mut clients = [Client::new(1), Client::new(2)];
+    let share = screen::Source::synthetic();
+    share.start(false);
+    clients[1]
+        .room
+        .sink
+        .watch(1, share.id.clone(), eg::Context::default())
+        .unwrap();
+    clients[0].room.set_share(Some(share)).await.unwrap();
+    clients[0].room.offer(2).await.unwrap();
+    clients[1].room.offer(1).await.unwrap();
+    exchange(&mut clients, "crossed first offers", |all| {
+        all[1].room.sink.decoded_frames() >= 2
+            && all
+                .iter()
+                .all(|c| c.audible() >= 4 && c.room.offers.is_empty())
+    })
+    .await;
+    for client in &mut clients {
+        client.room.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn late_joiner_repeats_only_the_missing_offer() {
+    let mut clients = [Client::new(1), Client::new(2), Client::new(3)];
+    clients[1].room.offer(1).await.unwrap();
+    exchange(&mut clients[..2], "existing callers", |all| {
+        all.iter().all(|c| c.audible() >= 4)
+    })
+    .await;
+    clients[2].room.offer(1).await.unwrap();
+    // Lose the initial offer and any candidates already sent to caller 1.
+    let original = crate::protocol::drain(&mut clients[2].commands)
+        .find(|(event, _)| *event == "voice-offer")
+        .unwrap()
+        .1;
+    clients[2].room.offer(2).await.unwrap();
+    exchange(&mut clients, "one missing link", |all| {
+        all[1].room.state.lock().unwrap().last_sound.len() == 2 && all[2].audible() >= 4
+    })
+    .await;
+    let newcomer = &mut clients[2];
+    let healthy = newcomer.room.peers[&2].pc.clone();
+    assert_eq!(newcomer.room.state.lock().unwrap().last_sound.len(), 1);
+    let sent = newcomer.room.offers[&1].sent;
+    newcomer
+        .room
+        .recover(sent + Duration::from_secs(4))
+        .await
+        .unwrap();
+    assert!(newcomer.commands.try_recv().is_err());
+    newcomer
+        .room
+        .recover(sent + Duration::from_secs(6))
+        .await
+        .unwrap();
+    let (name, mut body) = newcomer.commands.try_recv().unwrap();
+    assert_eq!(name, "voice-offer");
+    assert_eq!(body["targetUserId"], 1);
+    assert_eq!(body["offerId"], original["offerId"]);
+    body["from"] = json!({"id":3});
+    clients[0].room.signal(name, &body).await.unwrap();
+    exchange(&mut clients, "all three callers", |all| {
+        all.iter()
+            .all(|c| c.room.state.lock().unwrap().last_sound.len() == 2)
+    })
+    .await;
+    assert!(Arc::ptr_eq(&healthy, &clients[2].room.peers[&2].pc));
+    for client in &mut clients {
+        client
+            .room
+            .recover(sent + Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(client.room.offers.is_empty());
+        client.room.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retries_stop_at_the_limit_and_when_a_caller_leaves() {
+    let mut client = Client::new(1);
+    client.room.offer(2).await.unwrap();
+    let at = client.room.offers[&2].sent;
+    let old_offer = client.room.offers[&2].id.clone();
+    for seconds in [5, 15, 30, 50, 90] {
+        client
+            .room
+            .recover(at + Duration::from_secs(seconds))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        crate::protocol::drain(&mut client.commands)
+            .filter(|(name, _)| *name == "voice-offer")
+            .count(),
+        4
+    );
+    assert_eq!(client.room.state.lock().unwrap().links[&2], "unavailable");
+    client.room.remove(2).await;
+    client.room.offer(2).await.unwrap();
+    // A late answer from the previous call must not satisfy the new offer.
+    let stale = json!({"from":{"id":2},"offerId":old_offer,"answer":{"sdp":"stale"}});
+    client.room.signal("voice-answer", &stale).await.unwrap();
+    assert_ne!(client.room.offers[&2].id, old_offer);
+    client
+        .room
+        .recover(at + Duration::from_secs(100))
+        .await
+        .unwrap();
+    assert_eq!(client.room.state.lock().unwrap().links[&2], "retrying");
+    client.room.remove(2).await;
+    assert!(client.room.state.lock().unwrap().links.is_empty());
+    client.room.offer(3).await.unwrap();
+    client.room.audio.stop.store(true, Relaxed);
+    client
+        .room
+        .recover(at + Duration::from_secs(120))
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::protocol::drain(&mut client.commands)
+            .filter(|(name, _)| *name == "voice-offer")
+            .map(|(_, data)| data["targetUserId"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        [2, 2, 3]
+    );
+    client.room.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_after_ice_candidates_are_lost_keeps_both_microphones() {
+    let mut clients = [Client::new(1), Client::new(2)];
+    clients[1].room.offer(1).await.unwrap();
+    // Exchange descriptions successfully, but lose both sides' initial
+    // candidates. No working network route exists for either microphone.
+    for (index, event) in [(1, "voice-offer"), (0, "voice-answer")] {
+        let source = &mut clients[index];
+        let mut dropped = false;
+        let mut description = None;
+        while !dropped || description.is_none() {
+            let (name, mut data) =
+                tokio::time::timeout(Duration::from_secs(3), source.commands.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            if name == "voice-ice-candidate" {
+                dropped = true;
+            } else {
+                assert_eq!(name, event);
+                data["from"] = json!({"id":index + 1});
+                description = Some(data);
+            }
+        }
+        clients[1 - index]
+            .room
+            .signal(event, &description.unwrap())
+            .await
+            .unwrap();
+    }
+    let pc = clients[1].room.peers[&1].pc.clone();
+    let old = pc.current_local_description().await.unwrap();
+    clients[1]
+        .room
+        .recover(Instant::now() + Duration::from_secs(16))
+        .await
+        .unwrap();
+    let restart = pc.pending_local_description().await.unwrap();
+    let ufrag = |d: &RTCSessionDescription| {
+        d.sdp
+            .lines()
+            .find(|line| line.starts_with("a=ice-ufrag:"))
+            .unwrap()
+            .to_owned()
+    };
+    assert_ne!(ufrag(&old), ufrag(&restart));
+    exchange(&mut clients, "ICE restart", |all| {
+        all.iter().all(|c| c.audible() >= 4)
+    })
+    .await;
+    for client in &mut clients {
+        assert_eq!(client.room.local.receiver_count(), 1);
+        client.room.close().await;
+    }
+}
+
 // Real ICE, DTLS, RTP, Opus and VP8 on loopback. A single microphone feeds
 // two connections. Changing the set of video tracks must preserve both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

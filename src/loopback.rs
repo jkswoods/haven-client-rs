@@ -154,13 +154,21 @@ impl Endpoint {
         other.voice.snapshot().audible
     }
     fn poll(&mut self) {
+        self.poll_if(|_, _| true);
+    }
+    fn poll_if(&mut self, mut deliver: impl FnMut(&str, &Value) -> bool) {
         for evt in self.rx.try_iter() {
             match evt {
                 Event::Packet(v) if v[0] == "error-msg" => {
                     panic!("Voice rejected by fixture: {}", v[1])
                 }
                 Event::ScreenAck(ack) => self.voice.screen.acknowledge(ack),
-                Event::Packet(v) => self.voice.receive(v[0].as_str().unwrap_or_default(), &v[1]),
+                Event::Packet(v) => {
+                    let event = v[0].as_str().unwrap_or_default();
+                    if deliver(event, &v[1]) {
+                        self.voice.receive(event, &v[1]);
+                    }
+                }
                 Event::Failure(msg) => panic!("{msg}"),
                 _ => {}
             }

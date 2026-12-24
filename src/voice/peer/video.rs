@@ -116,8 +116,8 @@ impl Room {
         if let Some(mut prior) = self.sharing.take() {
             prior.source.close();
             for (id, old) in prior.senders.drain() {
-                if let Some(pc) = self.peers.get(&id) {
-                    let _ = pc.remove_track(&old.sender).await;
+                if let Some(link) = self.peers.get(&id) {
+                    let _ = link.pc.remove_track(&old.sender).await;
                 }
             }
         }
@@ -148,7 +148,7 @@ impl Room {
         Ok(())
     }
     pub(super) async fn renegotiate(&mut self, id: i64) -> Result<(), String> {
-        let Some(pc) = self.peers.get(&id).cloned() else {
+        let Some(pc) = self.peers.get(&id).map(|link| link.pc.clone()) else {
             return Ok(());
         };
         if self.offers.contains_key(&id) {
@@ -158,6 +158,6 @@ impl Room {
         if let Some(out) = &mut self.sharing {
             out.attach(id, &pc).await?;
         }
-        self.send_offer(id, pc).await
+        self.send_offer(id, pc, false).await
     }
 }

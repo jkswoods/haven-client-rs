@@ -76,7 +76,10 @@ struct Sample {
 }
 
 fn interrupted(link: &str) -> bool {
-    matches!(link, "failed" | "disconnected" | "closed")
+    matches!(
+        link,
+        "failed" | "disconnected" | "closed" | "retrying" | "unavailable"
+    )
 }
 
 impl Sample {
@@ -91,6 +94,18 @@ impl Sample {
         self.value(metric).map_or(0, |v| metric.grade(v))
     }
     fn advice(self, link: &str, muted: bool, p: Palette) -> (&'static str, C) {
+        if link == "retrying" {
+            return (
+                "Reconnecting to this caller. You can stay in the call.",
+                p.secondary,
+            );
+        }
+        if link == "unavailable" {
+            return (
+                "Couldn’t reach this caller after three retries. Try rejoining voice.",
+                p.danger,
+            );
+        }
         if interrupted(link) {
             return (
                 "Connection interrupted. If it doesn’t return, try rejoining the call.",
@@ -249,7 +264,10 @@ impl Panel {
                     .iter()
                     .rev()
                     .max_by_key(|(key, _)| {
-                        snap.quality.get(key).filter(|q| q.recent()).map(severity)
+                        (
+                            snap.links.get(key).is_some_and(|link| interrupted(link)),
+                            snap.quality.get(key).filter(|q| q.recent()).map(severity),
+                        )
                     })
                     .unwrap()
                     .0
@@ -473,7 +491,7 @@ impl Panel {
 }
 
 #[cfg(feature = "preview-examples")]
-pub(crate) fn example(ui: &mut eg::Ui, p: Palette, issue: bool) {
+pub(crate) fn example(ui: &mut eg::Ui, p: Palette, issue: bool, link: &str) {
     let mut panel = Panel {
         metric: if issue { Metric::Loss } else { Metric::Latency },
         ..Default::default()
@@ -482,6 +500,13 @@ pub(crate) fn example(ui: &mut eg::Ui, p: Palette, issue: bool) {
     let person = serde_json::json!({"username":"Jules"});
     panel.header(ui, p, &mut id, &[(1, &person)]);
     for second in 0..SECONDS {
+        if interrupted(link) && second >= SECONDS - 9 {
+            panel.sample(Sample {
+                second,
+                ..Default::default()
+            });
+            continue;
+        }
         let delay = [26., 28., 24., 29., 26., 34., 32., 31., 27., 22., 30., 42.]
             [(second / 3 % 12) as usize];
         let missing = match second {
@@ -504,7 +529,7 @@ pub(crate) fn example(ui: &mut eg::Ui, p: Palette, issue: bool) {
             }),
         });
     }
-    panel.draw(ui, p, "connected", false);
+    panel.draw(ui, p, link, false);
 }
 
 #[cfg(test)]
@@ -543,6 +568,11 @@ mod tests {
         assert_eq!(quality_label(&q, p).1, p.danger);
         assert!(point.advice("connected", false, p).0.contains("dropouts"));
         assert!(point.advice("failed", false, p).0.contains("interrupted"));
+        assert!(point.advice("retrying", true, p).0.contains("Reconnecting"));
+        assert!(point
+            .advice("unavailable", false, p)
+            .0
+            .contains("rejoining"));
         assert_eq!(Metric::Latency.format(0.2), "<1 ms");
     }
 
