@@ -132,13 +132,13 @@ impl App {
         if close_viewer {
             self.media.viewer = None;
         }
-        if self.nav.reply.as_ref().is_some_and(&gone) {
+        if self.nav.reply.as_ref().is_some_and(gone) {
             self.nav.reply = None;
         }
         if self.nav.edit.as_ref().is_some_and(|(m, _)| gone(m)) {
             self.nav.edit = None;
         }
-        if self.nav.delete.as_ref().is_some_and(&gone) {
+        if self.nav.delete.as_ref().is_some_and(gone) {
             self.nav.delete = None;
         }
         if self
