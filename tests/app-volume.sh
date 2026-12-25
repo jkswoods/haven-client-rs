@@ -30,3 +30,4 @@ for attempt in {1..80}; do
     sleep .05
 done
 cargo test --locked isolated_game_volume_and_manual_override -- --ignored
+cargo test --locked isolated_game_capture_cannot_include_another_stream -- --ignored

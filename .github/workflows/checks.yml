@@ -64,7 +64,7 @@ jobs:
       - name: Install build and display tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev clang libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake pulseaudio pulseaudio-utils dbus-daemon gnome-keyring libsecret-tools desktop-file-utils libglib2.0-bin xvfb xauth libgl1-mesa-dri libxkbcommon-x11-0
+          sudo apt-get install -y libasound2-dev libdbus-1-dev libpipewire-0.3-dev libclang-dev clang libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libgl1-mesa-dev pkg-config cmake ffmpeg pulseaudio pulseaudio-utils dbus-daemon gnome-keyring libsecret-tools desktop-file-utils libglib2.0-bin xvfb xauth libgl1-mesa-dri libxkbcommon-x11-0
       - uses: ./.github/actions/check-setup
       - name: Check formatting
         run: cargo fmt --check
@@ -88,6 +88,10 @@ jobs:
           path: target/previews/**/*.png
           if-no-files-found: error
           retention-days: 5
+      - name: Decode and seek a silent video with the system FFmpeg
+        env:
+          HAVEN_TEST_MOVIE: tests/fixtures/solid-red.mp4
+        run: cargo test --locked system_decodes_and_seeks_uploaded_video -- --ignored
       - name: Verify two-way audio and screen sharing with Chrome
         run: cargo test --locked chrome_media_round_trip -- --ignored
       - name: Verify direct and group messages against Haven 4.32.0
@@ -107,7 +111,7 @@ jobs:
         run: dbus-run-session -- cargo test --locked linux_tray_round_trip -- --ignored
       - name: Upgrade saved sign-in in an isolated Secret Service
         run: bash tests/keyring.sh
-      - name: Test game attenuation in an isolated audio server
+      - name: Test game attenuation and single-app isolation in a private audio server
         run: bash tests/app-volume.sh
 
   platforms:
@@ -129,6 +133,14 @@ jobs:
       - uses: ./.github/actions/check-setup
       - name: Check platform-specific builds
         run: cargo check --locked --all-targets --all-features
+      - name: Link native adapters and exercise call, alert and viewer controls
+        run: >-
+          cargo test --locked -- voice::screen:: notifications::alerts:: media_ui::video::
+          camera_and_screen_have_distinct game_track_follows
+      - name: Decode and seek a silent MP4 with the platform media framework
+        env:
+          HAVEN_TEST_MOVIE: tests/fixtures/solid-red.mp4
+        run: cargo test --locked system_decodes_and_seeks_uploaded_video -- --ignored
 
   required:
     name: Haven checks
