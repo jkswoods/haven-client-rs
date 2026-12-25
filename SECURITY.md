@@ -13,4 +13,4 @@ Leave out credentials, tokens, signing material, personal paths, server addresse
 
 ## Supported builds
 
-This project is in alpha. Security fixes target the latest published client and the next build from `main`. Older alphas may require upgrading. Use [GitHub Releases](https://github.com/jkswoods/haven-client-rs/releases) or the [signed updater](README.md#updating). Report issues specific to a Haven server, another client or a plugin to that project's maintainers privately.
+This project is in alpha. Security fixes target the latest published client and the next build from `main`. Older alphas may require upgrading. Use [GitHub Releases](https://github.com/jkswoods/haven-client-rs/releases) or the [signed updater](docs/setup.md#updating). Report issues specific to a Haven server, another client or a plugin to that project's maintainers privately.

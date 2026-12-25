@@ -6,7 +6,7 @@ You can build, test and preview a real piece of the Rust client without a Haven 
 | --- | --- |
 | Change the native client | [Set up the checkout](#set-up-the-checkout), then [find the feature](docs/adding-features.md#where-to-work) |
 | Try a small first change | [Make a setting easier to find](docs/adding-features.md#first-change) |
-| Write a local plugin | [Run the example plugin](README.md#themes-and-plugins) in an existing client. You can skip the Rust build. |
+| Write a local plugin | [Run the example plugin](docs/extensions.md) in an existing client. You can skip the Rust build. |
 | Start a coding agent | [Give a fresh session a task](#start-a-fresh-session) |
 
 Found a bug or have a feature idea? Use the [issue chooser](https://github.com/jkswoods/haven-client-rs/issues/new/choose). For a vulnerability, follow [private reporting](SECURITY.md). To submit code, see [your first pull request](#your-first-pull-request).
@@ -28,7 +28,7 @@ The [native build workflow](.github/workflows/native.yml) shows the platforms we
 | Host | Native tools |
 | --- | --- |
 | macOS, Apple silicon or Intel | Xcode Command Line Tools and CMake. Use Python and Rust for the same CPU architecture. |
-| Windows x64 | Rust's x64 MSVC toolchain, Visual Studio Build Tools with Desktop development with C++ and a Windows SDK. Use Developer PowerShell. Inno Setup is only needed to build the installer. |
+| Windows x64 | Rust's x64 MSVC toolchain, Visual Studio Build Tools with Desktop development with C++ and a current Windows 11 SDK with C++/WinRT headers. Use Developer PowerShell. Inno Setup is only needed to build the installer. |
 | Ubuntu 24.04 x86-64 | Install the build packages below. The [Linux CI job](.github/workflows/checks.yml) lists additional services for integration tests. |
 
 ```sh
@@ -48,6 +48,8 @@ Once the tools above are installed, run the commands you need from the checkout 
 | Run a focused test and fail on zero matches | `python3 dev.py test call_ui::health::` |
 | Check a documentation edit without Rust | `python3 dev.py docs` |
 | Check links, release metadata, tooling tests, formatting, Clippy and regular Rust tests | `python3 dev.py check` |
+| Run [disposable server tests](docs/testing.md#run-the-disposable-server-fixture) with a prepared Haven checkout | `python3 dev.py fixture /path/to/test-checkout` |
+| Preview the forum, calendar, queue, share controls and video viewer | `python3 dev.py preview community` |
 | Render all fictional examples on a display | `python3 dev.py preview all` |
 
 If you use a custom `CARGO_TARGET_DIR`, look there for preview output. To use a pre-downloaded archive set `SHERPA_ONNX_ARCHIVE_DIR` to its directory. For a first build, allow network access to fetch Cargo dependencies.
@@ -138,16 +140,16 @@ git diff --check
 The standard suite uses temporary local sockets for session, WebSocket and WebRTC tests. If a restricted environment denies a loopback bind, rerun the suite where local sockets are allowed. You don't need a running Haven server for these tests.
 
 - **UI** · Try the action at desktop size and 520 × 480. Check keyboard access, focus on dismissal, light and dark themes, and Reduce motion. Use [the interaction guide](.agents/skills/haven-animations/SKILL.md).
-- **Integration** · Follow the [named tests and prerequisites](README.md#integration-tests). Use disposable accounts and a loopback server for live Haven cases. They can send or delete messages, upload files and change server settings. Keep login files outside the checkout.
+- **Integration** · Follow the [named tests and prerequisites](docs/testing.md#integration-tests). Use disposable accounts and a loopback server for live Haven cases. They can send or delete messages, upload files and change server settings. Keep login files outside the checkout.
 - **Performance** · Use the relevant [benchmark](docs/performance.md) with the same workload before and after. Describe the hardware and what the measurement includes.
-- **Dependencies or assets** · Review the lockfile diff and [OSV checks](README.md#dependency-checks). Check the runtime list from CI against [third-party notices](THIRD-PARTY-NOTICES.txt). Record the source and licence of new assets in [credits](assets/CREDITS.md).
+- **Dependencies or assets** · Review the lockfile diff and [OSV checks](docs/testing.md#dependency-checks). Check the runtime list from CI against [third-party notices](THIRD-PARTY-NOTICES.txt). Record the source and licence of new assets in [credits](assets/CREDITS.md).
 - **Documentation** · Check links, run example commands where applicable and inspect screenshots for personal data. A prose edit alone needs no native rebuild.
 
 ### How GitHub checks your change
 
-Every PR to `main` gets [dependency checks](README.md#dependency-checks), link and form validation, and tests for the workflow scripts. Only changes confined to known prose and templates skip the native jobs. Images in `docs/` can ship in the app. The [scope check](tools/ci.py) counts removals and both sides of renames.
+Every PR to `main` gets [dependency checks](docs/testing.md#dependency-checks), link and form validation, and tests for the workflow scripts. Only changes confined to known prose and templates skip the native jobs. Images in `docs/` can ship in the app. The [scope check](tools/ci.py) counts removals and both sides of renames.
 
-The full workflow compiles on Windows and macOS, runs the Linux integration tests and uploads a **native-previews** artifact for five days. Download it from the Actions run to review the examples at both sizes. These examples use simulated data. Record any real hardware or game tests separately.
+The full workflow compiles and links on Windows and macOS, runs native media checks across all three platforms, runs the Linux integration tests and uploads a **native-previews** artifact for five days. Download it from the Actions run to review the examples at both sizes. These examples use simulated data. Record any real hardware or game tests separately.
 
 **Haven checks** is the required result. Open the failed job for details, correct the cause and push to the same branch. A newer push cancels superseded PR checks. If `main` has moved, bring your branch up to date and wait for fresh checks.
 

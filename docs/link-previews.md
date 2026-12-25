@@ -4,7 +4,7 @@
 
 These are screenshots of the Rust message row on macOS. The chat names and messages are fictional. The cards use offline fixtures. Prices, ratings, counts and live status are illustrative.
 
-Load details for a single card or enable **Settings → Chat & privacy → Link previews → Load extra details automatically**. MusicBrainz track lists always need a click. Media playback, routes and sorted discussions open on the original service. [Read about requests and caching](../README.md#interactive-link-previews).
+Load details for a single card or enable **Settings → Chat & privacy → Link previews → Load extra details automatically**. MusicBrainz track lists always need a click. Media playback, routes and sorted discussions open on the original service. [Read about requests and caching](links.md#interactive-link-previews).
 
 Every title bar has the same controls, including on an [ordinary website](link-previews/web.png). Hover over **Refresh preview** to see the age of the result. Refresh updates just that link. The other controls copy the original address, open it in your browser or fold the card. At narrow widths, click the original link to open it.
 
@@ -142,6 +142,6 @@ Browse screenshots, check file size and follow links to required items on Steam.
 
 ## Soundboard folders
 
-[All sounds](folder-root.png) · [Inside a folder](folder.png) · [Folder on the wheel](folder-wheel.png) · [How to organise clips](../README.md#soundboard-in-calls-and-games)
+[All sounds](folder-root.png) · [Inside a folder](folder.png) · [Folder on the wheel](folder-wheel.png) · [How to organise clips](soundboard.md#soundboard-in-calls-and-games)
 
 [Back to all previews](#interactive-message-previews)
