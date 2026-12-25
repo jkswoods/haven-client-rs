@@ -83,7 +83,7 @@ fn parse<'a>(media: Option<&Media>, text: &'a str, editing: bool) -> Vec<Span<&'
     let mut out = Vec::new();
     if !text
         .bytes()
-        .any(|b| matches!(b, b':' | b'@' | b'_' | b'*' | b'`' | b'~' | b'|'))
+        .any(|b| matches!(b, b':' | b'@' | b'#' | b'_' | b'*' | b'`' | b'~' | b'|'))
     {
         plain(media, text, &mut out);
         return out;
@@ -94,7 +94,7 @@ fn parse<'a>(media: Option<&Media>, text: &'a str, editing: bool) -> Vec<Span<&'
             r"(?s:```.*?```)|`[^`\n]+`|(?i:https?://)[^\s<>`]+|",
             r"(?s:\|\|.+?\|\|)|<t:\d{1,12}(?::[tTdDfFR])?>|",
             r"<a?:[\w-]{1,64}:\d{15,25}>|:[\p{L}\p{Nd}\p{Mn}\p{Mc}_+\-]+:|_[^_\n]+_|",
-            r"@[\pL\pN_\-.]{1,48}|\*\*[^*\n]+\*\*|\*[^*\n]+\*|~~[^~\n]+~~"
+            r"#[\pL\pN_\-]{1,96}|@[\pL\pN_\-.]{1,48}|\*\*[^*\n]+\*\*|\*[^*\n]+\*|~~[^~\n]+~~"
         ))
         .unwrap()
     });
@@ -131,10 +131,11 @@ fn parse<'a>(media: Option<&Media>, text: &'a str, editing: bool) -> Vec<Span<&'
                 plain(media, &value[url.len()..], &mut out);
                 continue;
             }
-            b'@' if text[..start]
-                .chars()
-                .next_back()
-                .is_none_or(|c| !c.is_alphanumeric()) =>
+            b'@' | b'#'
+                if text[..start]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_alphanumeric()) =>
             {
                 Span::Mention(value)
             }
@@ -296,12 +297,8 @@ pub fn layout(
         sections: Vec::with_capacity(spans.len()),
         links: Vec::new(),
     };
-    let normal = TextFormat {
-        font_id: eg::FontId::proportional(size),
-        line_height: Some(size + 6.),
-        color: p.text,
-        ..Default::default()
-    };
+    let normal = media.reading.format(size, p);
+    let size = normal.font_id.size;
     for span in spans {
         let mut fmt = normal.clone();
         let mut overlay = None;
@@ -318,7 +315,7 @@ pub fn layout(
                 continue;
             }
             Span::Link(url, expand) => {
-                fmt.color = p.link;
+                media.reading.link(&mut fmt, p);
                 overlay = Some(Overlay::Link(url.to_owned()));
                 if expand
                     && !editing
@@ -328,6 +325,19 @@ pub fn layout(
                     decor.links.push(url.to_owned());
                 }
                 url
+            }
+            Span::Mention(s) if s.starts_with('#') => {
+                if let Some(link) = media
+                    .channel_tags
+                    .get(&s[1..].to_lowercase())
+                    .filter(|v| !v.is_empty())
+                {
+                    media.reading.link(&mut fmt, p);
+                    if !editing {
+                        overlay = Some(Overlay::Link(link.clone()));
+                    }
+                }
+                s
             }
             Span::Mention(s) => {
                 fmt.color = p.accent;

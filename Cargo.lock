@@ -2073,6 +2073,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bytes",
+ "cc",
  "core-foundation 0.9.4",
  "core-graphics",
  "coreaudio-rs",

@@ -1,4 +1,5 @@
 //! Local feedback for real state changes and acknowledged actions.
+mod alerts;
 mod cues;
 mod events;
 mod output;
@@ -20,6 +21,8 @@ use std::{
 #[serde(default)]
 struct Options {
     enabled: bool,
+    desktop: bool,
+    channel_alerts: bool,
     speech: bool,
     volume: u8,
     disabled: BTreeSet<Group>,
@@ -28,6 +31,8 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             enabled: true,
+            desktop: false,
+            channel_alerts: false,
             speech: false,
             volume: 55,
             disabled: BTreeSet::from([Group::Channels]),
@@ -95,6 +100,7 @@ impl Timing {
     }
 }
 pub struct Notifications {
+    banners: alerts::Banners,
     quiet: bool,
     prefs: Options,
     speech: speech::Speech,
@@ -107,6 +113,7 @@ pub struct Notifications {
 impl Default for Notifications {
     fn default() -> Self {
         Self {
+            banners: Default::default(),
             quiet: false,
             prefs: Options::load(),
             speech: Default::default(),

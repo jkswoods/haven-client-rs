@@ -8,6 +8,8 @@
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.0.2</string>
 <key>CFBundleVersion</key><string>14</string>
+<key>NSAudioCaptureUsageDescription</key><string>Haven shares sound from the app you select when sharing your screen in a call.</string>
+<key>NSCameraUsageDescription</key><string>Haven opens the camera you choose. Only choosing Start camera shares it with the call.</string>
 <key>NSMicrophoneUsageDescription</key><string>Haven uses your microphone for voice calls, mic tests, recordings and learning the soundboard phrases you choose.</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

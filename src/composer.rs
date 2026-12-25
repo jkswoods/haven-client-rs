@@ -3,9 +3,11 @@ mod commands;
 mod delivery;
 mod gallery;
 mod menu;
+mod personas;
 mod polls;
 mod schedule;
 pub(crate) mod timestamps;
+mod writing;
 use crate::{
     dm, eg,
     emoji::{self, Target},
@@ -63,12 +65,18 @@ fn partial(draft: &str, caret: usize) -> Option<(&str, Range<usize>)> {
         .nth(caret)
         .map_or(draft.len(), |(i, _)| i);
     let before = &draft[..byte];
-    let at = before.rfind([':', '@'])?;
+    let at = before.rfind([':', '@', '#'])?;
     let token = &before[at..];
     if before[..at]
         .chars()
         .next_back()
         .is_some_and(|c| c.is_alphanumeric() || c == '/')
+        || (token.starts_with('#')
+            && before[..at]
+                .split_whitespace()
+                .next_back()
+                .is_some_and(|word| word.contains("://"))
+            && !before[..at].ends_with(char::is_whitespace))
         || token.len() > 65
         || token[1..]
             .chars()
@@ -143,7 +151,10 @@ impl App {
             }
         }
         let emote = token.starts_with(':');
-        let options = if emote {
+        let channel = token.starts_with('#');
+        let options = if channel {
+            writing::channels(&self.channels, &prefix)
+        } else if emote {
             emoji::completions(&self.media, &prefix, &self.picker)
         } else {
             self.nav
@@ -212,7 +223,7 @@ impl App {
                         w::icon(
                             ui.painter(),
                             rect.left_center() + eg::vec2(18., 0.),
-                            i::AT_SIGN,
+                            if channel { i::HASH } else { i::AT_SIGN },
                             16.,
                             p.accent,
                         );
@@ -224,6 +235,9 @@ impl App {
                         eg::FontId::proportional(14.),
                         if *active == n { p.accent } else { p.secondary },
                     );
+                    if r.is_pointer_button_down_on() {
+                        self.options.slash.selecting = true;
+                    }
                     if w::hand(r).clicked() {
                         choose = true;
                         *active = n;
@@ -262,7 +276,8 @@ impl App {
         let selecting = std::mem::take(&mut self.options.slash.selecting);
         let suggestions = available
             && ((focus || selecting) && self.complete_slash(ui, id, p)
-                || focus && self.complete(ui, id, p));
+                || (focus || selecting) && self.complete(ui, id, p));
+        let list = available && focus && writing::list(ui.ctx(), id, &mut self.draft, suggestions);
         let key = |key| ui.input_mut(|k| k.consume_key(eg::Modifiers::NONE, key));
         let mut paste = false;
         let mut screenshot = false;
@@ -291,15 +306,14 @@ impl App {
                 paste = ui.input_mut(|s| {
                     s.consume_key(eg::Modifiers::COMMAND | eg::Modifiers::SHIFT, eg::Key::I)
                 });
-                if let Some(path) =
-                    ui.input(|s| s.raw.dropped_files.first().and_then(|f| f.path.clone()))
-                {
-                    if self.files.pending.is_none() {
-                        self.files.pending = Some(Pending::Disk(path));
-                        self.nav.composer_focus = true;
-                    } else {
-                        self.status = "Remove your current attachment before adding another.".into()
-                    }
+                let paths = ui.input_mut(|s| {
+                    std::mem::take(&mut s.raw.dropped_files)
+                        .into_iter()
+                        .filter_map(|f| f.path)
+                        .collect::<Vec<_>>()
+                });
+                if !paths.is_empty() {
+                    self.attach_paths(paths);
                 }
             }
         }
@@ -344,7 +358,7 @@ impl App {
                                     ui,
                                     p,
                                     i::CIRCLE_PLUS,
-                                    "More message options",
+                                    self.prefs.language.tr("More message options"),
                                     eg::Popup::is_id_open(ui.ctx(), popup),
                                     33.,
                                     22.,
@@ -367,7 +381,10 @@ impl App {
                         }
                         let width = (ui.available_width() - 90.).max(48.);
                         let editor = if !self.text_post() {
-                            ui.add_sized([width, 34.], eg::Label::new("Media only").truncate())
+                            ui.add_sized(
+                                [width, 34.],
+                                eg::Label::new(self.prefs.language.tr("Media only")).truncate(),
+                            )
                         } else {
                             eg::ScrollArea::vertical()
                                 .id_salt(("input", id))
@@ -399,8 +416,7 @@ impl App {
                                         };
                                     let image = (available
                                         && self.can_upload()
-                                        && self.files.pending.is_none()
-                                        && !self.files.busy())
+                                        && self.files.accepts_more())
                                     .then_some(&mut paste);
                                     let edit = ui.composer_edit(
                                         eg::TextEdit::multiline(&mut self.draft)
@@ -448,13 +464,13 @@ impl App {
                         }
                         // egui normally drops focus before we can consume Escape
                         // or Tab. Keep both keys in the draft while a list is open.
-                        if suggestions && editor.has_focus() {
+                        if (suggestions || list) && editor.has_focus() {
                             ui.memory_mut(|m| {
                                 m.set_focus_lock_filter(
                                     id,
                                     eg::EventFilter {
                                         tab: true,
-                                        escape: true,
+                                        escape: suggestions,
                                         horizontal_arrows: true,
                                         vertical_arrows: true,
                                     },
@@ -544,17 +560,12 @@ impl App {
                     },
                 );
             });
-        if (choose_file || paste) && self.files.pending.is_some() {
-            self.status = "Remove your current attachment before adding another.".into();
-            return;
-        }
         if choose_file {
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title("Attach a file")
-                .pick_file()
+            if let Some(paths) = rfd::FileDialog::new()
+                .set_title("Attach files")
+                .pick_files()
             {
-                self.files.pending = Some(Pending::Disk(path));
-                self.nav.composer_focus = true;
+                self.attach_paths(paths);
             }
         }
         if paste {

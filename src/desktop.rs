@@ -3,6 +3,9 @@
 use crate::widgets::EditMenu as _;
 mod backdrop;
 pub(crate) use backdrop::Backdrop;
+mod history;
+use history::History;
+mod hosting;
 mod news;
 mod settings;
 mod startup;
@@ -152,44 +155,6 @@ struct Location {
     host: String,
     room: String,
 }
-#[derive(Default)]
-struct History {
-    locations: Vec<Location>,
-    index: usize,
-}
-impl History {
-    fn visit(&mut self, host: &str, room: &str) {
-        if host.is_empty()
-            || self
-                .locations
-                .get(self.index)
-                .is_some_and(|p| p.host == host && p.room == room)
-        {
-            return;
-        }
-        self.locations.truncate(self.index + 1);
-        self.locations.push(Location {
-            host: host.to_owned(),
-            room: room.to_owned(),
-        });
-        if self.locations.len() > 64 {
-            self.locations.remove(0);
-        }
-        self.index = self.locations.len() - 1;
-    }
-    fn can(&self, delta: isize) -> bool {
-        self.index
-            .checked_add_signed(delta)
-            .is_some_and(|n| n < self.locations.len())
-    }
-    fn step(&mut self, delta: isize) -> Option<Location> {
-        if !self.can(delta) {
-            return None;
-        }
-        self.index = self.index.checked_add_signed(delta)?;
-        self.locations.get(self.index).cloned()
-    }
-}
 pub struct Desktop {
     prefs: crate::preferences::Preferences,
     prefs_error: bool,
@@ -212,6 +177,7 @@ pub struct Desktop {
     overlay: crate::sounds::Overlay,
     tray: crate::tray::Tray,
     game: crate::game::Overlay,
+    hosting: hosting::Host,
 }
 impl Desktop {
     pub fn new(badge: eg::TextureHandle) -> Self {
@@ -248,6 +214,7 @@ impl Desktop {
             overlay: Default::default(),
             tray: Default::default(),
             game: Default::default(),
+            hosting: Default::default(),
         }
     }
     fn save(&mut self) {
@@ -277,11 +244,14 @@ impl Desktop {
         previous.applied = None;
         previous.outbox.pause_sends();
         previous.inbox.close();
+        previous.floating_dm = None;
         previous.nav.motion = Default::default();
         previous.media.background(true);
         self.active.media.background(false);
         self.active.set_preferences(self.prefs);
         previous.password.clear();
+        previous.security.hide();
+        previous.admin.reset();
         previous.devices.close();
         previous.player.stop();
         previous.note = None;
@@ -290,6 +260,7 @@ impl Desktop {
         previous.board.cancel_recording();
         if let Some(c) = &mut previous.call {
             c.screen.stop();
+            c.screen.stop_camera();
             c.screen.unwatch();
             c.audio.hold(false)
         }
@@ -377,8 +348,7 @@ impl Desktop {
             if self.saved.put(&self.current, &self.active.nav.server) {
                 self.save();
             }
-            self.history
-                .visit(&self.current, s(&self.active.active, "code"));
+            self.history.record(&self.active);
         }
         for app in std::iter::once(&self.active).chain(self.parked.values()) {
             if app.connected && !app.nav.server.is_empty() && app.nav.icon.is_empty() {
@@ -402,18 +372,20 @@ impl Desktop {
         }
     }
     fn add(&mut self) {
-        match protocol::origin(&self.join.origin) {
-            Ok(host) => {
+        match crate::joining::target(&self.join.origin) {
+            Ok((host, invite)) => {
                 self.join = Default::default();
                 if self.saved.put(&host, "") {
                     self.save()
                 }
-                self.switch(host)
+                self.switch(host);
+                self.active.prepare_invite(invite);
             }
             Err(e) => self.join.error = e,
         }
     }
     fn rail(&mut self, root: &mut eg::Ui, p: Palette) {
+        let lang = self.prefs.language;
         let mut pick = None;
         let mut forget = None;
         eg::Panel::left("servers")
@@ -534,7 +506,11 @@ impl Desktop {
                                     "{}\n{}\n{}",
                                     server.name(),
                                     server.origin,
-                                    if connected { "Connected" } else { "Sign in" }
+                                    if connected {
+                                        lang.tr("Connected")
+                                    } else {
+                                        lang.tr("Sign in")
+                                    }
                                 ));
                             });
                             if r.clicked() {
@@ -543,12 +519,12 @@ impl Desktop {
                             r.context_menu(|ui| {
                                 ui.label(bold(server.name(), 14.));
                                 ui.separator();
-                                if ui.button("Copy address").clicked() {
+                                if ui.button(lang.tr("Copy address")).clicked() {
                                     ui.ctx().copy_text(server.origin.clone());
                                     ui.close();
                                 }
                                 if ui
-                                    .button(R::new("Remove server…").color(p.danger))
+                                    .button(R::new(lang.tr("Remove server…")).color(p.danger))
                                     .clicked()
                                 {
                                     forget = Some(server.origin.clone());
@@ -573,9 +549,13 @@ impl Desktop {
                             if r.hovered() { p.on_accent } else { p.accent },
                         );
                         r.widget_info(|| {
-                            eg::WidgetInfo::labeled(eg::WidgetType::Button, true, "Add a server")
+                            eg::WidgetInfo::labeled(
+                                eg::WidgetType::Button,
+                                true,
+                                lang.tr("Add a server"),
+                            )
                         });
-                        if w::hand(r).on_hover_text("Add a server").clicked() {
+                        if w::hand(r).on_hover_text(lang.tr("Add a server")).clicked() {
                             self.open_join()
                         }
                     });
@@ -589,6 +569,7 @@ impl Desktop {
     }
 
     fn bar(&mut self, root: &mut eg::Ui, p: Palette) {
+        let lang = self.prefs.language;
         let ctx = &root.ctx().clone();
         use eg::ViewportCommand as V;
         let maximized = ctx.input(|s| s.viewport().maximized.unwrap_or(false));
@@ -630,11 +611,27 @@ impl Desktop {
         if hot && ctx.input_mut(|s| s.consume_key(eg::Modifiers::COMMAND, eg::Key::Comma)) {
             self.settings = true;
         }
-        if hot && ctx.input_mut(|s| s.consume_key(eg::Modifiers::ALT, eg::Key::ArrowLeft)) {
-            delta = -1;
-        }
-        if hot && ctx.input_mut(|s| s.consume_key(eg::Modifiers::ALT, eg::Key::ArrowRight)) {
-            delta = 1;
+        let navigate = hot
+            && !self.active.board.open
+            && !self.active.devices.open
+            && !self.settings
+            && !self.jump.open
+            && !self.join.open
+            && !self.active.picker.visible();
+        if navigate {
+            let keyboard = !ctx.egui_wants_keyboard_input();
+            for (step, button, label, key) in [
+                (-1, eg::PointerButton::Extra1, "Mouse 4", eg::Key::ArrowLeft),
+                (1, eg::PointerButton::Extra2, "Mouse 5", eg::Key::ArrowRight),
+            ] {
+                let mouse = ctx
+                    .input(|s| s.pointer.button_pressed(button) && s.modifiers.is_none())
+                    && !self.history_button_reserved(label);
+                if mouse || keyboard && ctx.input_mut(|s| s.consume_key(eg::Modifiers::ALT, key)) {
+                    delta = step;
+                    break;
+                }
+            }
         }
         eg::Panel::top("title")
             .exact_size(39.)
@@ -657,8 +654,10 @@ impl Desktop {
                         .layout(eg::Layout::left_to_right(eg::Align::Center)),
                 );
                 header.spacing_mut().item_spacing.x = 1.;
-                for (step, g, name) in [(-1, i::ARROW_LEFT, "Back"), (1, i::ARROW_RIGHT, "Forward")]
-                {
+                for (step, g, name) in [
+                    (-1, i::ARROW_LEFT, lang.tr("Back")),
+                    (1, i::ARROW_RIGHT, lang.tr("Forward")),
+                ] {
                     if !self.prefs.streamer
                         && header
                             .add_enabled_ui(self.history.can(step), |ui| {
@@ -679,21 +678,36 @@ impl Desktop {
                 controls.spacing_mut().item_spacing.x = 2.;
                 if !mac {
                     for (g, label, command) in [
-                        (i::X, "Close", V::Close),
+                        (i::X, lang.tr("Close"), V::Close),
                         (
                             if maximized {
                                 i::SQUARE_STACK
                             } else {
                                 i::SQUARE
                             },
-                            if maximized { "Restore" } else { "Maximise" },
+                            if maximized {
+                                lang.tr("Restore")
+                            } else {
+                                lang.tr("Maximise")
+                            },
                             V::Maximized(!maximized),
                         ),
-                        (i::MINUS, "Minimise", V::Minimized(true)),
+                        (i::MINUS, lang.tr("Minimise"), V::Minimized(true)),
                     ] {
                         if w::tool_at(&mut controls, p, g, label, false, 32., 15., p.secondary)
                             .clicked()
                         {
+                            if matches!(command, V::Close)
+                                && (self.updates.installing()
+                                    || self.tray.hide_on_close(
+                                        ctx,
+                                        self.prefs.close_to_tray,
+                                        self.updates.installing(),
+                                        self.updates.restarting,
+                                    ))
+                            {
+                                continue;
+                            }
                             ctx.send_viewport_cmd(command)
                         }
                     }
@@ -703,7 +717,7 @@ impl Desktop {
                     &mut controls,
                     p,
                     i::SETTINGS,
-                    "Settings",
+                    lang.tr("Settings"),
                     self.settings,
                     29.,
                     16.,
@@ -720,7 +734,7 @@ impl Desktop {
                         &mut controls,
                         p,
                         i::PALETTE,
-                        "Themes and plugins",
+                        lang.tr("Themes and plugins"),
                         self.active.addons.open,
                         29.,
                         16.,
@@ -736,9 +750,9 @@ impl Desktop {
                     p,
                     i::DOWNLOAD,
                     if pending {
-                        "Update available"
+                        lang.tr("Update available")
                     } else {
-                        "Check for updates"
+                        lang.tr("Check for updates")
                     },
                     pending,
                     29.,
@@ -769,12 +783,12 @@ impl Desktop {
                     ui.painter().text(
                         search.center() + eg::vec2(9., 0.),
                         eg::Align2::CENTER_CENTER,
-                        "Streamer Mode",
+                        lang.tr("Streamer Mode"),
                         eg::FontId::proportional(13.),
                         p.text,
                     );
                     if w::hand(button)
-                        .on_hover_text("Chat & privacy settings")
+                        .on_hover_text(lang.tr("Chat & privacy settings"))
                         .clicked()
                     {
                         self.active.nav.settings = true;
@@ -797,9 +811,9 @@ impl Desktop {
                     search.left_center() + eg::vec2(31., 0.),
                     eg::Align2::LEFT_CENTER,
                     if small {
-                        "Jump to…"
+                        lang.tr("Jump to…")
                     } else {
-                        "Jump to a channel or server"
+                        lang.tr("Jump to a channel or server")
                     },
                     eg::FontId::proportional(12.5),
                     p.muted,
@@ -820,9 +834,7 @@ impl Desktop {
                     self.toggle_jump()
                 }
             });
-        if let Some(place) = self.history.step(delta).filter(|_| delta != 0) {
-            self.go(place)
-        }
+        self.travel(delta);
         let other = self
             .parked
             .iter()
@@ -896,16 +908,16 @@ impl Desktop {
                 ui.label(bold("Add a server",21.));
                 ui.with_layout(eg::Layout::right_to_left(eg::Align::Center),|ui|close=w::tool(ui,p,i::X,"Cancel",false).clicked());
             });
-            ui.colored_label(p.secondary,"Enter the address of a Haven server. You’ll sign in to that server separately.");
+            ui.colored_label(p.secondary,"Enter a Haven address or invite link. You’ll sign in to that server separately.");
             ui.add_space(8.);w::caption(ui,p,"Server address");
             let r=ui.edit(eg::TextEdit::singleline(&mut self.join.origin).hint_text("https://").margin(10).desired_width(width-20.));
             if std::mem::take(&mut self.join.focus){r.request_focus()}
             if r.changed(){self.join.error.clear()}
             if !self.join.error.is_empty(){ui.colored_label(p.danger,&self.join.error);}
             ui.add_space(6.);
-            let known=protocol::origin(&self.join.origin).is_ok_and(|v|self.saved.servers.iter().any(|s|s.origin==v));
+            let known=crate::joining::target(&self.join.origin).is_ok_and(|(v,_)|self.saved.servers.iter().any(|s|s.origin==v));
             submit=(r.lost_focus()&&ui.input(|s|s.key_pressed(eg::Key::Enter)))||w::labeled(ui,p,i::ARROW_RIGHT,if known{"Switch server"}else{"Add server"},true,width,41.).clicked();
-            ui.label(R::new("Saved on this device. Use the + beside Channels for a channel invite code.").size(12.).color(p.muted));
+            ui.label(R::new("Only the server address is saved. Review the invitation before joining.").size(12.).color(p.muted));
         });
         if close || modal.should_close() {
             self.join = Default::default()
@@ -1281,12 +1293,13 @@ impl Desktop {
             let mut finish = false;
             let mut close = false;
             let removing = self.forget.is_some();
+            let guest = self.active.guest() && !removing;
             let host = self.forget.clone().unwrap_or_else(|| self.current.clone());
             let modal=eg::Modal::new("leave-server".into()).frame(w::panel(p)).show(ctx,|ui|{
                 ui.set_width(350.);
                 ui.label(bold(if removing{"Remove server?"}else{"Sign out?"},20.));
                 ui.colored_label(p.secondary,&host);
-                ui.label(if removing{"This signs you out and removes this shortcut on this device. Your account and messages remain on the server."}else{"This clears the saved sign-in for this server on this device. Your other sessions will stay open."});
+                ui.label(if removing{"This signs you out and removes this shortcut on this device. Your account and messages remain on the server."}else if guest{"End this guest session. Your saved member sign-in stays on this device."}else{"This clears the saved sign-in for this server on this device. Your other sessions will stay open."});
                 if self.session(&host).is_some_and(busy){ui.colored_label(p.danger,"Any open voice call, pending transfers and unsent drafts here will be lost.");}
                 ui.horizontal(|ui|{
                     if ui.button("Cancel").clicked(){close=true}
@@ -1298,9 +1311,11 @@ impl Desktop {
                 self.forget = None
             }
             if finish {
-                if let Err(reason) = crate::access::forget(&host) {
-                    self.active.status = reason.into();
-                    return;
+                if !guest {
+                    if let Err(reason) = crate::access::forget(&host) {
+                        self.active.status = reason.into();
+                        return;
+                    }
                 }
                 if removing {
                     self.remove(&host)
@@ -1324,7 +1339,7 @@ fn busy(app: &App) -> bool {
         || app.board.recording()
         || app.nav.edit.is_some()
 }
-fn resize(ctx: &eg::Context) {
+pub(crate) fn resize(ctx: &eg::Context) {
     use eg::{CursorIcon as Icon, ResizeDirection as D};
     if cfg!(target_os = "macos")
         || ctx.input(|s| {
@@ -1363,6 +1378,8 @@ fn resize(ctx: &eg::Context) {
 impl eframe::App for Desktop {
     fn raw_input_hook(&mut self, ctx: &eg::Context, input: &mut eg::RawInput) {
         if input.viewport_id == eg::ViewportId::ROOT {
+            self.overlay.toggles.input(input);
+            self.active.devices.capture_mute(input);
             self.active.board.capture_binding(input);
             w::edit_input(ctx, input);
         }
@@ -1374,6 +1391,16 @@ impl eframe::App for Desktop {
         let ctx = &root.ctx().clone();
         crate::motion::configure(ctx, self.prefs.reduce_motion);
         self.poll(ctx);
+        let unread = if self.prefs.tray_badge && !self.prefs.streamer {
+            std::iter::once(&self.active)
+                .chain(self.parked.values())
+                .filter(|a| a.connected)
+                .map(App::unread_total)
+                .fold(0u64, u64::saturating_add)
+                .min(100) as u8
+        } else {
+            0
+        };
         let call_owner = if self.active.call.is_some() {
             &mut self.active
         } else {
@@ -1382,16 +1409,10 @@ impl eframe::App for Desktop {
                 .find(|a| a.call.is_some())
                 .unwrap_or(&mut self.active)
         };
-        self.tray.update(ctx, call_owner, self.updates.installing());
-        let p = if self.active.connected {
-            self.active.addons.palette
-        } else {
-            Palette::default()
-        };
-        if self.active.applied != Some(p) {
-            p.apply(ctx);
-            self.active.applied = Some(p);
-        }
+        self.tray
+            .update(ctx, call_owner, self.updates.installing(), unread);
+        let p = self.active.colors();
+        self.active.apply_colors(ctx, p);
         self.bar(root, p);
         self.audio_notice(root, p);
         self.reminder_notice(root, p);
@@ -1429,7 +1450,15 @@ impl eframe::App for Desktop {
             self.apply_preferences(ctx);
             ctx.request_repaint();
         }
-        if self.updates.installing() && ctx.input(|s| s.viewport().close_requested()) {
+        if ctx.input(|s| s.viewport().close_requested())
+            && (self.updates.installing()
+                || self.tray.hide_on_close(
+                    ctx,
+                    self.prefs.close_to_tray,
+                    self.updates.installing(),
+                    self.updates.restarting,
+                ))
+        {
             ctx.send_viewport_cmd(eg::ViewportCommand::CancelClose)
         }
         resize(ctx);
@@ -1451,8 +1480,7 @@ impl eframe::App for Desktop {
             if let Some(host) = host {
                 self.switch(host);
             }
-            ctx.send_viewport_cmd(eg::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(eg::ViewportCommand::Focus);
+            self.tray.show(ctx);
             if let Some(call) = &mut self.active.call {
                 match action {
                     crate::game::Return::Share
@@ -1475,14 +1503,90 @@ impl eframe::App for Desktop {
                 }
             }
         }
+        self.active.follow_haven_links(ctx);
         self.notifications.read_speech(ctx, &mut self.active);
         self.notifications
             .update(std::iter::once(&mut self.active).chain(self.parked.values_mut()));
+        if self.notifications.desktop_alerts(
+            ctx,
+            std::iter::once(&mut self.active).chain(self.parked.values_mut()),
+        ) {
+            self.tray.show(ctx);
+        }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn translated_controls_leave_room_names_and_message_text_alone() {
+        use crate::language::Language;
+        use serde_json::json;
+        let ctx = eg::Context::default();
+        crate::theme::fonts(&ctx);
+        Palette::default().apply(&ctx);
+        let badge = ctx.load_texture(
+            "test",
+            eg::ColorImage::filled([2, 2], C::WHITE),
+            Default::default(),
+        );
+        let mut saved = Bookmarks::default();
+        saved.put("https://example.org", "Settings");
+        let mut desktop = Desktop::with_bookmarks(badge, saved, Default::default());
+        let app = &mut desktop.active;
+        app.identity = json!({"id":1,"username":"Test"});
+        app.connected = true;
+        app.channels = vec![
+            json!({"id":5, "code":"general", "name":"Reading"}),
+            json!({"id":6, "code":"chat", "category":"Channels", "name":"Chat"}),
+        ];
+        app.active = app.channels[0].clone();
+        app.messages = vec![
+            json!({"id":1,"username":"Alex","user_id":2,"content":"Share screen","created_at":"2026-01-20T16:45:00Z"}),
+        ];
+        for language in [Language::German, Language::French, Language::Spanish] {
+            desktop.prefs.language = language;
+            desktop.apply_preferences(&ctx);
+            for size in [eg::vec2(520., 480.), eg::vec2(1180., 820.)] {
+                let mut labels = Vec::new();
+                for _ in 0..3 {
+                    let out = ctx.run_ui(
+                        eg::RawInput {
+                            screen_rect: Some(eg::Rect::from_min_size(eg::Pos2::ZERO, size)),
+                            ..Default::default()
+                        },
+                        |root| {
+                            desktop.rail(root, Palette::default());
+                            desktop.active.chat(root);
+                        },
+                    );
+                    labels = out
+                        .shapes
+                        .into_iter()
+                        .filter_map(|s| match s.shape {
+                            eg::Shape::Text(t)
+                                if s.clip_rect.contains(t.pos + eg::vec2(1., 4.)) =>
+                            {
+                                Some(t.galley.text().to_owned())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                }
+                let has = |want: &str| labels.iter().any(|v: &String| v == want);
+                assert!(
+                    has("Reading") && has("Share screen"),
+                    "{size:?} {language:?} {labels:?}"
+                );
+                if size.x > 900. {
+                    assert!(
+                        has("CHANNELS") && has(language.tr("CHANNELS")),
+                        "{labels:?}"
+                    );
+                }
+            }
+        }
+    }
     #[test]
     fn no_credentials_or_duplicates_in_bookmarks() {
         let mut saved = Bookmarks::default();
@@ -1496,17 +1600,6 @@ mod tests {
         assert!(!encoded.contains("password"));
         assert!(!encoded.contains("private"));
         assert_eq!(saved.servers[0].label, "One");
-    }
-    #[test]
-    fn history_truncates_after_back() {
-        let mut h = History::default();
-        for r in ["a", "b", "c", "c"] {
-            h.visit("example.org", r)
-        }
-        assert_eq!(h.step(-1).unwrap().room, "b");
-        h.visit("example.org", "d");
-        assert!(!h.can(1));
-        assert_eq!(h.step(-1).unwrap().room, "b");
     }
     #[test]
     fn each_server_keeps_its_own_state() {

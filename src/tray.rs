@@ -23,6 +23,7 @@ struct Call {
     deaf: bool,
     private: bool,
     sharing: bool,
+    camera: bool,
 }
 impl From<&Voice> for Call {
     fn from(call: &Voice) -> Self {
@@ -32,6 +33,7 @@ impl From<&Voice> for Call {
             deaf: call.audio.deaf.load(Relaxed),
             private: call.audio.private(),
             sharing: call.screen.live() || call.screen.requesting(),
+            camera: call.screen.has_camera(),
         }
     }
 }
@@ -44,6 +46,7 @@ enum Action {
     Deafen(bool),
     Leave,
     StopSharing,
+    StopCamera,
 }
 
 impl Call {
@@ -52,6 +55,7 @@ impl Call {
             "mute" if !self.private && !self.deaf => Some(Action::Mute(!self.muted)),
             "deaf" => Some(Action::Deafen(!self.deaf)),
             "leave" => Some(Action::Leave),
+            "camera" if self.camera => Some(Action::StopCamera),
             "stop" if self.sharing => Some(Action::StopSharing),
             _ => None,
         }
@@ -72,6 +76,7 @@ impl Call {
 struct State {
     call: Option<Call>,
     installing: bool,
+    unread: u8,
 }
 impl State {
     fn rows(self) -> Vec<(&'static str, &'static str, bool)> {
@@ -92,6 +97,9 @@ impl State {
                 c.action("mute").is_some(),
             );
             item("deaf", if c.deaf { "Undeafen" } else { "Deafen" }, true);
+            if c.camera {
+                item("camera", "Stop camera", true);
+            }
             if c.sharing {
                 item("stop", "Stop sharing", true);
             }
@@ -103,18 +111,27 @@ impl State {
     }
 
     fn label(self) -> String {
-        self.call.map_or_else(
+        let mut label = self.call.map_or_else(
             || "Haven Native".into(),
             |c| {
                 format!(
-                    "Haven Native · {}{}",
+                    "Haven Native · {}{}{}",
                     c.status(),
+                    if c.camera { " · Camera on" } else { "" },
                     if c.sharing { " · Sharing screen" } else { "" }
                 )
             },
-        )
+        );
+        if self.unread > 0 {
+            let count = if self.unread > 99 {
+                "99+".to_string()
+            } else {
+                self.unread.to_string()
+            };
+            label.push_str(&format!(" · {count} unread"));
+        }
+        label
     }
-
     #[cfg(not(target_os = "linux"))]
     fn menu(self, generation: u64) -> tray_icon::menu::Result<Menu> {
         let menu = Menu::new();
@@ -169,6 +186,26 @@ fn artwork() -> Option<image::RgbaImage> {
     ))
 }
 
+fn marked(mut icon: image::RgbaImage) -> image::RgbaImage {
+    let width = icon.width() as f32;
+    let radius = width * 0.16;
+    for (x, y, pixel) in icon.enumerate_pixels_mut() {
+        let d = (x as f32 + 0.5 - width + radius).hypot(y as f32 + 0.5 - radius);
+        if d < radius {
+            pixel.0 = if cfg!(target_os = "macos") {
+                [0, 0, 0, 255]
+            } else {
+                [253, 86, 101, 255]
+            };
+        } else if d < radius + width * 0.055 {
+            pixel.0 = [0; 4];
+        }
+    }
+    icon
+}
+fn should_hide(enabled: bool, available: bool, installing: bool, exiting: bool) -> bool {
+    enabled && available && !installing && !exiting
+}
 #[derive(Default)]
 pub struct Tray {
     icon: Option<TrayIcon>,
@@ -176,6 +213,10 @@ pub struct Tray {
     state: State,
     generation: u64,
     attempted: bool,
+    hidden: bool,
+    exiting: bool,
+    #[cfg(not(target_os = "linux"))]
+    images: Option<[Icon; 2]>,
 }
 impl Tray {
     /// Create once, on the running event loop. Neither the update check nor
@@ -194,7 +235,9 @@ impl Tray {
         let menu = State::default().menu(0).ok()?;
         let pixels = artwork()?;
         let (w, h) = pixels.dimensions();
+        let badged = Icon::from_rgba(marked(pixels.clone()).into_raw(), w, h).ok()?;
         let art = Icon::from_rgba(pixels.into_raw(), w, h).ok()?;
+        self.images = Some([art.clone(), badged]);
         let builder = TrayIconBuilder::new().with_id("org.HavenClient.Haven-Native");
         #[cfg(target_os = "macos")]
         let builder = builder.with_icon_templated(art);
@@ -244,9 +287,37 @@ impl Tray {
         }
     }
 
-    pub fn update(&mut self, ctx: &eg::Context, app: &mut App, installing: bool) {
+    pub fn show(&mut self, ctx: &eg::Context) {
+        self.hidden = false;
+        ctx.send_viewport_cmd(eg::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(eg::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(eg::ViewportCommand::Focus);
+    }
+    pub fn hide_on_close(
+        &mut self,
+        ctx: &eg::Context,
+        enabled: bool,
+        installing: bool,
+        updating: bool,
+    ) -> bool {
+        if !should_hide(
+            enabled,
+            self.available(),
+            installing,
+            self.exiting || updating,
+        ) {
+            return false;
+        }
+        self.hidden = true;
+        ctx.send_viewport_cmd(eg::ViewportCommand::Visible(false));
+        true
+    }
+    pub fn update(&mut self, ctx: &eg::Context, app: &mut App, installing: bool, unread: u8) {
         if !self.attempted {
             self.icon = self.create(ctx);
+        }
+        if self.hidden && !self.available() {
+            self.show(ctx);
         }
         let Some(icon) = self.icon.as_ref() else {
             return;
@@ -254,17 +325,34 @@ impl Tray {
         let current = State {
             call: app.call.as_ref().map(Call::from),
             installing,
+            unread,
         };
+        #[cfg(not(target_os = "linux"))]
+        if (current.unread > 0) != (self.state.unread > 0) {
+            if let Some(images) = &self.images {
+                let image = Some(images[usize::from(current.unread > 0)].clone());
+                #[cfg(target_os = "macos")]
+                let _ = icon.set_icon_templated(image);
+                #[cfg(not(target_os = "macos"))]
+                let _ = icon.set_icon(image);
+            }
+        }
         if current != self.state {
-            self.generation += 1;
+            if current.call != self.state.call || current.installing != self.state.installing {
+                self.generation += 1;
+            }
             #[cfg(target_os = "linux")]
             {
                 icon.update(current, self.generation);
                 self.state = current;
             }
             #[cfg(not(target_os = "linux"))]
-            if let Ok(menu) = current.menu(self.generation) {
-                icon.set_menu(Some(Box::new(menu)));
+            {
+                if current.call != self.state.call || current.installing != self.state.installing {
+                    if let Ok(menu) = current.menu(self.generation) {
+                        icon.set_menu(Some(Box::new(menu)));
+                    }
+                }
                 let _ = icon.set_tooltip(Some(current.label()));
                 self.state = current;
             }
@@ -274,11 +362,15 @@ impl Tray {
             use eg::ViewportCommand as V;
             match current.action(&id, self.generation) {
                 Some(Action::Open) => {
+                    self.hidden = false;
                     ctx.send_viewport_cmd(V::Visible(true));
                     ctx.send_viewport_cmd(V::Minimized(false));
                     ctx.send_viewport_cmd(V::Focus);
                 }
-                Some(Action::Quit) => ctx.send_viewport_cmd(V::Close),
+                Some(Action::Quit) => {
+                    self.exiting = true;
+                    ctx.send_viewport_cmd(V::Close)
+                }
                 Some(Action::Leave) => app.call = None,
                 Some(action) => {
                     if let Some(c) = &mut app.call {
@@ -286,6 +378,7 @@ impl Tray {
                             Action::Mute(muted) => c.mute(muted),
                             Action::Deafen(deaf) => c.deafen(deaf),
                             Action::StopSharing => c.screen.stop(),
+                            Action::StopCamera => c.screen.stop_camera(),
                             _ => {}
                         }
                     }
@@ -311,6 +404,7 @@ mod tests {
             deaf: false,
             private: false,
             sharing: false,
+            camera: false,
         });
         assert_eq!(state.action("2/mute", 2), Some(Action::Mute(false)));
         assert_eq!(state.action("2/leave", 3), None);
@@ -323,8 +417,35 @@ mod tests {
         assert_eq!(state.action("3/deaf", 3), Some(Action::Deafen(false)));
         state.call.as_mut().unwrap().sharing = true;
         assert_eq!(state.action("3/stop", 3), Some(Action::StopSharing));
+        assert!(state.action("3/camera", 3).is_none());
+        state.call.as_mut().unwrap().camera = true;
+        assert_eq!(state.action("3/camera", 3), Some(Action::StopCamera));
         state.installing = true;
         assert_eq!(state.action("4/quit", 4), None);
+    }
+    #[test]
+    fn closing_needs_a_way_back_and_quit_always_exits() {
+        assert!(should_hide(true, true, false, false));
+        for (on, ready, busy, exit) in [
+            (false, true, false, false),
+            (true, false, false, false),
+            (true, true, true, false),
+            (true, true, false, true),
+        ] {
+            assert!(!should_hide(on, ready, busy, exit));
+        }
+        let default = State::default();
+        assert_eq!(default.label(), "Haven Native");
+        assert!(State {
+            unread: 100,
+            ..default
+        }
+        .label()
+        .contains("99+ unread"));
+        let icon = artwork().unwrap();
+        let changed = marked(icon.clone());
+        assert_eq!(changed.dimensions(), icon.dimensions());
+        assert_ne!(changed, icon);
     }
     #[test]
     fn desktop_icon_decodes() {

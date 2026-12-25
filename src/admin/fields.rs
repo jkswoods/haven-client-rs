@@ -137,8 +137,8 @@ fields! {
         stun_urls,"STUN servers",Paragraph(4200),"","Enter one stun: or stuns: address per line.";
         turn_url,"TURN server",Text(200),"","Use a turn: or turns: address. Clearing it restores the host setting.";
         turn_username,"TURN username",Text(200),"";
-        voice_force_relay,"Require a voice relay",Switch,"false","Requires a working TURN server.";
-        voice_relay_mode,"Large server relay",Choice(&["off","builtin"]),"off","Changes can restart the relay and open network ports. Haven Native uses direct calls.";
+        voice_force_relay,"Require TURN for calls",Switch,"false","Requires a working TURN server.";
+        voice_relay_mode,"Large server relay",Choice(&["off","builtin"]),"off","Changing the relay restarts it and may interrupt calls or open server ports. Right-click Join voice to use it for one call.";
         voice_relay_port,"Relay port",Number(1024,65527,""),"40000";
         voice_relay_workers,"Relay workers",Number(1,8,"workers"),"1";
         voice_relay_address,"Relay address",Text(253),"";

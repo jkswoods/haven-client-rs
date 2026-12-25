@@ -50,6 +50,7 @@ enum State {
 }
 type Reply = std::result::Result<ResultEvent, String>;
 pub struct Updater {
+    pub(crate) restarting: bool,
     policy: Policy,
     state: State,
     progress: Arc<AtomicU64>,
@@ -67,6 +68,7 @@ impl Default for Updater {
             .unwrap_or_default();
         Self {
             policy,
+            restarting: false,
             state: State::Idle,
             progress: Arc::default(),
             rx: None,
@@ -144,6 +146,7 @@ impl Updater {
                 Ok(ResultEvent::Checked(None)) => self.state = State::Current,
                 Ok(ResultEvent::Downloaded(package)) => self.state = State::Ready(package),
                 Ok(ResultEvent::Installed) => {
+                    self.restarting = true;
                     self.state = State::Idle;
                     ctx.send_viewport_cmd(eg::ViewportCommand::Close);
                 }

@@ -90,8 +90,21 @@ fn canonical(key: eg::Key) -> String {
     .into()
 }
 impl Binding {
+    pub(in crate::sounds) fn plain_button(&self, name: &str) -> bool {
+        self.key == name && self.modifier.mask() == 0 && self.mouse().is_some()
+    }
     fn mouse(&self) -> Option<usize> {
         BUTTONS.iter().position(|&v| v == self.key)
+    }
+    pub(in crate::sounds) fn call_key(&self) -> bool {
+        self.valid()
+            && !self.passive()
+            && (self.modifier.mask() & (CTRL | ALT | SUPER) != 0
+                || self
+                    .key
+                    .strip_prefix('F')
+                    .and_then(|v| v.parse::<u8>().ok())
+                    .is_some_and(|v| (1..=24).contains(&v)))
     }
     pub fn ordinary_click(&self) -> bool {
         self.mouse().is_some_and(|n| n < 2)
@@ -169,6 +182,17 @@ pub(in crate::sounds) struct Recorder {
 impl Recorder {
     pub fn active(&self) -> bool {
         self.listening || self.candidate.is_some()
+    }
+    pub(in crate::sounds) fn begin_command(&mut self) {
+        self.start();
+    }
+    pub(in crate::sounds) fn command_candidate(&self) -> Option<&Binding> {
+        self.candidate.as_ref()
+    }
+    pub(in crate::sounds) fn cancel_command(&mut self, ui: &mut eg::Ui) -> bool {
+        let r = w::hand(ui.button("Cancel"));
+        self.cancel = Some(r.rect);
+        r.clicked()
     }
     fn start(&mut self) {
         *self = Self {
@@ -636,4 +660,16 @@ mod tests {
         assert!(matches!(p.step(None), Some(Gesture::Cancel)));
         assert!(p.step(Some((false, CTRL))).is_none());
     }
+}
+
+#[test]
+fn side_buttons_reserved_only_for_the_matching_wheel_gesture() {
+    let mut binding = Binding {
+        key: "Mouse 4".into(),
+        modifier: Modifier::Function,
+    };
+    assert!(binding.plain_button("Mouse 4"));
+    assert!(!binding.plain_button("Mouse 5"));
+    binding.modifier = Modifier::Ctrl;
+    assert!(!binding.plain_button("Mouse 4"));
 }

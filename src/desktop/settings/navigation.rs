@@ -26,9 +26,13 @@ impl VoicePage {
         } else if mute_search(query)
             || matches(&[
                 "noise suppression",
+                "echo",
+                "echo cancellation",
+                "aec",
                 "krisp",
                 "input mode",
                 "push to talk",
+                "push to mute",
                 "sensitivity",
                 "voice activity",
                 "filter",
@@ -98,6 +102,9 @@ pub(super) fn account_result(query: &str) -> Option<(&'static str, Destination)>
         | "picture shape" | "avatar shape" | "profile picture" | "bio" => {
             return Some(("Edit profile & status", Destination::Profile));
         }
+        "two factor" | "two-factor" | "2fa" | "totp" | "security" | "account security"
+        | "devices" | "sessions" | "passphrase" | "password" | "passwords" | "recovery codes"
+        | "recovery" => return Some(("Account security", Destination::Security)),
         "keys" | "encryption" | "encrypted messages" => {
             return Some(("Encrypted messages", Destination::Keys));
         }
@@ -155,7 +162,7 @@ impl Page {
     }
 
     fn row(
-        self,
+        (label, icon, hint): (&str, char, &str),
         ui: &mut eg::Ui,
         p: Palette,
         selected: bool,
@@ -163,7 +170,6 @@ impl Page {
         icons: bool,
         detail: Option<&str>,
     ) -> eg::Response {
-        let (label, icon, hint) = self.info();
         let height = if detail.is_some() { 51. } else { 36. };
         let (rect, r) =
             ui.allocate_exact_size(eg::vec2(ui.available_width(), height), eg::Sense::click());
@@ -254,25 +260,39 @@ impl Dialog {
         update: bool,
         compact: bool,
     ) -> Option<Destination> {
+        let lang = app.prefs.language;
         let mut to = None;
         let icons = compact && !self.menu;
         let mut jump = false;
         let mut changed = false;
         if icons {
             ui.vertical_centered(|ui| {
-                if w::tool_at(ui, p, i::MENU, "All settings", false, 36., 19., p.text).clicked() {
+                if w::tool_at(
+                    ui,
+                    p,
+                    i::MENU,
+                    lang.tr("All settings"),
+                    false,
+                    36.,
+                    19.,
+                    p.text,
+                )
+                .clicked()
+                {
                     self.menu = true;
                 }
             });
         } else {
             ui.horizontal(|ui| {
-                if compact && w::tool(ui, p, i::ARROW_LEFT, "Back to settings", false).clicked() {
+                if compact
+                    && w::tool(ui, p, i::ARROW_LEFT, lang.tr("Back to settings"), false).clicked()
+                {
                     self.menu = false;
                 }
-                ui.label(bold("Settings", 21.));
+                ui.label(bold(lang.tr("Settings"), 21.));
                 if compact {
                     ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                        if dialog::done(ui, p) {
+                        if dialog::done_in(ui, p, lang) {
                             to = Some(Destination::Close);
                         }
                     });
@@ -284,7 +304,7 @@ impl Dialog {
                 p,
                 &mut self.search,
                 ui.available_width(),
-                "Find a setting",
+                lang.tr("Find a setting"),
             );
             changed = input.changed();
             jump = input.lost_focus()
@@ -315,7 +335,7 @@ impl Dialog {
                 let group = match page {
                     Page::Account | Page::Chat | Page::Notifications => "Personal",
                     Page::Voice | Page::Game => "Calls",
-                    Page::Shortcuts | Page::Updates => "This device",
+                    Page::Shortcuts | Page::Updates | Page::Hosting => "This device",
                     Page::Server(_) => "Server",
                 };
                 if previous != Some(group) {
@@ -325,7 +345,7 @@ impl Dialog {
                         {
                             preview(&app.nav.server, 23)
                         } else {
-                            group.to_owned()
+                            lang.tr(group).to_owned()
                         };
                         ui.add(
                             eg::Label::new(bold(name.to_uppercase(), 11.).color(p.muted))
@@ -340,13 +360,14 @@ impl Dialog {
                 first.get_or_insert(page);
                 let row = ui
                     .push_id(page, |ui| {
-                        page.row(
+                        Page::row(
+                            page.localized(lang),
                             ui,
                             p,
                             self.page == page,
                             update && page == Page::Updates,
                             icons,
-                            page.detail(app, &query),
+                            page.detail(app, &query).map(|s| lang.tr(s)),
                         )
                     })
                     .inner;
@@ -362,7 +383,7 @@ impl Dialog {
             }
             if first.is_none() {
                 ui.add_space(12.);
-                ui.label(R::new("No matching settings").color(p.secondary));
+                ui.label(R::new(lang.tr("No matching settings")).color(p.secondary));
             }
             ui.add_space(4.);
         });

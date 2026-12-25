@@ -39,6 +39,7 @@ pub struct Controls {
     pub(super) attenuation: super::attenuation::Signal,
     pub attenuation_unavailable: AtomicBool,
     pub mute: AtomicBool,
+    pub(crate) push_mute: super::push_mute::Gate,
     private_inputs: AtomicUsize,
     pub deaf: AtomicBool,
     pub stop: AtomicBool,
@@ -70,6 +71,15 @@ impl Drop for PrivateInput {
     }
 }
 impl Controls {
+    pub(super) fn set_input(&self, settings: super::process::Input) {
+        *self.input.lock().unwrap() = settings;
+        let mut mixer = self.mixer.lock().unwrap();
+        if settings.echo_cancel {
+            mixer.echo.get_or_insert_with(super::echo::History::new);
+        } else {
+            mixer.echo = None;
+        }
+    }
     pub(super) fn configure(&self, prefs: Playback) {
         self.recovery
             .deafen
@@ -119,6 +129,7 @@ impl Controls {
     }
     pub fn silent(&self) -> bool {
         self.mute.load(Relaxed)
+            || self.push_mute.held()
             || self.private()
             || self.deaf.load(Relaxed)
             || self.unavailable()
@@ -187,12 +198,17 @@ impl LocalFile {
 #[derive(Default)]
 pub struct Mixer {
     auto_balance: bool,
+    pub(super) echo: Option<super::echo::History>,
     // A browser can send a second Opus track for a shared game. Keep the
     // selection over a device restart, never the buffered sound.
     pub(super) shared: shared::Streams,
     pub(super) board: Option<Sound>,
     pub(super) history: Option<super::replay::History>,
     pub local: Option<LocalFile>,
+    /// A file explicitly picked by the listener. Never added to capture, the
+    /// soundboard or the rolling clip buffer.
+    pub listening: Option<(LocalFile, f32)>,
+    pub(crate) output_epoch: u64,
     pub preview: VecDeque<f32>,
     peers: HashMap<i64, Playout>,
     pub(super) levels: Levels,
@@ -206,9 +222,14 @@ impl Mixer {
         // Only queued audio is discarded. Personal levels survive deafen.
         self.peers.clear();
         self.shared.flush();
+        if let Some(history) = &mut self.echo {
+            history.clear();
+        }
         self.history = None;
         self.board = None;
         self.local = None;
+        self.listening = None;
+        self.output_epoch = self.output_epoch.wrapping_add(1);
         self.preview.clear();
         self.prev = 0.;
         self.next = 0.;
@@ -333,6 +354,11 @@ impl Mixer {
             buffer.push(pcm, audible);
         }
         self.shared.mix(pcm);
+        if let Some((file, gain)) = &mut self.listening {
+            for out in pcm.iter_mut() {
+                *out += file.sample() * *gain;
+            }
+        }
         Sound::mix(&mut self.board, pcm);
         let count = self.preview.len().min(pcm.len());
         for (dest, sample) in pcm.iter_mut().zip(self.preview.drain(..count)) {
@@ -362,6 +388,9 @@ impl Mixer {
             let count = chunk.len() / channels;
             if rate == RATE {
                 self.mix_playout(&mut block[..count], gain > 0.);
+                if let Some(reference) = &mut self.echo {
+                    reference.push(&block[..count], gain);
+                }
                 if channels == 2 {
                     for (frame, &x) in chunk.as_chunks_mut::<2>().0.iter_mut().zip(&block) {
                         *frame = [convert(self.next); 2];
@@ -379,6 +408,9 @@ impl Mixer {
             // Pull only the input samples needed for this output buffer.
             let n = (self.phase + count as u64 * RATE as u64) / rate as u64;
             self.mix_playout(&mut block[..n as usize], gain > 0.);
+            if let Some(reference) = &mut self.echo {
+                reference.push(&block[..n as usize], gain);
+            }
             let mut i = 0;
             let scale = (rate as f32).recip();
             for frame in chunk.chunks_exact_mut(channels) {
@@ -644,6 +676,31 @@ pub(super) fn open_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_listening_does_not_replace_callers_or_appear_in_call_clips() {
+        let ctrl = Controls::default();
+        ctrl.enable_clips(true);
+        {
+            let mut mixer = ctrl.mixer.lock().unwrap();
+            mixer.push(1, &[0.125; FRAME * 4]);
+            mixer.listening = Some((
+                LocalFile {
+                    samples: vec![0.5; FRAME * 4],
+                    position: 0,
+                    playing: true,
+                },
+                0.25,
+            ));
+            let mut out = [0.; FRAME * 3];
+            mixer.render(&mut out, 1, RATE, 1.);
+            assert!((out[1] - 0.25_f32).abs() < 0.001);
+            assert!(mixer.board.is_none() && mixer.preview.is_empty());
+        }
+        let cut = ctrl.recent_audio().unwrap();
+        assert!((cut[10] - 0.125_f32).abs() < 0.001);
+        ctrl.mixer.lock().unwrap().clear();
+        assert!(ctrl.mixer.lock().unwrap().listening.is_none());
+    }
     #[test]
     fn call_clip_is_only_audible_peers_after_personal_settings() {
         let ctrl = Controls::default();

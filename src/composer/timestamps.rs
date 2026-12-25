@@ -14,13 +14,13 @@ const STYLES: &[(char, &str)] = &[
     ('D', "Long date"),
     ('R', "Relative"),
 ];
-fn local(t: Stamp) -> Stamp {
+pub(crate) fn local(t: Stamp) -> Stamp {
     UtcOffset::local_offset_at(t)
         .ok()
         .and_then(|offset| t.checked_to_offset(offset))
         .unwrap_or(t)
 }
-fn wall(date: Date, time: Time) -> Option<Stamp> {
+pub(crate) fn wall(date: Date, time: Time) -> Option<Stamp> {
     let t = PrimitiveDateTime::new(date, time);
     let first = local(t.assume_utc()).offset();
     let guess = t.assume_offset(first);
@@ -28,7 +28,7 @@ fn wall(date: Date, time: Time) -> Option<Stamp> {
     let check = local(t.assume_offset(back.offset()));
     (check.date() == date && check.time() == time).then_some(check)
 }
-fn day(text: &str) -> Option<Date> {
+pub(crate) fn day(text: &str) -> Option<Date> {
     let mut p = text.split('-');
     let y = p.next()?.parse().ok()?;
     let m = p.next()?.parse::<u8>().ok()?.try_into().ok()?;
@@ -38,7 +38,7 @@ fn day(text: &str) -> Option<Date> {
     }
     Date::from_calendar_date(y, m, d).ok()
 }
-fn hour(text: &str) -> Option<Time> {
+pub(crate) fn hour(text: &str) -> Option<Time> {
     let mut text = text.to_ascii_lowercase().replace([' ', '.'], "");
     let pm = text.ends_with("pm");
     let meridian = pm || text.ends_with("am");

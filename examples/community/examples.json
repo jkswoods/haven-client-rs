@@ -1,0 +1,8 @@
+[
+  { "screen": "community", "name": "forum" },
+  { "screen": "community", "name": "topic" },
+  { "screen": "community", "name": "calendar" },
+  { "screen": "community", "name": "listen" },
+  { "screen": "community", "name": "share" },
+  { "screen": "community", "name": "viewer" }
+]

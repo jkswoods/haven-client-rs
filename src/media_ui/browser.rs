@@ -3,6 +3,7 @@
 use super::*;
 use crate::{messages, s, time_ui, widgets::EditMenu as _};
 
+mod catalog;
 mod index;
 mod list;
 use index::{Index, Item, Section};
@@ -12,6 +13,7 @@ pub(crate) struct Browser {
     pub(crate) motion: crate::motion::Photo,
     room: String,
     index: Index,
+    catalog: Option<catalog::Catalog>,
     section: Section,
     saving: bool,
     finished: Option<std::time::Instant>,
@@ -168,6 +170,14 @@ impl App {
             self.search.clear();
             self.nav.scroll_latest = false;
             self.nav.anchor = Some(id);
+        } else if self.can_index(s(&self.active, "code")) && id > 0 {
+            self.nav.find = false;
+            self.nav.focus_find = false;
+            self.nav.lookup = None;
+            self.nav.restore = None;
+            self.filter.clear();
+            self.search.clear();
+            self.history(None, Some(id));
         }
     }
 
@@ -369,10 +379,19 @@ impl Browser {
                 {
                     event = Event::Stop;
                 }
-                let count = self.section.count(self.results.len());
-                ui.label(R::new(count).color(p.secondary).size(13.));
+                if self.catalog.is_none() {
+                    let count = self.section.count(self.results.len());
+                    ui.label(R::new(count).color(p.secondary).size(13.));
+                }
             });
         });
+        if let Some(output) = self.browse_catalog(ui, p, app) {
+            return if matches!(event, Event::None) {
+                output
+            } else {
+                event
+            };
+        }
         self.tabs(ui, p);
         ui.add_space(5.);
         ui.horizontal(|ui| {
@@ -425,6 +444,7 @@ impl Browser {
             } else {
                 match self.section {
                     Section::Photos => "No matching photos",
+                    Section::Videos => "No matching videos",
                     Section::Audio => "No matching audio",
                     Section::Files => "No matching files",
                 }

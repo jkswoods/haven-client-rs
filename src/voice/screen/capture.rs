@@ -1,7 +1,7 @@
 //! The native chooser, capture object and encoder live on a dedicated thread.
 //! A local preview has no WebRTC sender. The first public frame is a fresh
 //! keyframe, encoded only after the server accepted the explicit share.
-use super::frame::{self, Frame, Result, FPS};
+use super::frame::{self, Frame, Quality, Result, FPS};
 use crate::eg;
 use ring::rand::{SecureRandom, SystemRandom};
 use rtc::media::Sample;
@@ -12,22 +12,28 @@ use std::{
             AtomicBool, AtomicUsize,
             Ordering::{AcqRel, Acquire, Release},
         },
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
 #[cfg(test)]
 mod bench;
+mod camera;
+mod rate;
 
 const WAIT: Duration = Duration::from_millis(60);
+#[cfg(test)]
 const PERIOD: Duration = Duration::from_millis(1000 / FPS as u64);
 
 pub(in crate::voice) struct Source {
     pub id: String,
     closed: AtomicBool,
     live: AtomicBool,
-    detail: AtomicBool,
+    quality: OnceLock<Quality>,
+    override_quality: Mutex<Option<Quality>>,
+    measurement: Mutex<Option<rate::Stats>>,
+    pub(in crate::voice) sound: super::game_audio::Track,
     refresh: AtomicBool,
     peers: AtomicUsize,
     first: Mutex<Option<Arc<eg::ColorImage>>>,
@@ -38,17 +44,23 @@ pub(in crate::voice) struct Source {
 
 impl Source {
     fn new() -> Result<Arc<Self>> {
+        Self::named("screen")
+    }
+    fn named(label: &str) -> Result<Arc<Self>> {
         let mut bytes = [0; 16];
         SystemRandom::new()
             .fill(&mut bytes)
             .map_err(|_| "Couldn’t start a new share.")?;
-        let id = format!("screen-{:032x}", u128::from_le_bytes(bytes));
+        let id = format!("{label}-{:032x}", u128::from_le_bytes(bytes));
         let (tx, rx) = mpsc::channel(2);
         Ok(Arc::new(Self {
             id,
             closed: false.into(),
             live: false.into(),
-            detail: false.into(),
+            quality: OnceLock::new(),
+            override_quality: Mutex::default(),
+            measurement: Mutex::default(),
+            sound: Default::default(),
             refresh: true.into(),
             peers: 0.into(),
             first: Mutex::default(),
@@ -58,7 +70,7 @@ impl Source {
         }))
     }
 
-    pub fn pick(parent: isize, ctx: eg::Context) -> Result<Arc<Self>> {
+    pub(super) fn pick(parent: isize, ctx: eg::Context, fps: u32) -> Result<Arc<Self>> {
         let target = choose_target(parent)?;
         let source = Self::new()?;
         let worker = source.clone();
@@ -67,7 +79,7 @@ impl Source {
             .stack_size(6 * 1024 * 1024)
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    worker.system(target, &ctx)
+                    worker.system(target, &ctx, fps)
                 }))
                 .unwrap_or(Err(
                     "Capture ended unexpectedly. Choose a source to try again.",
@@ -78,8 +90,8 @@ impl Source {
             .map_err(|_| "Couldn’t start the screen chooser.")?;
         Ok(source)
     }
-    fn system(&self, target: Target, ctx: &eg::Context) -> Result<()> {
-        let Some(capture) = open_capture(target)? else {
+    fn system(&self, target: Target, ctx: &eg::Context, fps: u32) -> Result<()> {
+        let Some(capture) = open_capture(target, fps)? else {
             return Ok(());
         };
         let frames = capture.video();
@@ -108,10 +120,24 @@ impl Source {
     pub fn close(&self) {
         self.closed.store(true, Release);
         self.live.store(false, Release);
+        self.sound.stop();
         self.first.lock().unwrap().take();
     }
-    pub fn start(&self, detail: bool) {
-        self.detail.store(detail, Release);
+    #[cfg(test)]
+    pub(in crate::voice) fn start(&self, detail: bool) {
+        self.publish(Quality {
+            size: if detail {
+                super::frame::Resolution::Full
+            } else {
+                super::frame::Resolution::Standard
+            },
+            ..Default::default()
+        });
+    }
+    pub(super) fn publish(&self, quality: Quality) {
+        if self.closed() || self.quality.set(quality).is_err() {
+            return;
+        }
         self.first.lock().unwrap().take();
         self.live.store(true, Release);
     }
@@ -140,7 +166,11 @@ impl Source {
     }
     #[cfg(test)]
     pub fn synthetic() -> Arc<Self> {
-        let source = Self::new().unwrap();
+        Self::fixture("screen")
+    }
+    #[cfg(test)]
+    pub(in crate::voice) fn fixture(label: &str) -> Arc<Self> {
+        let source = Self::named(label).unwrap();
         let worker = source.clone();
         let ctx = eg::Context::default();
         std::thread::spawn(move || {
@@ -162,10 +192,13 @@ impl Source {
 #[derive(Default)]
 struct Pump {
     frame: Frame,
+    using: Option<Quality>,
+    report: rate::Window,
     encoder: Option<vp8_encoder::Encoder>,
     last: Option<Instant>,
     seen: bool,
-    pending: Option<std::ops::Range<u32>>,
+    pending: Option<frame::Damage>,
+    patch: frame::Patch,
     retry: bool,
     // Static desktops can stop issuing frames. Keep the most recent input
     // in memory so a late joiner can still receive an immediate keyframe.
@@ -181,15 +214,12 @@ impl Pump {
         if source.closed() {
             return Ok(());
         }
+        let start = Instant::now();
         let publishing = source.live() && source.peers.load(Acquire) != 0;
         if let Some(next) = input {
-            // Compare only against a converted input. If an earlier edit
-            // is pending, the newest frame must include both changes.
             self.pending = match &self.latest {
-                Some(old) if publishing && self.pending.is_none() => {
-                    self.frame.changed_rows(old, &next)
-                }
-                _ => Some(0..next.size.1),
+                Some(old) if publishing => self.frame.changes(old, &next, self.pending.take()),
+                _ => Some(frame::Damage::full(next.size)),
             };
             self.latest = Some(next);
         }
@@ -203,31 +233,55 @@ impl Pump {
             ctx.request_repaint();
         }
         if !publishing {
+            self.report = Default::default();
             return Ok(());
         }
         let now = Instant::now();
-        let elapsed = self.last.map_or(PERIOD, |t| now.duration_since(t));
+        let quality = source.settings().ok_or("Missing sharing options.")?;
+        if self.using != Some(quality) {
+            // The private preview uses the standard size. Even a motionless
+            // screen must be reconverted when the published size changes.
+            if self.using.map_or(frame::Resolution::Standard, |v| v.size) != quality.size {
+                self.pending = Some(frame::Damage::full(input.size));
+            }
+            if self.using.is_some() {
+                self.encoder = None;
+            }
+            self.report = Default::default();
+            self.using = Some(quality);
+        }
+        self.report.tick(source, now, self.frame.size, quality);
+        let period = quality.period();
+        let elapsed = self.last.map_or(period, |t| now.duration_since(t));
         let force = source.refresh.load(Acquire);
         let due =
             self.pending.is_some() || self.retry || force || elapsed >= Duration::from_secs(1);
-        if self.last.is_some() && (elapsed < PERIOD / 2 || !due) {
+        // A reduced cap still receives frames at the original capture rate.
+        // Allow slight timer jitter without sending twice the selected FPS.
+        let earliest = if source.cap().is_some_and(|fps| fps > quality.fps) {
+            period.mul_f32(0.83)
+        } else {
+            period / 2
+        };
+        if self.last.is_some() && (elapsed < earliest || !due) {
             return Ok(());
         }
         // Reserve before encoding. If transport is busy, do not advance the
         // prediction chain with a frame that can never reach the receivers.
         let Ok(permit) = source.tx.try_reserve() else {
+            self.report.blocked += 1;
             source.keyframe();
             return Ok(());
         };
         let old = self.frame.size;
         // A forced keyframe or one-second heartbeat can reuse I420. Keep
         // pending changes across early ticks and network backpressure.
-        if let Some(rows) = self.pending.take() {
+        if let Some(area) = self.pending.take() {
             self.frame
-                .update_rows(input, source.detail.load(Acquire), rows)?;
+                .update_area(input, quality.size, area, &mut self.patch)?;
         }
         if old != self.frame.size || self.encoder.is_none() {
-            self.encoder = Some(self.frame.encoder()?);
+            self.encoder = Some(self.frame.encoder(quality)?);
         }
         let encoder = self.encoder.as_mut().unwrap();
         let force = source.refresh.swap(false, AcqRel);
@@ -241,6 +295,7 @@ impl Pump {
                 return Err("The frame is too large to share.");
             }
             if source.live() {
+                self.report.sent(output.data.len(), start.elapsed());
                 permit.send(Sample {
                     data: output.data.into(),
                     duration: elapsed.min(Duration::from_secs(1)),
@@ -251,6 +306,7 @@ impl Pump {
         } else {
             // Rate control may skip the last change before the desktop
             // goes still. Retry the converted picture on the next tick.
+            self.report.limited += 1;
             self.retry = true;
             if force {
                 source.keyframe();
@@ -307,6 +363,50 @@ mod tests {
         pump.step(&source, Some(frame), &ctx).unwrap();
         assert!(frame::keyframe(&rx.try_recv().unwrap().data).unwrap());
         assert_eq!(pump.frame.size, (90, 160));
+    }
+
+    #[test]
+    fn live_quality_changes_refresh_still_images_and_respect_the_initial_capture_limit() {
+        let ctx = eg::Context::default();
+        let mut pump = Pump::default();
+        let src = Source::new().unwrap();
+        let mut rx = src.subscribe().unwrap();
+        let full = Quality {
+            size: frame::Resolution::Full,
+            fps: 30,
+            kbps: None,
+        };
+        let small = Quality {
+            fps: 15,
+            kbps: Some(500),
+            ..Default::default()
+        };
+        let large = frame::fixture(1440, 810);
+        pump.step(&src, Some(large.clone()), &ctx).unwrap();
+        assert_eq!(pump.frame.size, (1280, 720));
+        assert!(!src.adjust(full));
+        src.publish(full);
+        src.peers(1);
+        // The very first public frame after a static 720p preview must be large.
+        pump.step(&src, Some(large), &ctx).unwrap();
+        let first = rx.try_recv().unwrap();
+        assert!(frame::keyframe(&first.data).unwrap());
+        assert_eq!(pump.frame.size, (1440, 810));
+        assert!(!src.adjust(Quality { fps: 60, ..full }));
+        assert!(src.adjust(small));
+        pump.last = Some(Instant::now() - Duration::from_millis(38));
+        pump.step(&src, None, &ctx).unwrap();
+        assert!(rx.try_recv().is_err());
+        pump.last = Some(Instant::now() - PERIOD);
+        pump.step(&src, None, &ctx).unwrap();
+        assert_eq!(pump.frame.size, (1280, 720));
+        assert!(frame::keyframe(&rx.try_recv().unwrap().data).unwrap());
+        assert!(src.adjust(full));
+        pump.last = Some(Instant::now() - PERIOD);
+        pump.step(&src, None, &ctx).unwrap();
+        assert_eq!(pump.frame.size, (1440, 810));
+        assert!(frame::keyframe(&rx.try_recv().unwrap().data).unwrap());
+        assert!(src.live());
     }
 
     #[test]
@@ -400,12 +500,12 @@ fn choose_target(parent: isize) -> Result<Target> {
     };
     Ok(target)
 }
-fn open_capture(target: Target) -> Result<Option<scrcap::CaptureDesc>> {
+fn open_capture(target: Target, fps: u32) -> Result<Option<scrcap::CaptureDesc>> {
     use scrcap::error::CaptureError;
     let config = CaptureConfig {
         video: VideoConfig {
             target,
-            fps: Some(FPS),
+            fps: Some(fps),
             hide: vec![],
             channel_capacity: 1,
         },
@@ -439,7 +539,7 @@ pub(crate) fn screenshot(parent: isize, cancel: &AtomicBool) -> Result<Option<im
     if cancel.load(Acquire) {
         return Ok(None);
     }
-    let Some(capture) = open_capture(choose_target(parent)?)? else {
+    let Some(capture) = open_capture(choose_target(parent)?, FPS)? else {
         return Ok(None);
     };
     let open = Instant::now();

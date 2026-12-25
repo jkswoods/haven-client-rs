@@ -117,6 +117,38 @@ pub struct Loaded {
     pub size: Option<usize>,
     pub thumbnail: eg::ColorImage,
 }
+/// Profile animations are uploaded exactly as chosen, with explicit consent.
+/// Still images use the same orientation and memory limits as attachments.
+pub(crate) fn portrait(bytes: &[u8]) -> Result<Option<Loaded>, &'static str> {
+    if bytes.len() > LIMIT {
+        return Err(TOO_LARGE);
+    }
+    if matches!(image::guess_format(bytes), Ok(ImageFormat::Gif)) {
+        let (w, h) = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Gif)
+            .into_dimensions()
+            .map_err(|_| INVALID)?;
+        if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 23_000_000 {
+            return Err(TOO_LARGE);
+        }
+        return Ok(None);
+    }
+    match decode(bytes) {
+        Ok(pixels) => prepare(pixels, Some(bytes.len())).map(Some),
+        Err(ANIMATED) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+pub(crate) fn portrait_bytes(
+    source: &RgbaImage,
+    area: Area,
+    edge: u32,
+) -> Result<Vec<u8>, &'static str> {
+    let mut edits = Edits::new(source.dimensions());
+    edits.crop = area;
+    let crop = paint(source, &edits)?;
+    let result = scale(&crop, fit(crop.dimensions(), edge), false)?;
+    encode(result, false).map(|(bytes, _)| bytes)
+}
 pub fn load(file: &Pending) -> Result<Loaded, &'static str> {
     let bytes = file.bytes().map_err(|_| "Couldn’t read this attachment.")?;
     let pixels = decode(&bytes)?;
@@ -317,9 +349,16 @@ fn paint(source: &RgbaImage, edits: &Edits) -> Result<RgbaImage, &'static str> {
 
 pub fn export(source: &RgbaImage, edits: &Edits) -> Result<Pending, &'static str> {
     let image = paint(source, edits)?;
+    let (bytes, jpeg) = encode(image, edits.compact)?;
+    Ok(Pending::Edited {
+        bytes: bytes.into(),
+        jpeg,
+    })
+}
+fn encode(image: RgbaImage, compact: bool) -> Result<(Vec<u8>, bool), &'static str> {
     let (w, h) = image.dimensions();
     let mut bytes = Vec::new();
-    let jpeg = edits.compact && image.pixels().all(|p| p[3] == 255);
+    let jpeg = compact && image.pixels().all(|p| p[3] == 255);
     if jpeg {
         let rgb = DynamicImage::ImageRgba8(image).into_rgb8();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 86)
@@ -333,10 +372,7 @@ pub fn export(source: &RgbaImage, edits: &Edits) -> Result<Pending, &'static str
     if bytes.len() > LIMIT {
         return Err("Edited image exceeds 32 MiB. Try Compact or crop a smaller area.");
     }
-    Ok(Pending::Edited {
-        bytes: bytes.into(),
-        jpeg,
-    })
+    Ok((bytes, jpeg))
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 //! The capture runs entirely from local fixtures. No sign-in, server, saved
 //! profiles or network worker. A separate opt-in command can check the public
 //! sources of these examples independently of the offline rendering.
+mod community;
 use super::*;
 use crate::{
     extensions::catalog::Layout,
@@ -21,6 +22,7 @@ pub(crate) static STORAGE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::n
 struct Gallery {
     app: App,
     settings: Option<crate::desktop::Desktop>,
+    viewer: Option<crate::voice::screen::Screens>,
     news: crate::desktop::Guide,
     page: usize,
     frame: usize,
@@ -56,8 +58,17 @@ impl Gallery {
     fn fixture(&mut self, ctx: &eg::Context, p: Palette) {
         self.app.media = Media::default();
         self.settings = None;
+        self.viewer = None;
         let case = self.cases[self.page].clone();
         match s(&case, "screen") {
+            "community" => {
+                if case["name"] == "viewer" {
+                    self.viewer = Some(crate::voice::screen::Screens::example_viewer(ctx));
+                } else {
+                    self.community(s(&case, "name"));
+                }
+                return;
+            }
             "settings" => {
                 self.settings = Some(crate::desktop::Desktop::example_settings(
                     ctx,
@@ -260,7 +271,7 @@ impl eframe::App for Gallery {
             .filter(|case| {
                 !matches!(
                     s(case, "screen"),
-                    "settings" | "soundboard" | "profile" | "themes"
+                    "settings" | "soundboard" | "profile" | "themes" | "community"
                 )
             })
             .and_then(|case| case["click"].as_array())
@@ -332,6 +343,16 @@ impl eframe::App for Gallery {
         eg::CentralPanel::default()
             .frame(eg::Frame::new().fill(p.bg).inner_margin(20))
             .show_inside(root, |ui| {
+                if case["screen"] == "community" {
+                    match s(case, "name") {
+                        "listen" => crate::call_ui::listen::example(&ctx, p, self.started_at),
+                        "share" => crate::voice::screen::example_share(&ctx, p),
+                        "viewer" => self.viewer.as_mut().unwrap().viewport_contents(ui, p),
+                        _ => self.app.chat(ui),
+                    }
+                    self.bounds = ctx.content_rect().size();
+                    return;
+                }
                 if let Some(settings) = self.settings.as_mut() {
                     settings.show_options(&ctx, p);
                     self.bounds = ctx.content_rect().size();
@@ -447,6 +468,8 @@ pub(crate) fn capture() -> eframe::Result {
         || cases.first().is_some_and(|v| v["compact"] == true);
     let viewport = if compact {
         [520., 480.]
+    } else if cases.first().is_some_and(|v| v["screen"] == "community") {
+        [1040., 700.]
     } else if cases.first().is_some_and(|v| v["screen"] == "settings") {
         [990., 756.]
     } else if cases.first().is_some_and(|v| v["screen"] == "soundboard") {
@@ -510,6 +533,7 @@ pub(crate) fn capture() -> eframe::Result {
             Ok(Box::new(Gallery {
                 app,
                 settings: None,
+                viewer: None,
                 news: Default::default(),
                 cases,
                 input,

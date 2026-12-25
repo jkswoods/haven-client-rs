@@ -504,7 +504,7 @@ pub(crate) struct Prepared {
     pub command: bool,
 }
 impl App {
-    fn music_allowed(&self) -> bool {
+    pub(crate) fn music_allowed(&self) -> bool {
         self.call.as_ref().is_some_and(|call| {
             call.joined()
                 && self.channels.iter().any(|c| {
@@ -626,6 +626,11 @@ impl App {
     }
     pub(crate) fn prepare_post(&mut self) -> Result<Option<Prepared>, String> {
         let file = self.files.pending.is_some();
+        if let Some(pending) = &self.files.pending {
+            self.files
+                .limits
+                .check(pending, flag(&self.active, "is_dm"))?;
+        }
         let mut delivery = self.options.delivery;
         let mut text = self.draft.trim().to_string();
         if text
@@ -678,6 +683,13 @@ impl App {
         delivery.check(self, file)?;
         let mut body = json!({"code":self.active["code"],"content":text});
         delivery.apply(&mut body);
+        if let Some((id, _)) =
+            self.nav.quote.as_ref().filter(|(_, q)| {
+                !command && !flag(&self.active, "is_dm") && text.contains(q.as_str())
+            })
+        {
+            body["quoteOf"] = json!(id);
+        }
         if let Some(reply) = &self.nav.reply {
             body["replyTo"] = reply["id"].clone();
         }

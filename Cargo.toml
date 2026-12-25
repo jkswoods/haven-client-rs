@@ -32,6 +32,7 @@ opusic-sys = { version = "=0.7.9", features = ["dred"] }
 webrtc = "0.21.4"
 rtc = "0.21.4"
 async-trait = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "net"] }
 bytes = "1"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
@@ -69,6 +70,9 @@ core-graphics = "0.23"
 coreaudio-rs = "0.13"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSGeometry"] }
 
+[build-dependencies]
+cc = "1"
+
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winresource = { version = "0.1", default-features = false }
 
@@ -78,7 +82,6 @@ raw-window-handle = "0.6.2"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-futures-util = { version = "0.3", default-features = false }
 zbus = { version = "6.8", default-features = false, features = ["tokio", "service", "proxy"] }
 keyring-core = "1.1"
 dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }

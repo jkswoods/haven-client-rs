@@ -1,9 +1,12 @@
 //! Haven broadcasts three different lists. Only the voice-room snapshot
 //! carries stream IDs. Never replace an exact track selection with a name.
-use super::{Remote, Screens};
-use crate::{chat::preview, s};
+use super::{Feed, Remote, Screens};
+use crate::{chat::preview, s, voice::MAX_REMOTE_CALLERS};
 use serde_json::Value;
 use std::collections::BTreeMap;
+
+// The channel snapshots include our own screen and camera.
+const SHARERS: usize = MAX_REMOTE_CALLERS + 1;
 
 fn participant(v: &Value) -> Option<i64> {
     v["userId"]
@@ -22,6 +25,7 @@ fn remote(v: &Value) -> Remote {
         .unwrap_or("Someone");
     Remote {
         name: preview(name, 48),
+        has_audio: v["hasAudio"].as_bool(),
         stream: s(v, "streamId").chars().take(128).collect(),
     }
 }
@@ -36,7 +40,7 @@ pub(crate) fn list(event: &str, data: &Value) -> Option<BTreeMap<i64, Remote>> {
     Some(
         entries
             .iter()
-            .take(96)
+            .take(SHARERS * 2)
             .filter(|v| match event {
                 "stream-info" => v["type"] == "screen",
                 "stream-viewers-update" => {
@@ -45,7 +49,7 @@ pub(crate) fn list(event: &str, data: &Value) -> Option<BTreeMap<i64, Remote>> {
                 _ => true,
             })
             .filter_map(|v| Some((participant(v)?, remote(v))))
-            .take(48)
+            .take(SHARERS)
             .collect(),
     )
 }
@@ -59,25 +63,42 @@ impl Screens {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .take(96)
+                    .take(SHARERS * 2)
                     .filter(|v| v["type"] == "webcam")
-                    .filter_map(participant)
+                    .take(SHARERS)
+                    .filter_map(|v| {
+                        let id = participant(v).filter(|id| *id != self.wire.local_id)?;
+                        let mut info = remote(v);
+                        if let Some(known) =
+                            self.cameras.get(&id).filter(|_| info.stream.is_empty())
+                        {
+                            info.stream.clone_from(&known.stream);
+                        }
+                        Some((id, info))
+                    })
+                    .take(MAX_REMOTE_CALLERS)
                     .collect();
             }
             next.remove(&self.wire.local_id);
             for (id, share) in &mut next {
-                if share.stream.is_empty() {
-                    if let Some(old) = self.remote.get(id) {
+                if let Some(old) = self.remote.get(id) {
+                    if share.stream.is_empty() {
                         share.stream.clone_from(&old.stream);
                     }
+                    if share.stream == old.stream {
+                        share.has_audio = share.has_audio.or(old.has_audio);
+                    }
                 }
+            }
+            if next.len() > MAX_REMOTE_CALLERS {
+                next.pop_last();
             }
             self.remote = next;
         } else {
             match event {
                 "screen-share-started" => {
                     if let Some(id) = id {
-                        if self.remote.len() < 48 || self.remote.contains_key(&id) {
+                        if self.remote.len() < MAX_REMOTE_CALLERS || self.remote.contains_key(&id) {
                             self.remote.insert(id, remote(data));
                         }
                     }
@@ -94,12 +115,24 @@ impl Screens {
                 }
                 "active-webcam-users" => {
                     if let Some(users) = data["users"].as_array() {
-                        self.cameras = users.iter().take(48).filter_map(participant).collect();
+                        self.cameras = users
+                            .iter()
+                            .take(SHARERS)
+                            .filter_map(|v| {
+                                Some((
+                                    participant(v).filter(|id| *id != self.wire.local_id)?,
+                                    remote(v),
+                                ))
+                            })
+                            .take(MAX_REMOTE_CALLERS)
+                            .collect();
                     }
                 }
-                "webcam-started" if self.cameras.len() < 48 => {
-                    if let Some(id) = id {
-                        self.cameras.insert(id);
+                "webcam-started" => {
+                    if let Some(id) = id.filter(|key| {
+                        self.cameras.len() < MAX_REMOTE_CALLERS || self.cameras.contains_key(key)
+                    }) {
+                        self.cameras.insert(id, remote(data));
                     }
                 }
                 _ => return,
@@ -112,20 +145,29 @@ impl Screens {
             .map(|(&author, screen)| (author, screen.stream.clone()))
             .collect();
         self.audio.mixer.lock().unwrap().shared.roster(streams);
-        let Some(r) = &self.recovery else { return };
-        let Some(remote) = self.remote.get(&r.author) else {
-            self.unwatch();
+        if self.tiles.is_empty() {
             return;
-        };
-        if !r.stream.is_empty() && r.stream != remote.stream {
-            // A replacement session requires a new Watch click.
-            self.unwatch();
-        } else if r.stream.is_empty()
-            && (!remote.stream.is_empty() || r.waiting_for_id != self.cameras.contains(&r.author))
-        {
-            // A partial roster may beat the screen ID to the viewer. Keep
-            // the selection, but never reuse a decoder for a different track.
-            self.reconnect(false);
+        }
+        for feed in self.tiles.keys().copied().collect::<Vec<_>>() {
+            let r = &self.tiles[&feed];
+            let Some(remote) = self.info(feed) else {
+                self.forget(feed);
+                continue;
+            };
+            if !r.stream.is_empty() && r.stream != remote.stream {
+                // A replacement session always needs another explicit selection.
+                self.forget(feed);
+            } else if r.stream.is_empty()
+                && (!remote.stream.is_empty()
+                    || matches!(feed,Feed::Screen(id) if r.waiting_for_id!=self.cameras.contains_key(&id)))
+            {
+                self.reconnect(feed, false);
+            }
+        }
+        // Availability can change for an existing stream. Refresh the mix
+        // without flushing a currently playing tile or opening another one.
+        if let Some(feed) = self.selected {
+            self.focus(feed);
         }
     }
 }

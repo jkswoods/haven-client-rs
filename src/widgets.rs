@@ -70,7 +70,11 @@ pub fn tool(ui: &mut eg::Ui, p: Palette, g: char, label: &str, selected: bool) -
         g,
         label,
         selected,
-        30.,
+        if ui.spacing().interact_size.y >= 32. {
+            34.
+        } else {
+            30.
+        },
         18.,
         if selected { p.accent } else { p.secondary },
     )

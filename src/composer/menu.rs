@@ -17,6 +17,14 @@ pub(crate) struct Options {
     pub(super) polls: polls::Pending,
 }
 impl Options {
+    pub(crate) fn rotate_draft(&mut self, old: &str, new: &str) {
+        if let Some(delivery) = self.saved.remove(old) {
+            self.saved.insert(new.into(), delivery);
+        }
+    }
+    pub(crate) fn has_saved_delivery(&self, code: &str) -> bool {
+        self.saved.contains_key(code)
+    }
     pub(crate) fn close_popups(&mut self) {
         self.sheet = None;
         self.slash = Default::default();
@@ -51,6 +59,7 @@ pub(super) enum Tool {
     Poll,
     Time,
     Format,
+    Personas,
     Commands,
     Timer,
     Silent,
@@ -62,6 +71,7 @@ pub(super) enum Sheet {
     Time(timestamps::Clock),
     Command(String),
     Format,
+    Personas(Box<personas::Personas>),
     Gallery(gallery::Gallery),
     Poll(polls::Poll),
     Schedule,
@@ -78,6 +88,7 @@ impl Sheet {
                 }
             }
             Self::Time(_) => ("Insert a timestamp", i::CLOCK),
+            Self::Personas(_) => ("Post as a persona", i::USER_ROUND_PEN),
             Self::Format => ("Format text", i::TYPE),
             Self::Command(_) => ("Slash commands", i::SLASH),
             Self::Gallery(g) if g.sticker => ("Stickers", i::STICKER),
@@ -141,14 +152,14 @@ impl App {
         use Tool::*;
         let mut items = Vec::new();
         let text = self.text_post();
-        let media = self.can_upload() && self.files.pending.is_none();
+        let media = self.can_upload() && self.files.accepts_more();
         let dm = flag(&self.active, "is_dm");
         let d = self.options.delivery;
         let mut add = |tool, icon, label, group, active| {
             items.push(Entry {
                 tool,
                 icon,
-                text: label,
+                text: self.prefs.language.tr(label),
                 group,
                 active,
             })
@@ -156,10 +167,12 @@ impl App {
         if media {
             add(File, i::PAPERCLIP, "Attach a file", 0, false);
             add(Paste, i::CLIPBOARD_PASTE, "Paste image", 0, false);
-            if !self.prefs.streamer {
-                add(Screenshot, i::MONITOR, "Take screenshot", 0, false);
+            if self.files.pending.is_none() {
+                if !self.prefs.streamer {
+                    add(Screenshot, i::MONITOR, "Take screenshot", 0, false);
+                }
+                add(Voice, i::MIC, "Record voice note", 0, false);
             }
-            add(Voice, i::MIC, "Record voice note", 0, false);
         }
         if text {
             add(Emoji, i::SMILE, "Emoji", 1, false);
@@ -173,6 +186,9 @@ impl App {
             add(Time, i::CLOCK, "Insert timestamp", 1, false);
             add(Format, i::TYPE, "Format text", 1, false);
             add(Commands, i::SLASH, "Slash commands", 1, false);
+            if self.persona_allowed() {
+                add(Personas, i::USER_ROUND_PEN, "Post as a persona", 1, false);
+            }
         }
         if dm {
             add(Timer, i::TIMER, "Burn after reading", 2, d.burn != 0);
@@ -256,6 +272,7 @@ impl App {
                 String::new(),
             ))),
             Format => Some(Sheet::Format),
+            Personas => Some(Sheet::Personas(Box::new(personas::Personas::open(self)))),
             Commands => Some(Sheet::Command(String::new())),
             Time => Some(Sheet::Time(timestamps::Clock::new(0))),
             Poll => Some(Sheet::Poll(polls::Poll::new(""))),
@@ -354,7 +371,7 @@ impl App {
                 ui.set_width((ctx.content_rect().width() - 80.).clamp(260., cap));
                 ui.horizontal(|ui| {
                     ui.label(w::glyph(icon, 21., p.accent));
-                    ui.label(bold(label, 19.));
+                    ui.label(bold(self.prefs.language.tr(label), 19.));
                     ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
                         close = w::tool(ui, p, i::X, "Close", false).clicked();
                     });
@@ -372,6 +389,7 @@ impl App {
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width() - 10.);
                                 match &mut sheet {
+                                    Sheet::Personas(page) => page.ui(ui, p, self),
                                     Sheet::Format => self.format_text(ui, p),
                                     Sheet::Timer(seconds) => self.timer(ui, p, dm, seconds),
                                     Sheet::Time(clock) => clock.ui(ui, p, self),

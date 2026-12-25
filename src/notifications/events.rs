@@ -1,3 +1,4 @@
+mod controls;
 use super::Cue;
 use crate::{chat::preview, dm, flag, protocol::get_json, s, App, Value};
 use std::{
@@ -16,6 +17,7 @@ struct Mutes {
     users: HashSet<i64>,
     server: String,
     loading: Option<Receiver<Value>>,
+    saving: Option<controls::Change>,
 }
 impl Mutes {
     fn fetch(&mut self, host: String, token: String, wake: crate::connection::Wake) {
@@ -38,6 +40,9 @@ impl Mutes {
                 v => v.unwrap_or_default(),
             };
             self.loading = None;
+            if !data["muted"].is_array() || !data["all"].is_array() {
+                return;
+            }
             let codes = |k: &str| {
                 data[k]
                     .as_array()
@@ -52,23 +57,13 @@ impl Mutes {
         }
     }
     fn preferences(&mut self, data: &Value) {
-        self.server = match s(data, "server_mute") {
-            "all" | "mentions" => s(data, "server_mute").into(),
-            _ => String::new(),
-        };
-        self.users = serde_json::from_str::<Vec<Value>>(s(data, "muted_users"))
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()))
-            .collect();
+        for key in ["server_mute", "muted_users"] {
+            self.update(key, s(data, key));
+        }
     }
     fn quiet(&self, ch: &Value, id: i64, mention: bool, reply: bool) -> bool {
         let code = s(ch, "code");
-        if self.loading.is_some()
-            || self.users.contains(&id)
-            || self.channels.contains(code)
-            || flag(ch, "muted")
-        {
+        if self.loading.is_some() || self.users.contains(&id) || self.muted(ch) {
             return true;
         }
         if flag(ch, "is_dm") {
@@ -136,6 +131,7 @@ pub struct Feedback {
     last_call: Option<Call>,
     rings: VecDeque<Ring>,
     pub focused: bool,
+    pub(super) banner: Option<super::alerts::Signal>,
     pub(super) speech: Option<i64>,
     pub(crate) stop_speech: bool,
 }
@@ -171,9 +167,14 @@ impl Call {
 impl Feedback {
     pub(crate) fn silence(&mut self) {
         self.queue.clear();
+        self.banner = None;
         self.rings.clear();
         self.speech = None;
         self.stop_speech = true;
+    }
+    pub(super) fn quiet_for(&self, ch: &Value, sender: i64, cue: Cue) -> bool {
+        self.mutes
+            .quiet(ch, sender, cue == Cue::Mention, cue == Cue::Reply)
     }
     pub fn queue(&mut self, cue: Cue) {
         if !self.queue.contains(&cue) {
@@ -259,6 +260,9 @@ impl App {
         let Some(own) = self.identity["id"].as_i64() else {
             return;
         };
+        if let Some(call) = self.call.as_mut() {
+            call.overlay_chat.invalidate(event, data);
+        }
         let quiet = self.identity["status"] == "dnd";
         let feed = &mut self.feedback;
         match event {
@@ -266,6 +270,8 @@ impl App {
                 self.refresh_mutes();
             }
             "preferences" => feed.mutes.preferences(data),
+            "preference-saved" => feed.mutes.update(s(data, "key"), s(data, "value")),
+            "preference-deleted" => feed.mutes.update(s(data, "key"), ""),
             "dm-call-state" => {
                 for call in data["calls"]
                     .as_array()
@@ -319,7 +325,19 @@ impl App {
                     }
                     return;
                 }
-                feed.queue(if mention {
+                if !direct && !self.prefs.streamer {
+                    if let Some(call) = self.call.as_mut().filter(|v| {
+                        v.code == ch["code"]
+                            && v.joined()
+                            && !v.screen.live()
+                            && !v.screen.choosing()
+                            && !v.screen.requesting()
+                    }) {
+                        call.overlay_chat
+                            .push(ch, &self.channels, msg, Instant::now());
+                    }
+                }
+                let cue = if mention {
                     Cue::Mention
                 } else if reply {
                     Cue::Reply
@@ -327,7 +345,19 @@ impl App {
                     Cue::Direct
                 } else {
                     Cue::Message
-                });
+                };
+                if !crate::messages::temporary(msg)
+                    && !crate::messages::sensitive(msg)
+                    && !flag(ch, "is_nsfw")
+                {
+                    super::alerts::Signal::offer(
+                        &mut feed.banner,
+                        cue,
+                        s(ch, "code"),
+                        msg["user_id"].as_i64().unwrap_or_default(),
+                    );
+                }
+                feed.queue(cue);
             }
             "voice-user-joined"
             | "voice-user-left"
@@ -376,6 +406,9 @@ impl App {
         }
         feed.last_call = call;
         feed.mutes.poll();
+        if feed.mutes.saved() == Some(false) {
+            self.status = "Couldn’t save the notification change. Try again.".into();
+        }
         feed.rings.retain(|r| {
             r.deadline > Instant::now()
                 && !self.call.as_ref().is_some_and(|c| c.code == r.code)
@@ -400,6 +433,7 @@ impl App {
                     .find(|c| c["code"] == ring.code)
                     .is_some_and(|ch| !feed.mutes.quiet(ch, ring.id, false, false))
             {
+                super::alerts::Signal::offer(&mut feed.banner, Cue::Incoming, &ring.code, ring.id);
                 feed.queue(Cue::Incoming);
             }
         }

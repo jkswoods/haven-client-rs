@@ -1,14 +1,18 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 use crate::widgets::EditMenu as _;
 mod access;
+mod account;
 mod admin;
 #[cfg(test)]
 mod bench;
+mod bots;
+mod calendar;
 mod call_ui;
 mod chat;
 mod composer;
 mod connection;
 mod desktop;
+mod discussions;
 mod dm;
 mod emoji;
 mod extensions;
@@ -16,6 +20,8 @@ mod files;
 mod game;
 pub mod icons;
 mod inbox;
+mod joining;
+mod language;
 mod media;
 mod media_ui;
 mod messages;
@@ -85,19 +91,32 @@ impl Default for SessionId {
 struct App {
     prefs: preferences::Preferences,
     access: access::Access,
+    security: account::Security,
     access_rights: admin::Access,
     admin: admin::State,
+    warnings: admin::warnings::Warnings,
     media: media::Media,
     picker: emoji::Picker,
     complete: composer::Completion,
     options: composer::Options,
     session_id: SessionId,
     dm: dm::Identity,
+    groups: dm::GroupMenus,
+    floating_dm: Option<dm::Floating>,
     agreement: terms::Agreement,
+    entry: joining::Entry,
+    signin_help: Option<joining::Help>,
     files: files::Files,
     nav: chat::State,
+    personal: rooms::Personal,
+    bots: bots::Bots,
     feed: messages::Timeline,
+    discussions: discussions::Discussions,
+    calendar: calendar::Calendar,
     feedback: notifications::Feedback,
+    receipts: messages::receipts::Receipts,
+    role_choice: Option<messages::role_menu::Choice>,
+    selection: messages::manage::Selection,
     outbox: outbox::Outbox,
     inbox: inbox::Inbox,
     player: notes::Player,
@@ -134,14 +153,15 @@ struct App {
 }
 impl App {
     fn login(&mut self) {
-        let host = match protocol::origin(&self.host) {
-            Ok(h) => h,
+        let (host, code) = match joining::target(&self.host) {
+            Ok((h, code)) => (h, code),
             Err(e) => {
                 self.status = e;
                 return;
             }
         };
-        self.host = host.clone();
+        self.host = host;
+        self.prepare_invite(code);
         let totp = !self.challenge.is_empty();
         let password = std::mem::take(&mut self.password);
         if !totp {
@@ -152,6 +172,10 @@ impl App {
         } else {
             json!({"username":self.user.trim(),"password":password,"ageVerified":self.accepted,"eulaVersion":"2.0"})
         };
+        self.authenticate(if totp { "totp/validate" } else { "login" }, body)
+    }
+    fn authenticate(&mut self, endpoint: &'static str, body: Value) {
+        let host = self.host.clone();
         let (send, rx) = mpsc::channel();
         let (tx, recv) = protocol::commands();
         self.rx = Some(rx);
@@ -160,7 +184,7 @@ impl App {
         let wake = self.wake.clone();
         std::thread::spawn(move || {
             let action = || -> Result<(), String> {
-                let v = protocol::login(&host, totp, body)?;
+                let v = protocol::authenticate(&host, endpoint, body)?;
                 let token = s(&v, "token").to_string();
                 if send.send(Event::Login(v)).is_err() {
                     return Ok(());
@@ -194,6 +218,25 @@ impl App {
             Event::Failure(reason) => self.failed(reason),
             Event::Rejected => self.auth_ended(),
             Event::Reply(id, value) => {
+                if self
+                    .call
+                    .as_ref()
+                    .is_some_and(|call| call.relay_reply(id, &value))
+                    || self.deletion_reply(id, &value)
+                    || self.warnings.response(id, &value)
+                    || self.rating_reply(id, &value)
+                    || self.role_result(id, &value)
+                    || self.management_result(id, &value)
+                    || self.bot_reply(id, &value)
+                    || self.catalog_reply(id, &value)
+                    || self.sidebar_reply(id, &value)
+                    || self.receipt_response(id, &value)
+                    || self.groups.response(id, &value)
+                    || self.calendar.response(id, &value)
+                    || self.discussion_ack(id, &value)
+                {
+                    return;
+                }
                 if self.options.schedule.accepts(id) {
                     self.schedule_reply(value);
                 } else {
@@ -222,6 +265,9 @@ impl App {
                     call.screen.acknowledge(ack);
                 }
             }
+            Event::Packet(mut v) if v[0] == "channel-media" && v[1].is_object() => {
+                self.channel_index(v[1].take())
+            }
             Event::Packet(v) => self.packet(v[0].as_str().unwrap_or_default(), &v[1]),
         }
     }
@@ -241,7 +287,8 @@ impl App {
         self.refresh_saved();
     }
     fn signin(&mut self, root: &mut eg::Ui) {
-        let p = theme::Palette::default();
+        let lang = self.prefs.language;
+        let p = self.colors();
         eg::CentralPanel::default()
             .frame(eg::Frame::new().fill(p.nav))
             .show_inside(root, |ui| {
@@ -287,12 +334,24 @@ impl App {
                                     ui.label(R::new("NATIVE").size(11.).color(p.muted));
                                 });
                                 ui.add_space(16.);
+                                let busy=self.rx.is_some();
+                                if self.signin_help.is_some() && !challenge && !busy {
+                                    self.show_signin_help(ui,p);
+                                    return;
+                                }
+                                if self.entry.open && !challenge {
+                                    ui.label(theme::bold(lang.tr("Join Haven"),26.).color(p.text));
+                                    ui.add_enabled_ui(!busy, |ui|self.join_fields(ui,p,width));
+                                    if busy && widgets::hand(ui.link(lang.tr("Cancel"))).clicked(){self.disconnect();}
+                                    ui.colored_label(p.secondary,&self.status);
+                                    return;
+                                }
                                 ui.label(
                                     theme::bold(
                                         if challenge {
-                                            "Verify your login"
+                                            lang.tr("Verify your login")
                                         } else {
-                                            "Welcome back"
+                                            lang.tr("Welcome back")
                                         },
                                         30.,
                                     )
@@ -300,19 +359,18 @@ impl App {
                                 );
                                 ui.label(
                                     R::new(if challenge {
-                                        "Use your authentication app."
+                                        lang.tr("Use your authentication app.")
                                     } else {
-                                        "Sign in to your Haven server."
+                                        lang.tr("Sign in to your Haven server.")
                                     })
                                     .size(14.)
                                     .color(p.muted),
                                 );
                                 ui.add_space(15.);
-                                let busy = self.rx.is_some();
                                 let prev = self.host.clone();
                                 ui.add_enabled_ui(!busy, |ui| {
                                     if !challenge {
-                                        ui.label(theme::bold("Server address", 13.));
+                                        ui.label(theme::bold(lang.tr("Server address"), 13.));
                                         if self.host_fixed {
                                             ui.horizontal(|ui| {
                                                 ui.label(widgets::glyph(
@@ -338,9 +396,16 @@ impl App {
                                         }
                                         if self.host != prev {
                                             self.accepted = false;
+                                            self.entry=Default::default();
+                                            use zeroize::Zeroize;
+                                            self.password.zeroize();
                                         }
                                         ui.add_space(5.);
-                                        ui.label(theme::bold("Username", 13.));
+                                        ui.horizontal_wrapped(|ui| {
+                                            if widgets::hand(ui.link(lang.tr("Create account or join as a guest"))).clicked(){self.begin_join();}
+                                            if widgets::hand(ui.link(lang.tr("Sign-in help"))).clicked(){self.begin_signin_help();}
+                                        });
+                                        ui.label(theme::bold(lang.tr("Username"), 13.));
                                         ui.edit(
                                             eg::TextEdit::singleline(&mut self.user)
                                                 .desired_width(width - 20.)
@@ -350,9 +415,9 @@ impl App {
                                     }
                                     ui.label(theme::bold(
                                         if challenge {
-                                            "Authentication code"
+                                            lang.tr("Authentication code")
                                         } else {
-                                            "Password"
+                                            lang.tr("Password")
                                         },
                                         13.,
                                     ));
@@ -367,12 +432,12 @@ impl App {
                                     if !challenge {
                                         widgets::hand(ui.checkbox(
                                             &mut self.accepted,
-                                            "I’m 18 or older and accept the terms.",
+                                            lang.tr("I’m 18 or older and accept the terms."),
                                         ));
                                         self.terms_button(ui);
                                         widgets::hand(ui.checkbox(
                                             &mut self.access.remember,
-                                            "Keep me signed in on this device",
+                                            lang.tr("Keep me signed in on this device"),
                                         )).on_hover_text("Save this server session in the system credential store. Your password and authentication codes stay out of storage.");
                                     }
                                     ui.add_space(10.);
@@ -386,7 +451,7 @@ impl App {
                                                 ui,
                                                 p,
                                                 icons::ARROW_RIGHT,
-                                                if challenge { "Verify" } else { "Sign in" },
+                                                if challenge { lang.tr("Verify") } else { lang.tr("Sign in") },
                                                 true,
                                                 width,
                                                 42.,
@@ -402,14 +467,14 @@ impl App {
                                         self.login()
                                     }
                                 });
-                                if (challenge || busy) && widgets::hand(ui.link("Cancel")).clicked()
+                                if (challenge || busy) && widgets::hand(ui.link(lang.tr("Cancel"))).clicked()
                                 {
                                     self.disconnect();
                                 }
                                 if self.access.saved && !challenge && !busy {
                                     ui.horizontal_wrapped(|ui|{
-                                        if widgets::hand(ui.link("Reconnect")).clicked(){self.resume();}
-                                        if widgets::hand(ui.link("Forget saved sign-in")).clicked(){
+                                        if widgets::hand(ui.link(lang.tr("Reconnect"))).clicked(){self.resume();}
+                                        if widgets::hand(ui.link(lang.tr("Forget saved sign-in"))).clicked(){
                                             match access::forget(&self.host){
                                                 Ok(())=>{self.access.saved=false;self.status.clear();}
                                                 Err(e)=>self.status=e.into(),
@@ -435,6 +500,7 @@ impl App {
 impl App {
     fn pump(&mut self, ctx: &eg::Context) {
         self.wake.bind(ctx);
+        self.security_tick("", &Value::Null);
         self.addons.wake.bind(ctx);
         for count in 1..=150 {
             let Some(rx) = self.rx.as_ref() else { break };
@@ -453,10 +519,13 @@ impl App {
         self.try_connection(ctx);
         self.nav.motion.expire(ctx);
         self.poll_session(ctx);
+        self.check_role_choice(ctx);
         self.expire_messages(ctx);
         self.unlock_messages();
         self.media.poll(ctx);
-        self.poll_avatar();
+        self.poll_listening(ctx);
+        self.update_linked_activity();
+        self.poll_avatar(ctx);
         if !self.nav.typing.is_empty() {
             let now = std::time::Instant::now();
             self.nav.typing.retain(|_, until| *until > now);
@@ -490,26 +559,19 @@ impl App {
     }
     fn render(&mut self, root: &mut eg::Ui) {
         let ctx = &root.ctx().clone();
+        let p = self.colors();
+        self.apply_colors(ctx, p);
         if self.prefs.streamer {
-            let p = if self.connected {
-                self.addons.palette
-            } else {
-                theme::Palette::default()
-            };
             self.streamer_chat(root, p);
             return;
         }
         if self.connected {
-            let p = self.addons.palette;
-            if self.applied != Some(p) {
-                p.apply(ctx);
-                self.applied = Some(p)
-            }
             self.connection_bar(root, p);
             self.chat(root);
             if !self.connected {
                 return;
             }
+            self.show_floating_dm(ctx, p);
             self.addons.show(ctx);
             self.show_board(ctx, p);
             self.encryption_dialog(ctx, p);
@@ -518,15 +580,14 @@ impl App {
             self.show_picker(ctx, p);
             self.composer_dialog(ctx, p);
             self.screen_modal(ctx, p);
+            self.listening_dialog(ctx, p);
             self.picture_dialog(ctx, p);
             self.note_dialog(ctx, p);
             self.clip_dialog(ctx, p);
             self.inbox_dialog(ctx, p);
+            self.security_dialog(ctx, p);
+            self.warning_dialog(ctx, p);
         } else {
-            if self.applied.is_none() {
-                theme::Palette::default().apply(ctx);
-                self.applied = Some(theme::Palette::default())
-            }
             self.signin(root);
             self.terms_dialog(ctx);
         }
@@ -551,6 +612,14 @@ fn main() -> eframe::Result {
     if std::env::args().nth(1).as_deref() == Some("--plugin-worker") {
         extensions::runtime::worker();
         return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        unsafe extern "C" {
+            fn haven_notices_identity();
+        }
+        // Match the Start menu shortcut before creating any windows.
+        unsafe { haven_notices_identity() };
     }
     eframe::run_native(
         "Haven Native",

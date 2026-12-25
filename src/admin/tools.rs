@@ -21,20 +21,21 @@ impl Action {
         self.confirm = Some(q);
         self
     }
-    fn allowed(&self, access: &Access, section: Section) -> bool {
+    fn allowed(&self, access: &Access, section: Section, data: &Value) -> bool {
         if !access.permits(section) {
             return false;
         }
         match (section, self.event) {
             (Roles, "assign-role" | "revoke-role") => access.has("promote_user"),
+            (Roles, "set-user-server-perm" | "reset-user-server-perms") => {
+                roles::exception_allowed(access, data, self.event, &self.body)
+            }
             (Roles, "create-role" | "delete-role" | "update-role") => true,
             (Members, "ban-user" | "unban-user") => access.has("ban_user"),
             (Members, "kick-user") => access.has("kick_user"),
             (Invites, "create-invite-code" | "update-invite-code" | "delete-invite-code")
-            | (Webhooks, "toggle-webhook")
             | (Allowlist, "whitelist-add" | "whitelist-remove")
             | (Automatic, "add-automod-domain" | "remove-automod-domain")
-            | (Bots, "set-bot-disabled")
             | (Tags, "admin-create-tag" | "admin-delete-tag" | "admin-set-tag-role")
             | (Badges, "create-badge" | "delete-badge" | "update-badge") => true,
             _ => false,
@@ -56,12 +57,10 @@ fn api(page: Section) -> Option<List> {
             Some("automod-domain-list"),
             "domains",
         ),
-        Webhooks => ("get-webhooks", Some("webhooks-list"), "webhooks"),
         Roles => ("get-perm-panel", None, "roles"),
         Members => ("get-all-members", None, "members"),
         Tags => ("admin-list-tags", None, "tags"),
         Badges => ("get-badges", None, "badges"),
-        Bots => ("get-bots", None, "bots"),
         Audit => ("get-audit-log", None, "rows"),
         _ => return None,
     };
@@ -133,7 +132,7 @@ impl Tools {
         self.error.clear();
         let change = action.is_some();
         let id = if let Some(item) = action {
-            if !item.allowed(&app.access_rights, page) {
+            if !item.allowed(&app.access_rights, page, &self.data) {
                 return;
             }
             if list.event.is_some() {
@@ -190,7 +189,16 @@ impl Tools {
                     "Haven did not confirm that change. Refresh before trying again.".into();
                 return;
             }
-            self.reset_inputs();
+            if page == Roles && self.roles.reviewing_member() {
+                if !flag(&data, "success") {
+                    self.error =
+                        "Haven did not confirm the permission change. Refresh to check it.".into();
+                    return;
+                }
+                self.confirm = None;
+            } else {
+                self.reset_inputs();
+            }
             // Reload after an acknowledged write. Never replay the write itself.
             self.data = Value::Null;
             return;
@@ -242,7 +250,7 @@ impl Tools {
             return;
         };
         let Some(list) = api(page) else { return };
-        if list.event != Some(event) || (page == Webhooks && data.get("channelCode").is_some()) {
+        if list.event != Some(event) {
             return;
         }
         let Some(rows) = data.as_array().or_else(|| data[list.key].as_array()) else {
@@ -262,9 +270,6 @@ impl Tools {
                     "is_expired",
                     "expires_at",
                 ],
-                Webhooks if access.owner || row["created_by"] == access.id => {
-                    &["id", "name", "is_active", "created_by", "channel_name"]
-                }
                 Allowlist => &["id", "username"],
                 Automatic => &["domain", "mode", "include_subdomains"],
                 _ => continue,
@@ -331,7 +336,7 @@ impl Tools {
             return;
         }
         if let Some(mut item) = self.confirm.take() {
-            if !item.allowed(&app.access_rights, page) {
+            if !item.allowed(&app.access_rights, page, &self.data) {
                 return;
             }
             let mut keep = true;
@@ -640,22 +645,6 @@ impl Tools {
                         );
                     }
                 }
-                Bots | Webhooks if id > 0 => {
-                    let active = if page == Bots {
-                        !flag(row, "disabled")
-                    } else {
-                        flag(row, "is_active")
-                    };
-                    let verb = if active { "Disable" } else { "Enable" };
-                    if w::hand(ui.button(verb)).clicked() {
-                        let item = if page == Bots {
-                            Action::new("set-bot-disabled", json!({"botId":id,"disabled":active}))
-                        } else {
-                            Action::new("toggle-webhook", json!({"id":id}))
-                        };
-                        action = Some(item.ask(format!("{verb} “{title}”?")));
-                    }
-                }
                 Tags if id > 0 => {
                     if w::tool(ui, p, i::SHIELD_CHECK, "Who can use this tag?", false).clicked() {
                         self.tag = Some((
@@ -882,27 +871,6 @@ fn describe(page: Section, row: &Value) -> (String, String) {
             ),
         ),
         Allowlist => (s(row, "username").into(), String::new()),
-        Webhooks => (
-            name,
-            format!(
-                "#{}  ·  {}",
-                s(row, "channel_name"),
-                if flag(row, "is_active") {
-                    "Active"
-                } else {
-                    "Paused"
-                }
-            ),
-        ),
-        Bots => (
-            name,
-            if flag(row, "disabled") {
-                "Disabled"
-            } else {
-                "Enabled"
-            }
-            .into(),
-        ),
         Members => {
             let role = row["roles"]
                 .as_array()
@@ -975,17 +943,11 @@ mod tests {
         )
     }
     #[test]
-    fn enforce_ownership_and_drop_secrets_before_caching() {
+    fn enforce_invite_ownership_before_caching() {
         let mut t = Tools {
-            page: Some(Webhooks),
+            page: Some(Invites),
             ..Default::default()
         };
-        t.packet(&delegate(),"webhooks-list",&json!({"webhooks":[{"id":3,"created_by":9,"name":"My bot","callback_secret":"redacted","token":"redacted"},{"id":4,"created_by":2,"name":"Other bot"}]}));
-        assert_eq!(
-            t.data,
-            json!({"webhooks":[{"id":3,"created_by":9,"name":"My bot"}]})
-        );
-        t.page = Some(Invites);
         t.packet(
             &delegate(),
             "invite-codes-list",
@@ -1011,8 +973,8 @@ mod tests {
         t.response(&delegate(), 5, reply);
         assert_eq!(t.data, json!({"rows":[{"action":"demo"}]}));
         let op = Action::new("ban-user", json!({"userId":10}));
-        assert!(!op.allowed(&delegate(), Members));
-        assert!(!op.allowed(&delegate(), Invites));
+        assert!(!op.allowed(&delegate(), Members, &Value::Null));
+        assert!(!op.allowed(&delegate(), Invites, &Value::Null));
     }
 }
 
@@ -1115,5 +1077,120 @@ mod loopback_tests {
             .unwrap()
             .iter()
             .all(|r| r["id"] != role_id));
+    }
+}
+
+#[cfg(test)]
+mod member_permissions_tests {
+    use super::*;
+    use crate::widgets::dialog::harness::Dialog;
+    fn draw(app: &mut App, ctx: &eg::Context, p: Palette) {
+        eg::Window::new("Roles")
+            .default_width(354.)
+            .max_height(320.)
+            .show(ctx, |ui| {
+                eg::ScrollArea::vertical().show(ui, |ui| app.admin_page(ui, p, Roles, ""));
+            });
+    }
+    #[test]
+    fn member_grant_is_reviewed_once_at_both_dialog_sizes() {
+        for size in [eg::vec2(520., 480.), eg::vec2(1180., 760.)] {
+            let (tx, mut rx) = crate::protocol::commands();
+            let mut app = App {
+                connected: true,
+                tx: Some(tx),
+                ..Default::default()
+            };
+            app.packet("session-info", &json!({"id":42,"isAdmin":true}));
+            app.admin.tools.page = Some(Roles);
+            app.admin.tools.data = json!({"users":[{"id":7,"isAdmin":false,"username":"River","roleIds":[],"permissions":[],"exceptions":{}}],"roles":[]});
+            crate::protocol::drain(&mut rx).for_each(drop);
+            let mut ui = Dialog::new(app, size, draw);
+            ui.click("Member permissions");
+            ui.click("@River");
+            ui.click("View history");
+            assert!(rx.try_recv().is_err());
+            ui.click("Confirm");
+            let (name, body) = rx.try_recv().unwrap();
+            assert_eq!(name, "__request");
+            assert_eq!(body[1], "set-user-server-perm");
+            assert_eq!(
+                body[2],
+                json!({"userId":7,"permission":"view_history","allowed":true})
+            );
+            assert!(rx.try_recv().is_err());
+        }
+    }
+    #[test]
+    #[ignore = "requires a disposable owner and a member with no server permission exceptions"]
+    fn permission_exception_round_trip() {
+        use crate::loopback::{desktop_fixture, reserve_sockets, until};
+        assert_eq!(std::env::var("HAVEN_TEST_ADMIN").as_deref(), Ok("1"));
+        assert_eq!(std::env::var("HAVEN_TEST_FEATURES").as_deref(), Ok("1"));
+        reserve_sockets(2);
+        let mut owner = desktop_fixture("HAVEN_TEST_LOGIN");
+        let mut member = desktop_fixture("HAVEN_TEST_SECOND");
+        until(&mut owner, "owner", |a| {
+            a.can_admin() && a.access_rights.owner
+        });
+        until(&mut member, "member", |a| {
+            a.connected && a.access_rights.id > 0
+        });
+        let target = member.access_rights.id;
+        let fetch = |app: &mut App, action: Option<Action>| {
+            let mut tools = std::mem::take(&mut app.admin.tools);
+            tools.page = Some(Roles);
+            tools.issue(app, Roles, action);
+            assert!(tools.pending.is_some());
+            app.admin.tools = tools;
+            until(app, "permission update", |a| {
+                a.admin.tools.pending.is_none()
+            });
+            assert!(app.admin.tools.error.is_empty());
+        };
+        let person = |a: &App| {
+            a.admin.tools.data["users"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|u| u["id"] == target)
+                .unwrap()
+                .clone()
+        };
+        fetch(&mut owner, None);
+        let before = person(&owner);
+        assert_eq!(before["exceptions"], json!({}));
+        let grant = !before["permissions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("use_voice"));
+        fetch(
+            &mut owner,
+            Some(Action::new(
+                "set-user-server-perm",
+                json!({"userId":target,"permission":"use_voice","allowed":grant}),
+            )),
+        );
+        fetch(&mut owner, None);
+        let after = person(&owner);
+        assert_eq!(after["exceptions"], json!({"use_voice":grant}));
+        assert_eq!(
+            after["permissions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("use_voice")),
+            grant
+        );
+        fetch(
+            &mut owner,
+            Some(Action::new(
+                "reset-user-server-perms",
+                json!({"userId":target}),
+            )),
+        );
+        fetch(&mut owner, None);
+        let reset = person(&owner);
+        assert_eq!(reset["exceptions"], json!({}));
+        assert_eq!(reset["permissions"], before["permissions"]);
     }
 }

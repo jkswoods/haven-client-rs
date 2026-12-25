@@ -38,10 +38,12 @@ Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreve
 Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Haven Native"; Filename: "{app}\haven-native.exe"; WorkingDir: "{app}"
+Name: "{userprograms}\Haven Native"; Filename: "{app}\haven-native.exe"; WorkingDir: "{app}"; AppUserModelID: "org.havenclient.native"; AppUserModelToastActivatorCLSID: "12FD0A2B-B6E5-4B1A-A789-27D8F5F3D627"
 Name: "{userdesktop}\Haven Native"; Filename: "{app}\haven-native.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{12FD0A2B-B6E5-4B1A-A789-27D8F5F3D627}\LocalServer32"; ValueType: string; ValueName: ""; ValueData: """{app}\haven-native.exe"" --notification-activate"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\CLSID\{{12FD0A2B-B6E5-4B1A-A789-27D8F5F3D627}"; Flags: uninsdeletekeyifempty
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Haven Native"; ValueData: """{app}\haven-native.exe"" --start-at-login"; Tasks: startatlogin; Flags: createvalueifdoesntexist; Check: OfferStartup
 
 [Run]

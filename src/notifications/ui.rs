@@ -5,6 +5,22 @@ impl Notifications {
     pub fn page(&mut self, ui: &mut eg::Ui, p: Palette, device: &str) {
         let before = self.prefs.clone();
         w::dialog::group(ui, p, |ui| {
+            w::dialog::switch(ui, p, &mut self.prefs.desktop, "Desktop alerts");
+            ui.colored_label(p.muted,"Show calls, DMs, mentions and replies while Haven is in the background. Names and messages stay private.");
+            if self.prefs.desktop {
+                w::dialog::switch(
+                    ui,
+                    p,
+                    &mut self.prefs.channel_alerts,
+                    "Include other channel messages",
+                );
+                if let Some(note) = super::alerts::status() {
+                    ui.colored_label(p.secondary, note);
+                }
+            }
+        });
+        ui.add_space(5.);
+        w::dialog::group(ui, p, |ui| {
             if w::dialog::switch(ui, p, &mut self.prefs.enabled, "Notification sounds").changed()
                 && !self.prefs.enabled
             {

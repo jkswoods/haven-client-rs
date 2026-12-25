@@ -17,8 +17,13 @@ use std::{
 
 const VOICE_HEIGHT: f32 = 27.;
 
+mod order;
+pub(crate) mod pins;
+pub(crate) use order::Personal;
+mod search;
 #[cfg(test)]
 mod tests;
+pub(crate) use search::Search;
 
 // Only keep the order and headings for the current filter and channel list.
 // Read unread counts, voice rosters and permissions from the current channel.
@@ -29,9 +34,10 @@ pub(crate) struct RoomIndex {
 }
 
 impl RoomIndex {
-    fn update(&mut self, channels: &[Value], query: &str) {
+    fn update(&mut self, channels: &[Value], prefs: &Personal, query: &str) {
         if self.query.as_deref() != Some(query) {
             self.groups = room_groups(channels, &query.to_lowercase());
+            prefs.apply(channels, &mut self.groups);
             self.query = Some(query.to_owned());
         }
     }
@@ -67,10 +73,7 @@ fn room_groups(channels: &[Value], query: &str) -> Vec<RoomGroup> {
             direct.channels.push(index);
             continue;
         }
-        let name = ch["category"]
-            .as_str()
-            .filter(|name| !name.is_empty())
-            .unwrap_or("Channels");
+        let name = s(ch, "category");
         let group = *categories.entry(name).or_insert_with(|| {
             groups.push(RoomGroup::new(false, name));
             groups.len() - 1
@@ -97,6 +100,8 @@ fn room_icon(c: &Value) -> char {
         i::AT_SIGN
     } else if flag(c, "is_private") {
         i::LOCK_KEYHOLE
+    } else if flag(c, "is_calendar") {
+        i::CALENDAR
     } else if flag(c, "is_forum") {
         i::MESSAGES_SQUARE
     } else if c["text_enabled"] == 0 {
@@ -137,7 +142,7 @@ pub fn counter(ui: &eg::Ui, at: eg::Pos2, count: u64, fg: C, bg: C) -> f32 {
 }
 impl App {
     pub fn cycle_room(&mut self, forward: bool, unread_only: bool) {
-        self.nav.rooms.update(&self.channels, "");
+        self.nav.rooms.update(&self.channels, &self.personal, "");
         let list = self
             .nav
             .rooms
@@ -178,6 +183,7 @@ impl App {
         ch: &Value,
         compact: bool,
         rect: eg::Rect,
+        choice: &mut Option<(String, order::Change)>,
     ) -> bool {
         if self.nav.reveal_room && self.active["code"] == ch["code"] {
             ui.scroll_to_rect(rect, None);
@@ -261,6 +267,15 @@ impl App {
             );
             right.x -= 21.;
         }
+        for (show, icon) in [
+            (self.personal.pinned(ch), i::PIN),
+            (self.room_quiet(ch), i::BELL_OFF),
+        ] {
+            if show {
+                w::icon(ui.painter(), right - eg::vec2(7., 0.), icon, 13., p.muted);
+                right.x -= 18.;
+            }
+        }
         let mut text = rect;
         text.min.x = mark.x + if dm { 21. } else { 17. };
         text.max.x = right.x;
@@ -279,11 +294,17 @@ impl App {
                     open = true;
                     ui.close();
                 }
-                if w::hand(ui.button(if dm { "Copy name" } else { "Copy channel name" })).clicked()
+                if w::hand(ui.button(if dm {
+                    self.prefs.language.tr("Copy name")
+                } else {
+                    self.prefs.language.tr("Copy channel name")
+                }))
+                .clicked()
                 {
                     ui.ctx().copy_text(room_name(ch).to_owned());
                     ui.close();
                 }
+                self.arrange_menu(ui, ch, choice);
             });
         }
         let tip = s(ch, "topic");
@@ -372,7 +393,7 @@ impl App {
                 );
                 area.max.x -= 42.;
                 let live = ui.interact(badge.expand(2.), r.id.with("live"), eg::Sense::click());
-                let selected = call.is_some_and(|c| c.screen.watching() == Some(uid));
+                let selected = call.is_some_and(|c| c.screen.watching_screen(uid));
                 let color = if selected { p.accent } else { p.danger };
                 ui.painter().rect_filled(
                     badge,
@@ -428,12 +449,12 @@ impl App {
                 r.context_menu(|ui| {
                     if id.is_some_and(|uid| uid > 0)
                         && !self.prefs.streamer
-                        && w::hand(ui.button("View profile")).clicked()
+                        && w::hand(ui.button(self.prefs.language.tr("View profile"))).clicked()
                     {
                         chosen = id.map(|uid| (uid, rect));
                         ui.close();
                     }
-                    if w::hand(ui.button("Copy name")).clicked() {
+                    if w::hand(ui.button(self.prefs.language.tr("Copy name"))).clicked() {
                         ui.ctx().copy_text(display(user).to_owned());
                         ui.close();
                     }
@@ -470,9 +491,19 @@ impl App {
     }
     fn room_list(&mut self, ui: &mut eg::Ui, p: Palette, layout: Layout) {
         let split = matches!(layout, Layout::Tabs | Layout::Focus | Layout::Slate);
-        if split {
+        let guest = self.guest();
+        if guest {
+            self.nav.selected = 0;
+        }
+        if split && !guest {
             ui.horizontal(|ui| {
-                for (index, label) in ["Channels", "Messages"].iter().enumerate() {
+                for (index, label) in [
+                    self.prefs.language.tr("Channels"),
+                    self.prefs.language.tr("Messages"),
+                ]
+                .iter()
+                .enumerate()
+                {
                     w::hand(ui.selectable_value(&mut self.nav.selected, index as u8, *label));
                 }
             });
@@ -481,11 +512,20 @@ impl App {
             ui.spacing_mut().item_spacing.x = 4.;
             ui.edit(
                 eg::TextEdit::singleline(&mut self.search)
-                    .desired_width(ui.available_width() - 52.)
-                    .hint_text("Find a channel")
+                    .desired_width(ui.available_width() - if guest { 20. } else { 52. })
+                    .hint_text(self.prefs.language.tr("Find a channel"))
                     .margin(eg::Margin::symmetric(8, 7)),
             );
-            let r = w::tool(ui, p, i::PLUS, "Join or create a channel", false);
+            if guest {
+                return;
+            }
+            let r = w::tool(
+                ui,
+                p,
+                i::PLUS,
+                self.prefs.language.tr("Join or create a channel"),
+                false,
+            );
             let popup = r.id.with("channel-menu");
             if r.clicked() {
                 eg::Popup::toggle_id(ui.ctx(), popup)
@@ -498,28 +538,41 @@ impl App {
                 .close_behavior(eg::PopupCloseBehavior::CloseOnClick)
                 .show(|ui| {
                     ui.set_min_width(165.);
-                    if ui.button("Join by code").clicked() {
+                    if ui.button(self.prefs.language.tr("Join by code")).clicked() {
                         self.nav.add = Some(false);
                         self.nav.extra.clear()
                     }
-                    if ui.button("Create channel").clicked() {
+                    if ui
+                        .button(self.prefs.language.tr("Create channel"))
+                        .clicked()
+                    {
                         self.nav.add = Some(true);
                         self.nav.extra.clear()
                     }
-                    if ui.button("New message").clicked() {
+                    if self.group_enabled()
+                        && w::hand(ui.button(self.prefs.language.tr("New group message"))).clicked()
+                    {
+                        self.open_group_menu(false, false);
+                    }
+                    if w::hand(ui.button(self.prefs.language.tr("New message"))).clicked() {
                         self.profiles.new_dm = true;
                         self.profiles.find.clear();
                     }
-                    if ui.button("Refresh channels").clicked() {
+                    if ui
+                        .button(self.prefs.language.tr("Refresh channels"))
+                        .clicked()
+                    {
                         self.emit("get-channels", json!({}));
                     }
                 });
         });
         let mut pick = None;
         let mut profile = None;
+        self.group_button(ui, p);
         let mut watch = None;
+        let mut choice = None;
         let query = self.search.trim();
-        self.nav.rooms.update(&self.channels, query);
+        self.nav.rooms.update(&self.channels, &self.personal, query);
         let filtering = !query.is_empty();
         let width = ui.available_width();
         eg::ScrollArea::vertical()
@@ -534,7 +587,7 @@ impl App {
                 let mut header = None;
                 for group in &self.nav.rooms.groups {
                     let dm = group.dm;
-                    if split && dm != (self.nav.selected == 1) {
+                    if guest && dm || split && dm != (self.nav.selected == 1) {
                         continue;
                     }
                     let key = &group.key;
@@ -568,7 +621,14 @@ impl App {
                             );
                             let mut area = rect;
                             area.min.x += 20.;
-                            room_label(ui, area, &group.label, 11., fg, true);
+                            let label = if dm {
+                                self.prefs.language.tr("DIRECT MESSAGES")
+                            } else if group.label.is_empty() {
+                                self.prefs.language.tr("CHANNELS")
+                            } else {
+                                group.label.as_str()
+                            };
+                            room_label(ui, area, label, 11., fg, true);
                             if w::hand(r).clicked() && !self.nav.collapsed.remove(key) {
                                 self.nav.collapsed.insert(key.clone());
                             }
@@ -577,7 +637,7 @@ impl App {
                                     ui,
                                     p,
                                     i::PLUS,
-                                    "New direct message",
+                                    self.prefs.language.tr("New direct message"),
                                     false,
                                     25.,
                                     16.,
@@ -601,7 +661,9 @@ impl App {
                         && w::hand(
                             ui.add(
                                 eg::Button::new(
-                                    R::new("Start a conversation").size(13.).color(p.muted),
+                                    R::new(self.prefs.language.tr("Start a conversation"))
+                                        .size(13.)
+                                        .color(p.muted),
                                 )
                                 .frame(false),
                             ),
@@ -645,7 +707,7 @@ impl App {
                             eg::pos2(area.left(), top),
                             eg::vec2(area.width(), height),
                         );
-                        if self.room_button(ui, p, ch, compact, room) {
+                        if self.room_button(ui, p, ch, compact, room, &mut choice) {
                             pick = Some(ch.clone())
                         }
                         if let Some(id) = self.room_voice(ui, p, ch, room, &mut watch) {
@@ -657,16 +719,15 @@ impl App {
                     }
                 }
                 if !any && filtering {
-                    ui.colored_label(p.muted, "No matching channels");
+                    ui.colored_label(p.muted, self.prefs.language.tr("No matching channels"));
                 }
             });
         self.nav.reveal_room = false;
+        if let Some((code, action)) = choice {
+            self.change_room(&code, action);
+        }
         if let (Some(id), Some(c)) = (watch, &mut self.call) {
-            if c.screen.watching() == Some(id) {
-                c.screen.unwatch();
-            } else {
-                c.screen.watch(id, ui.ctx());
-            }
+            c.screen.toggle_screen(id, ui.ctx());
             self.nav.narrow = false;
         } else if let Some(c) = pick {
             self.select(c)
@@ -680,7 +741,7 @@ impl App {
         let Some(c) = self.call.as_ref() else { return };
         let elapsed = c.start.elapsed().as_secs();
         let joined = c.joined();
-        let fault = c.audio.unavailable();
+        let fault = c.audio.unavailable() || c.push_mute.failed;
         let mut devices = false;
         let fg = if fault { p.danger } else { p.success };
         let mut leave = false;
@@ -689,11 +750,15 @@ impl App {
             ui.spacing_mut().item_spacing.x = 5.;
             ui.label(w::glyph(i::AUDIO_LINES, 17., fg));
             let label = if !joined {
-                "Joining voice…"
+                self.prefs.language.tr("Joining voice…")
+            } else if c.push_mute.failed {
+                self.prefs.language.tr("Mute key offline")
             } else if fault {
-                "Check devices"
+                self.prefs.language.tr("Check devices")
+            } else if c.audio.push_mute.held() {
+                self.prefs.language.tr("Push to mute")
             } else {
-                "Voice connected"
+                self.prefs.language.tr("Voice connected")
             };
             if fault {
                 devices = w::hand(ui.link(bold(label, 13.).color(fg))).clicked();
@@ -707,7 +772,7 @@ impl App {
                     ui,
                     p,
                     i::PHONE_OFF,
-                    "Disconnect voice",
+                    self.prefs.language.tr("Disconnect voice"),
                     false,
                     26.,
                     16.,
@@ -720,9 +785,9 @@ impl App {
                         p,
                         i::PANELS_TOP_LEFT,
                         if c.panel.pinned() {
-                            "Hide floating controls"
+                            self.prefs.language.tr("Hide floating controls")
                         } else {
-                            "Pop out call controls"
+                            self.prefs.language.tr("Pop out call controls")
                         },
                         c.panel.pinned(),
                         26.,
@@ -743,11 +808,11 @@ impl App {
                         .corner_radius(6),
                 );
                 show_effects = w::hand(action)
-                    .on_hover_text("Change or turn off voice effect")
+                    .on_hover_text(self.prefs.language.tr("Change or turn off voice effect"))
                     .clicked();
             }
             if c.audio.clipping() {
-                ui.label(bold("Clips on", 12.).color(p.accent))
+                ui.label(bold(self.prefs.language.tr("Clips on"), 12.).color(p.accent))
                     .on_hover_text(
                     "Buffering incoming audio locally. Use More call actions to stop and clear it.",
                 );
@@ -775,7 +840,7 @@ impl App {
         }
         if self.devices.global_talk() {
             if !self.devices.talk_note.is_empty() {
-                if w::hand(ui.link("Push-to-talk key unavailable"))
+                if w::hand(ui.link(self.prefs.language.tr("Push-to-talk key unavailable")))
                     .on_hover_text(&self.devices.talk_note)
                     .clicked()
                 {
@@ -870,7 +935,7 @@ impl App {
                 false,
             );
             open = w::hand(r)
-                .on_hover_text("Profile and status")
+                .on_hover_text(self.prefs.language.tr("Profile and status"))
                 .clicked()
                 .then_some(rect);
             let call = self.call.as_ref();
@@ -880,12 +945,12 @@ impl App {
             let deaf = call.is_some_and(|c| c.audio.deaf.load(Relaxed));
             let fault = call.is_some_and(|c| c.audio.unavailable());
             let title = match (call.is_some(), mute, deaf) {
-                _ if fault => "Check audio devices",
-                (true, _, true) => "Undeafen to use the microphone",
-                (true, true, _) => "Unmute",
-                (true, false, _) => "Mute",
-                (false, true, _) => "Join with microphone on",
-                (false, false, _) => "Join muted",
+                _ if fault => self.prefs.language.tr("Check audio devices"),
+                (true, _, true) => self.prefs.language.tr("Undeafen to use the microphone"),
+                (true, true, _) => self.prefs.language.tr("Unmute"),
+                (true, false, _) => self.prefs.language.tr("Mute"),
+                (false, true, _) => self.prefs.language.tr("Join with microphone on"),
+                (false, false, _) => self.prefs.language.tr("Join muted"),
             };
             let mic = w::tool_at(
                 ui,
@@ -897,7 +962,7 @@ impl App {
                 17.,
                 if mute || deaf { p.danger } else { p.secondary },
             )
-            .on_hover_text("Right-click for the voice changer");
+            .on_hover_text(self.prefs.language.tr("Right-click for the voice changer"));
             let show_effects = self.devices.effect_menu(&mic, p, call);
             if let Some(c) = call {
                 if mic.clicked() && !deaf && !fault {
@@ -911,7 +976,11 @@ impl App {
                     } else {
                         i::HEADPHONES
                     },
-                    if deaf { "Undeafen" } else { "Deafen" },
+                    if deaf {
+                        self.prefs.language.tr("Undeafen")
+                    } else {
+                        self.prefs.language.tr("Deafen")
+                    },
                     false,
                     28.,
                     17.,
@@ -930,7 +999,7 @@ impl App {
                     ui,
                     p,
                     i::HEADPHONES,
-                    "Voice settings",
+                    self.prefs.language.tr("Voice settings"),
                     false,
                     28.,
                     17.,
@@ -949,7 +1018,18 @@ impl App {
                 self.open_voice_effects();
                 self.nav.narrow = false;
             }
-            if w::tool_at(ui, p, i::SETTINGS, "Settings", false, 28., 17., p.secondary).clicked() {
+            if w::tool_at(
+                ui,
+                p,
+                i::SETTINGS,
+                self.prefs.language.tr("Settings"),
+                false,
+                28.,
+                17.,
+                p.secondary,
+            )
+            .clicked()
+            {
                 self.nav.settings = true;
                 self.nav.narrow = false;
             }
@@ -1012,27 +1092,42 @@ impl App {
                 ui.set_min_width(180.);
                 ui.label(bold(preview(server, 30), 14.));
                 ui.separator();
-                if ui.button("Themes and plugins").clicked() {
+                self.server_quiet_menu(ui);
+                if ui
+                    .button(self.prefs.language.tr("Themes and plugins"))
+                    .clicked()
+                {
                     self.addons.open = true;
                     self.nav.narrow = false;
                 }
-                if self.can_admin() && w::hand(ui.button("Server settings")).clicked() {
+                if self.can_admin()
+                    && w::hand(ui.button(self.prefs.language.tr("Server settings"))).clicked()
+                {
                     self.nav.manage = true;
                     ui.close();
                 }
-                if ui.button("Voice settings").clicked() {
+                if ui
+                    .button(self.prefs.language.tr("Voice settings"))
+                    .clicked()
+                {
                     self.open_voice();
                     self.nav.narrow = false;
                 }
-                if ui.button("Settings").clicked() {
+                if ui.button(self.prefs.language.tr("Settings")).clicked() {
                     self.nav.settings = true;
                     self.nav.narrow = false;
                 }
-                if ui.button("Copy server address").clicked() {
+                if ui
+                    .button(self.prefs.language.tr("Copy server address"))
+                    .clicked()
+                {
                     ui.ctx().copy_text(self.host.clone())
                 }
                 ui.separator();
-                if ui.button(R::new("Sign out…").color(p.danger)).clicked() {
+                if ui
+                    .button(R::new(self.prefs.language.tr("Sign out…")).color(p.danger))
+                    .clicked()
+                {
                     self.nav.signout = true;
                     self.nav.narrow = false;
                 }
@@ -1049,39 +1144,73 @@ impl App {
     fn right_panel(&mut self, ui: &mut eg::Ui, p: Palette) {
         let mut jump = None;
         let mut user = None;
+        let mut pop = false;
         eg::ScrollArea::vertical()
             .id_salt(("people", self.session_id))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if let Some(pins) = &self.nav.pins {
-                    ui.label(bold("Pinned messages", 16.));
+                    ui.horizontal(|ui| {
+                        ui.label(bold(self.prefs.language.tr("Pinned messages"), 16.));
+                        if self.movable_pins() {
+                            pop = w::tool(
+                                ui,
+                                p,
+                                i::MAXIMIZE_2,
+                                self.prefs.language.tr("Pop out pins"),
+                                false,
+                            )
+                            .clicked();
+                        }
+                    });
                     ui.separator();
                     if pins.is_empty() {
-                        ui.colored_label(p.muted, "No pins in this channel.");
+                        ui.colored_label(
+                            p.muted,
+                            self.prefs.language.tr("No pins in this channel."),
+                        );
                     }
                     for pin in pins {
+                        let unchecked = flag(pin, "_unchecked_preview");
+                        let text = crate::messages::sensitivity::summary(pin);
                         ui.label(
                             bold(s(pin, "username"), 13.)
                                 .color(self.name_color(&pin["user_id"], p)),
                         );
                         if w::hand(
                             ui.add(
-                                eg::Label::new(preview(dm::readable(pin), 145))
-                                    .wrap()
-                                    .selectable(false)
-                                    .sense(eg::Sense::click()),
+                                eg::Label::new(if unchecked {
+                                    self.prefs.language.tr("Open the original message")
+                                } else {
+                                    &text
+                                })
+                                .wrap()
+                                .selectable(false)
+                                .sense(eg::Sense::click()),
                             ),
                         )
                         .clicked()
                         {
                             jump = pin["id"].as_i64();
                         }
+                        if unchecked && crate::inbox::valid(pin) && !self.prefs.streamer {
+                            ui.push_id(pin["id"].as_i64(), |ui| {
+                                crate::messages::sensitivity::peek(ui, &text)
+                            });
+                        }
                         ui.separator();
                     }
                 } else {
+                    if self.manage_group(ui) {
+                        self.nav.member_drawer = false;
+                        return;
+                    }
                     user = self.member_list(ui, p);
                 }
             });
+        if pop {
+            self.pop_pins();
+        }
         if let Some(id) = jump {
             self.nav.pins = None;
             self.history(None, Some(id));
@@ -1093,10 +1222,7 @@ impl App {
 
     fn header(&mut self, ui: &mut eg::Ui, p: Palette, narrow: bool, members: bool, room: bool) {
         let dm = flag(&self.active, "is_dm");
-        let voice_ok = self.retry.is_none()
-            && self.active["code"].is_string()
-            && self.active["voice_enabled"] != 0
-            && self.active["voice_enabled"] != false;
+        let voice_ok = self.voice_enabled();
         let voice = self.call.is_some();
         let compact_call = if narrow || self.nav.folded {
             crate::call_ui::CallMenu::for_app(self).filter(|menu| menu.available())
@@ -1127,9 +1253,9 @@ impl App {
                 p,
                 if narrow { i::MENU } else { i::PANEL_LEFT },
                 if narrow {
-                    "Browse channels"
+                    self.prefs.language.tr("Browse channels")
                 } else {
-                    "Toggle sidebar"
+                    self.prefs.language.tr("Toggle sidebar")
                 },
                 false,
             )
@@ -1167,7 +1293,7 @@ impl App {
                 },
             );
             let name = if self.active.is_null() {
-                "Welcome to Haven"
+                self.prefs.language.tr("Welcome to Haven")
             } else {
                 room_name(&self.active)
             };
@@ -1211,7 +1337,7 @@ impl App {
             room_label(ui, label, name, 16., p.text, true);
             if dm {
                 if let Some(id) = self.active["dm_target"]["id"].as_i64() {
-                    if w::hand(r).on_hover_text("View profile").clicked() {
+                    if w::hand(r).on_hover_text(self.prefs.language.tr("View profile")).clicked() {
                         self.profile_at(id, rect)
                     }
                 }
@@ -1220,13 +1346,15 @@ impl App {
             }
             ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
-                if show_find && !tight {
+                if flag(&self.active, "is_calendar") {
+                    ui.label(w::glyph(i::CALENDAR, 16., p.secondary));
+                } else if show_find && !tight {
                     self.find_messages(ui, find_w, find_key);
                 } else if w::tool(
                     ui,
                     p,
                     i::SEARCH,
-                    &format!("Search messages   {}", w::shortcut("F")),
+                    &format!("{}   {}", self.prefs.language.tr("Search messages"), w::shortcut("F")),
                     self.nav.find,
                 )
                 .clicked()
@@ -1240,7 +1368,7 @@ impl App {
                         p,
                         i::INBOX,
                         &format!(
-                            "Inbox, saved messages and reminders   {}",
+                            "{}   {}", self.prefs.language.tr("Inbox, saved messages and reminders"),
                             w::shortcut("Shift + U")
                         ),
                         self.inbox.open(),
@@ -1264,7 +1392,7 @@ impl App {
                         ui,
                         p,
                         i::IMAGES,
-                        &format!("Shared media   {}", w::shortcut("Shift + G")),
+                        &format!("{}   {}", self.prefs.language.tr("Shared media"), w::shortcut("Shift + G")),
                         self.media.browser.is_some(),
                     )
                     .clicked()
@@ -1272,7 +1400,7 @@ impl App {
                     self.browse_shared_media(None);
                 }
                 let count = self.online();
-                let hint = format!("Members  ·  {count} online");
+                let hint = format!("{}  ·  {count} {}",self.prefs.language.tr("Members"),self.prefs.language.tr("online"));
                 if w::tool(ui, p, i::USERS, &hint, members && self.nav.pins.is_none()).clicked() {
                     if room {
                         self.nav.members = Some(!members || self.nav.pins.is_some());
@@ -1281,7 +1409,7 @@ impl App {
                     }
                     self.nav.pins = None;
                 }
-                let pin = w::tool(ui, p, i::PIN, "Pinned messages", self.nav.pins.is_some());
+                let pin = w::tool(ui, p, i::PIN, self.prefs.language.tr("Pinned messages"), self.nav.pins.is_some());
                 self.nav.motion.paint_pin(ui.ctx(), pin.rect.center(), p);
                 if pin.clicked() {
                     self.nav.member_drawer = false;
@@ -1297,7 +1425,7 @@ impl App {
                         ui,
                         p,
                         i::LOCK_KEYHOLE,
-                        "Encryption and verification",
+                        self.prefs.language.tr("Encryption and verification"),
                         self.dm.open,
                     )
                     .clicked()
@@ -1319,7 +1447,7 @@ impl App {
                         ui,
                         p,
                         i::PHONE_OFF,
-                        "Leave voice",
+                        self.prefs.language.tr("Leave voice"),
                         false,
                         30.,
                         18.,
@@ -1331,11 +1459,11 @@ impl App {
                     }
                 } else if voice_ok {
                     let tip = if self.nav.other_voice {
-                        "Already in voice on another server"
+                        self.prefs.language.tr("Already in voice on another server")
                     } else {
-                        "Join voice"
+                        self.prefs.language.tr("Join voice · Right-click for server relay")
                     };
-                    if w::tool_at(
+                    let join=w::tool_at(
                         ui,
                         p,
                         i::PHONE_CALL,
@@ -1348,59 +1476,36 @@ impl App {
                         } else {
                             p.success
                         },
-                    )
-                    .clicked()
-                    {
-                        self.join_voice()
+                    );
+                    if join.clicked(){self.join_voice()}
+                    if !self.nav.other_voice {
+                        join.context_menu(|ui|{
+                            ui.set_max_width(248.);
+                            ui.label(bold(self.prefs.language.tr("Large calls"),14.));
+                            ui.label(self.prefs.language.tr("Allow this server to forward your voice and any video you choose to share for this call. Use only with servers you trust."));
+                            ui.small(self.prefs.language.tr("Standard connections still apply for older callers or if this room doesn’t use a relay."));
+                            ui.add_space(6.);
+                            if w::hand(ui.button(self.prefs.language.tr("Join with server relay"))).clicked(){
+                                ui.close();
+                                self.join_call(true);
+                            }
+                        });
                     }
                 }
             });
         });
-        if ui.available_width() < 470. && (self.nav.find || !self.filter.is_empty()) {
+        if !flag(&self.active, "is_calendar")
+            && ui.available_width() < 470.
+            && (self.nav.find || !self.filter.is_empty())
+        {
             ui.horizontal(|ui| {
                 self.find_messages(ui, ui.available_width() - 8., find_key);
             });
         }
     }
-    fn find_messages(&mut self, ui: &mut eg::Ui, width: f32, focus: bool) {
-        let find = ui.edit(
-            eg::TextEdit::singleline(&mut self.filter)
-                .id_salt(("find", self.session_id))
-                .desired_width(width - 14.)
-                .hint_text("Search")
-                .margin(eg::Margin::symmetric(7, 6)),
-        );
-        if std::mem::take(&mut self.nav.focus_find) || focus {
-            find.request_focus()
-        }
-        if find.changed() {
-            self.nav.lookup = None;
-            self.nav.input_time = Some(Instant::now());
-            self.nav.lookup_token += 1;
-        }
-        if (find.lost_focus() || find.has_focus()) && ui.input(|i| i.key_pressed(eg::Key::Escape)) {
-            self.filter.clear();
-            self.nav.input_time = None;
-            self.nav.lookup = None;
-            self.nav.find = false;
-        }
-        if !self.filter.is_empty()
-            && !flag(&self.active, "is_dm")
-            && !flag(&self.active, "is_group")
-            && !flag(&self.active, "encrypted")
-            && !flag(&self.active, "e2e_enabled")
-            && self
-                .nav
-                .input_time
-                .is_some_and(|t| t.elapsed() > Duration::from_millis(430))
-        {
-            self.nav.input_time = None;
-            self.emit("search-messages",json!({"query":format!("{} in:#{}",self.filter,s(&self.active,"code")),"token":self.nav.lookup_token}));
-        }
-    }
     pub fn chat(&mut self, root: &mut eg::Ui) {
         let ctx = &root.ctx().clone();
-        let p = self.addons.palette;
+        let p = self.colors();
         let layout = self.addons.layout;
         let available = root.available_width();
         let narrow = available < 722.;
@@ -1447,7 +1552,8 @@ impl App {
             .show_inside(root, |ui| {
                 self.header(ui, p, narrow, members, room);
             });
-        if (members || self.nav.pins.is_some()) && room {
+        let thread = self.thread_panel(root, p);
+        if !thread && (members || self.nav.pins.is_some()) && room {
             eg::Panel::right("context")
                 .exact_size(223.)
                 .resizable(false)
@@ -1459,7 +1565,11 @@ impl App {
                 .show_inside(root, |ui| self.right_panel(ui, p));
         }
         self.screen_panel(root, p);
-        self.message_area(root, p, layout);
+        if flag(&self.active, "is_calendar") {
+            self.calendar_area(root, p);
+        } else {
+            self.message_area(root, p, layout);
+        }
         if narrow && self.nav.narrow {
             let r = eg::Modal::new("rooms-drawer".into())
                 .frame(
@@ -1493,12 +1603,14 @@ impl App {
                             if self.nav.pins.is_some() {
                                 "Pins"
                             } else {
-                                "Members"
+                                self.prefs.language.tr("Members")
                             },
                             18.,
                         ));
                         ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                            if w::tool(ui, p, i::X, "Close", false).clicked() {
+                            if w::tool(ui, p, i::X, self.prefs.language.tr("Close"), false)
+                                .clicked()
+                            {
                                 self.nav.member_drawer = false;
                                 self.nav.pins = None;
                             }
@@ -1511,7 +1623,10 @@ impl App {
                 self.nav.pins = None;
             }
         }
+        self.pinned_window(ctx, p);
         self.dialogs(ctx, p);
+        self.group_dialog(ctx, p);
+        self.bot_dialog(ctx, p);
     }
 }
 

@@ -199,6 +199,91 @@ async function haven() {
   });
   const voice = new VoiceManager(socket);
   voice.localUserId = auth.id;
+  // These are the streams routed by stock VoiceManager. Let Chrome actually
+  // play the pictures so that an ontrack event with a blank video fails.
+  const displays = new Map();
+  function attach(kind, stream) {
+    const last = displays.get(kind);
+    const track = stream?.getVideoTracks()[0];
+    if (last?.srcObject?.getVideoTracks()[0] === track && track) return;
+    if (last) {
+      last.srcObject = null;
+      last.remove();
+      displays.delete(kind);
+    }
+    if (!track) return;
+    const view = document.body.appendChild(document.createElement("video"));
+    view.muted = true;
+    view.autoplay = true;
+    view.srcObject = new MediaStream([track]);
+    displays.set(kind, view);
+  }
+  voice.onScreenStream = (id, stream) => attach("game", stream);
+  voice.onWebcamStream = (id, stream) => attach("camera", stream);
+  function audible(id) {
+    const analyser = voice.analysers.get(id)?.analyser;
+    if (!analyser) return false;
+    const pcm = new Float32Array(analyser.fftSize);
+    analyser.getFloatTimeDomainData(pcm);
+    return pcm.some(x => Math.abs(x) > 0.005);
+  }
+  let watching;
+  async function checkNative(phase) {
+    const game = phase === "check-both" || phase === "check-game";
+    const camera = phase === "check-both" || phase === "check-camera";
+    const identity = view => view.srcObject.getVideoTracks()[0].id;
+    // mediasoup assigns new track IDs at the relay. Use the source
+    // attached by Haven's relay session to check what Chrome played.
+    const consumers = () => Array.from(voice._relay?.consumers.values() ?? []);
+    const consumer = source => consumers().find(c => c.source === source)?.consumer;
+    const frames = view => view.getVideoPlaybackQuality().totalVideoFrames;
+    const initial = new Map(Array.from(displays, ([key, view]) => [key, [view, frames(view)]]));
+    function playing(kind, streamId, want) {
+      const view = displays.get(kind);
+      if (!want) return !view && !streamId;
+      const target = auth.relay ? consumer(kind === "game" ? "screen" : "webcam")?.track.id : "video-" + streamId;
+      if (!streamId || !view || identity(view) !== target) return false;
+      const [previous, count] = initial.get(kind) ?? [null, 0];
+      return view.videoWidth > 0 && frames(view) > (view === previous ? count : 0) + 2;
+    }
+    let progress = {};
+    for (let i = 0; i < 110; ++i) {
+      await new Promise(resolve => setTimeout(resolve, 80));
+      const id = auth.relay ? consumers().find(c => c.source === "mic")?.userId : voice.peers.keys().next().value;
+      if (!id) continue;
+      const gameId = voice.screenStreamIds.get(id);
+      const cameraId = voice.webcamStreamIds.get(id);
+      if (game && gameId && watching !== gameId) {
+        // Haven's app sends this on opening a tile. VoiceManager alone
+        // cannot start the server's paused screen consumer.
+        socket.emit("stream-watch", { code: voice.currentChannel, sharerId: id });
+        watching = gameId;
+      }
+      const screen = document.getElementById("voice-audio-screen-" + id)?.srcObject;
+      const incoming = document.getElementById("voice-audio-" + id)?.srcObject;
+      const packets = new Map();
+      const audioSource = auth.relay ? consumer("screen-audio") : voice.peers.get(id).connection;
+      if (audioSource && game) {
+        (await audioSource.getStats()).forEach(s => {
+          if (s.type === "inbound-rtp") packets.set(s.trackIdentifier, s);
+        });
+      }
+      const gameAudio = screen?.getAudioTracks()[0]?.id;
+      const mic = incoming?.getAudioTracks();
+      progress = {
+        // Chrome may choose a different track ID for an existing transceiver.
+        // Check what actually made it to Haven's voice mixer.
+        microphone: mic?.length === 1 && mic[0].id !== gameAudio && audible(id),
+        soundtrack: game ? gameAudio === (auth.relay ? audioSource?.track.id : "audio-" + gameId)
+          && packets.get(gameAudio)?.packetsReceived >= 5 : !screen,
+        game: playing("game", gameId, game),
+        camera: playing("camera", cameraId, camera),
+      };
+      if (i >= 2 && Object.values(progress).every(Boolean)) return;
+    }
+    throw new Error("Native track check " + phase + " " + JSON.stringify(progress));
+  }
+
   socket.emit("get-channels");
   const room = (await channels).find(c => !c.is_dm && c.voice_enabled !== 0);
   socket.emit("enter-channel", { code: room.code });
@@ -207,25 +292,20 @@ async function haven() {
   if (voice.rtcConfig.iceServers.length) throw new Error("External ICE enabled");
   if (!(await voice.join(room.code))) throw new Error("Browser join rejected");
   if (voice.isMuted) throw new Error("Synthetic microphone started muted");
-  await joined;
+  const handshake = await joined;
+  if (auth.relay && handshake.transport !== "relay") throw new Error("Expected the server relay");
   const report = name => fetch(location.pathname, {
     method: "POST", body: JSON.stringify([name, {}])
   });
   await report("joined");
   for (;;) {
     const [action] = await next();
+    if (auth.relay && voice.peers.size !== 0) throw new Error("Unexpected direct peer");
     if (action === "check-two-mics") {
       // Verify incoming audio from both native callers, including the late
       // joiner whose first answer was dropped by the test harness.
       const ids = Array.from(voice.peers.keys());
       if (ids.length !== 2) throw new Error("Expected two native participants");
-      function audible(id) {
-        const analyser = voice.analysers.get(id)?.analyser;
-        if (!analyser) return false;
-        const pcm = new Float32Array(analyser.fftSize);
-        analyser.getFloatTimeDomainData(pcm);
-        return pcm.some(x => Math.abs(x) > 0.005);
-      }
       let heard = 0;
       for (let i = 0; i < 50 && heard < 3; i++) {
         await new Promise(resolve => setTimeout(resolve, 50));
@@ -233,6 +313,9 @@ async function haven() {
       }
       if (heard < 3) throw new Error("Missing native microphone audio");
       await report("two-mics");
+    } else if (["check-game", "check-both", "check-camera", "check-voice"].includes(action)) {
+      await checkNative(action);
+      await report(action);
     } else if (action === "share") {
       if (!(await voice.shareScreen())) throw new Error("Browser share rejected");
     } else if (action === "stop") {
@@ -254,6 +337,7 @@ const server = http.createServer(async (req, res) => {
   if (req.headers.host !== "127.0.0.1:" + server.address().port) return res.writeHead(403).end();
   res.setHeader("Cache-Control", "no-store");
   if (mode === "haven" && (req.url === "/js/voice.js" || req.url === "/api/ice-servers" ||
+      req.url === "/js/voice-relay.js" || /^\/js\/vendor\/mediasoup-client\.js(?:\?v=[0-9.]+)?$/.test(req.url) ||
       req.url.startsWith("/socket.io/"))) {
     // Keep the fixture same-origin without writing a file into Haven's web root.
     const port = Number(process.env.HAVEN_TEST_PORT);
@@ -271,7 +355,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.url === route && req.method === "GET") {
     res.setHeader("Content-Type", "text/html");
-    const scripts = mode === "haven" ? '<script src="/socket.io/socket.io.js"></script><script src="/js/voice.js"></script>' : '';
+    const scripts = mode === "haven" ? '<script src="/socket.io/socket.io.js"></script><script src="/js/voice-relay.js"></script><script src="/js/voice.js"></script>' : '';
     const test = mode === "haven" ? haven : call;
     return res.end('<!doctype html><body>' + scripts + '<script>(' + test.toString() +
       ')(' + JSON.stringify(mode) + ').catch(e => fetch(location.pathname, { method: "POST", body: JSON.stringify(["error", {name: e.name, message: e.message}]) }));</script>');
@@ -295,6 +379,7 @@ server.listen(0, "127.0.0.1", () => {
     : "google-chrome";
   const browser = spawn(chrome, [
     "--headless", "--no-first-run", "--disable-background-networking",
+    "--no-default-browser-check", "--use-mock-keychain", "--disable-sync",
     "--disable-component-update", "--disable-gpu", "--mute-audio",
     "--use-fake-device-for-media-stream", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
     "--autoplay-policy=no-user-gesture-required", "--allow-loopback-in-peer-connection",

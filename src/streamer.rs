@@ -15,17 +15,34 @@ impl App {
         crate::chat::public_channel(room, &self.channels)
     }
     pub(crate) fn set_preferences(&mut self, next: crate::preferences::Preferences) {
+        if next.streamer != self.prefs.streamer {
+            self.addons.dirty = true;
+        }
         if next.streamer && !self.prefs.streamer {
+            self.security.hide();
+            self.admin.reset();
+            self.selection = Default::default();
             self.inbox.close();
+            self.groups = Default::default();
+            self.floating_dm = None;
+            self.bots = Default::default();
+            self.role_choice = None;
+            self.messages.retain(|m| !crate::flag(m, "ephemeral"));
+            self.feed.changed();
+            self.receipts.close();
+            self.discussions.leave();
+            self.calendar.leave();
             self.picker.close();
             self.addons.open = false;
             self.nav.manage = false;
             self.nav.signout = false;
             self.nav.add = None;
+            self.nav.extra.clear();
             self.nav.narrow = false;
             self.nav.member_drawer = false;
             self.nav.lookup = None;
             self.nav.pins = None;
+            self.nav.floating_pins = None;
             self.nav.motion = Default::default();
             self.nav.edit = None;
             self.nav.delete = None;
@@ -36,6 +53,7 @@ impl App {
             self.nav.rooms = Default::default();
             self.media.close_viewers();
             self.dm.open = false;
+            self.stop_activity();
             self.profiles.card = None;
             self.profiles.new_dm = false;
             self.board.open = false;
@@ -48,10 +66,14 @@ impl App {
             self.outbox.pause_sends();
             if let Some(call) = &mut self.call {
                 call.screen.unwatch();
+                call.screen.stop_camera();
                 if call.screen.choosing() {
                     call.screen.stop();
                 }
             }
+        }
+        if self.prefs.streamer && !next.streamer && self.connected {
+            self.emit("get-group-invites", serde_json::json!({}));
         }
         self.prefs = next;
     }
@@ -175,8 +197,7 @@ impl App {
                                     call.screen.stop();
                                 }
                             } else if visible
-                                && self.active["voice_enabled"] != 0
-                                && self.active["voice_enabled"] != false
+                                && self.voice_enabled()
                                 && w::tool(ui, p, i::PHONE, "Join voice", false).clicked()
                             {
                                 self.join_voice();
@@ -325,6 +346,8 @@ mod tests {
         assert!(app.public_chat());
         for (key, flag) in [
             ("code_visibility", json!("private")),
+            ("role_gate", json!("{\"roles\":[1]}")),
+            ("roleGate", json!({"roles":[1]})),
             ("is_dm", json!(1)),
             ("is_group", json!(true)),
             ("e2e_enabled", json!(1)),

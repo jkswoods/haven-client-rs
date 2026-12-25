@@ -101,20 +101,39 @@ impl Outbox {
 
 impl App {
     pub fn dispatch_post(&mut self, payload: Value, content: String, file: Option<Arc<Pending>>) {
+        let after = if self.nav.current_slice {
+            None
+        } else {
+            self.messages.last().and_then(|m| m["id"].as_i64())
+        };
+        self.dispatch_to(
+            payload,
+            content,
+            file,
+            self.active["id"].as_i64(),
+            self.active["dm_target"]["id"].as_i64(),
+            after,
+        );
+    }
+    pub(crate) fn dispatch_to(
+        &mut self,
+        payload: Value,
+        content: String,
+        file: Option<Arc<Pending>>,
+        room: Option<i64>,
+        partner: Option<i64>,
+        after: Option<i64>,
+    ) {
         let mut post = Post {
             delivery: crate::composer::Delivery::from_payload(&payload),
             code: s(&payload, "code").into(),
-            room: self.active["id"].as_i64(),
-            partner: self.active["dm_target"]["id"].as_i64(),
+            room,
+            partner,
             reply: payload["replyTo"].as_i64(),
             fingerprint: fingerprint(s(&payload, "content")),
             content,
             file,
-            after: if self.nav.current_slice {
-                None
-            } else {
-                self.messages.last().and_then(|m| m["id"].as_i64())
-            },
+            after,
             at: Instant::now(),
             uncertain: false,
         };

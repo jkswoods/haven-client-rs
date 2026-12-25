@@ -28,8 +28,11 @@ pub(crate) fn region(ui: &mut eg::Ui, rect: eg::Rect, id: impl std::hash::Hash) 
 }
 
 pub(crate) fn done(ui: &mut eg::Ui, p: Palette) -> bool {
-    hand(ui.button(bold("Done", 14.).color(p.accent)))
-        .on_hover_text("Close · Esc")
+    done_in(ui, p, crate::language::Language::English)
+}
+pub(crate) fn done_in(ui: &mut eg::Ui, p: Palette, lang: crate::language::Language) -> bool {
+    hand(ui.button(bold(lang.tr("Done"), 14.).color(p.accent)))
+        .on_hover_text(format!("{} · Esc", lang.tr("Close")))
         .clicked()
 }
 

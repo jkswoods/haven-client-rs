@@ -156,6 +156,7 @@ impl Sample {
 pub(super) struct Panel {
     call: Option<Instant>,
     selected: Option<i64>,
+    forwarded: bool,
     metric: Metric,
     history: VecDeque<Sample>,
     pending: Option<Reading>,
@@ -249,7 +250,7 @@ impl Panel {
                 let id = member["id"].as_i64()?;
                 (own["id"] != id && member["isBot"] != true).then_some((id, member))
             })
-            .take(48)
+            .take(crate::voice::MAX_REMOTE_CALLERS)
             .collect();
         if peers.is_empty() {
             *self = Self::default();
@@ -274,9 +275,16 @@ impl Panel {
             });
         self.header(ui, p, &mut id, &peers);
         self.select(call.start, id);
+        self.forwarded = snap.forwarded.contains(&id);
+        if self.forwarded {
+            if self.metric == Metric::Latency {
+                self.metric = Metric::Loss;
+            }
+            ui.small("Via Haven relay · End-to-end latency unavailable");
+        }
         let second = call.start.elapsed().as_secs();
         let link = snap.links.get(&id).map_or("", String::as_str);
-        if interrupted(link) {
+        if self.forwarded || interrupted(link) {
             self.pending = None;
             self.latest = None;
         } else {
@@ -327,8 +335,12 @@ impl Panel {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.;
-                let width = (ui.available_width() - 10.) / 3.;
-                for metric in Metric::ALL {
+                let width = if self.forwarded {
+                    (ui.available_width() - 5.) / 2.
+                } else {
+                    (ui.available_width() - 10.) / 3.
+                };
+                for metric in Metric::ALL.into_iter().skip(usize::from(self.forwarded)) {
                     let value = current.value(metric);
                     let text = value.map_or_else(|| "—".to_string(), |v| metric.format(v));
                     let selected = self.metric == metric;

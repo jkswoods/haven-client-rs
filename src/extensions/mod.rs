@@ -1,4 +1,5 @@
 pub mod catalog;
+mod prompts;
 pub mod runtime;
 mod themes;
 mod ui;
@@ -54,6 +55,10 @@ pub struct Manager {
     scripts: BTreeMap<String, Process>,
     pub notice: String,
     pub draft: String,
+    draft_source: String,
+    room: Option<(i64, String)>,
+    scope: u64,
+    question: Option<prompts::Question>,
     ask: Option<String>,
     snapshot: Value,
     pub wake: crate::connection::Wake,
@@ -77,6 +82,8 @@ impl Manager {
     }
     fn refresh(&mut self) {
         self.scripts.clear();
+        self.invalidate();
+        self.snapshot = Value::Null;
         self.ask = None;
         self.layout = Layout::Standard;
         self.palette = Palette::default();
@@ -212,7 +219,7 @@ impl Manager {
         };
         let hash = digest(source);
         let first = json!({"name":item.file.trim_end_matches(".plugin.js"),"source":source,
-        "snapshot":self.snapshot,"data":self.prefs.data.get(key)});
+        "snapshot":self.snapshot,"scope":self.scope,"data":self.prefs.data.get(key)});
         match Process::start(first, self.wake.clone()) {
             Ok(proc) => {
                 self.scripts.insert(key.into(), proc);
@@ -288,7 +295,23 @@ impl Manager {
         for (key, proc) in &mut self.scripts {
             loop {
                 match proc.rx.try_recv() {
-                    Ok(result) => {
+                    Ok(reply) => {
+                        let result = reply.value;
+                        if result["data"].is_object() && result["data"].to_string().len() <= 65536 {
+                            self.prefs.data.insert(key.clone(), result["data"].clone());
+                            changed = true;
+                        }
+                        if reply.scope != self.scope {
+                            continue;
+                        }
+                        if reply.action && result["question"].is_object() {
+                            if self.question.is_none() && self.room.is_some() {
+                                self.question =
+                                    Some(prompts::Question::new(key, &result["question"]));
+                            } else {
+                                proc.send(json!({"scope":self.scope,"answer":false}));
+                            }
+                        }
                         proc.badges = result["badges"].clone();
                         proc.actions = result["actions"]
                             .as_array()
@@ -305,12 +328,9 @@ impl Manager {
                                 s(&result, "notice").chars().take(240).collect::<String>()
                             );
                         }
-                        if !s(&result, "draft").is_empty() {
+                        if self.room.is_some() && !s(&result, "draft").is_empty() {
+                            self.draft_source = key.clone();
                             self.draft = s(&result, "draft").chars().take(2000).collect();
-                        }
-                        if result["data"].is_object() && result["data"].to_string().len() <= 65536 {
-                            self.prefs.data.insert(key.clone(), result["data"].clone());
-                            changed = true;
                         }
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
@@ -322,7 +342,7 @@ impl Manager {
             }
         }
         for key in broken {
-            self.scripts.remove(&key);
+            self.forget_script(&key);
             self.prefs.enabled.remove(&key);
             changed = true;
             self.notice=format!("{} stopped. It uses an unsupported API, exceeded a runtime limit, or failed to load.",key.split(':').next_back().unwrap_or("Plugin"));
@@ -342,21 +362,48 @@ fn visible(c: &Value, channels: &[Value]) -> bool {
     c["code"].is_string() && crate::chat::public_channel(c, channels)
 }
 fn message(m: &Value) -> Value {
-    json!({"id":m["id"],"username":m["username"],"content":s(m,"content").chars().take(4000).collect::<String>(),"created_at":crate::time_ui::iso(s(m,"created_at"))})
+    json!({"id":m["id"],"username":s(m,"username").chars().take(80).collect::<String>(),"content":s(m,"content").chars().take(4000).collect::<String>(),"created_at":crate::time_ui::iso(s(m,"created_at")),"pinned":crate::flag(m,"pinned"),"reactions":reactions(m)})
 }
 // An extension can retain the payload after the server removes the post.
 // Never pass a timed post, including through an edit or history refresh.
+fn reactions(m: &Value) -> BTreeMap<&str, usize> {
+    let mut counts = BTreeMap::new();
+    for reaction in m["reactions"].as_array().into_iter().flatten().take(4096) {
+        let emoji = s(reaction, "emoji");
+        if !emoji.is_empty()
+            && emoji.len() <= 48
+            && (counts.len() < 24 || counts.contains_key(emoji))
+        {
+            *counts.entry(emoji).or_default() += 1;
+        }
+    }
+    counts
+}
 fn shareable(m: &Value) -> bool {
-    m["id"].is_i64() && !crate::messages::temporary(m) && !crate::dm::protected(m)
+    m["id"].as_i64().is_some_and(|id| id > 0)
+        && !["nsfw", "is_nsfw", "_unverified", "spoiler"]
+            .iter()
+            .any(|k| crate::flag(m, k))
+        && !crate::flag(&m["thread"], "nsfw")
+        && !crate::messages::temporary(m)
+        && !crate::dm::protected(m)
 }
 impl App {
     pub fn extension_event(&mut self, event: &str, data: &Value) {
         if !self.addons.enabled() {
             return;
         }
+        if event == "message-nsfw" && data["channelCode"] == self.active["code"] {
+            self.addons.invalidate();
+            self.addons.snapshot = Value::Null;
+            self.addons.dirty = true;
+            return;
+        }
         if !matches!(
             event,
             "channels-list"
+                | "message-pinned"
+                | "message-unpinned"
                 | "message-history"
                 | "new-message"
                 | "message-edited"
@@ -366,35 +413,69 @@ impl App {
             return;
         }
         self.addons.dirty = true;
-        if !visible(&self.active, &self.channels) || data["channelCode"] != self.active["code"] {
+        if self.prefs.streamer
+            || !self.public_plugin_room()
+            || data["channelCode"] != self.active["code"]
+            || !self.addons.same_room(&self.active)
+        {
             return;
         }
         let body = match event {
             "new-message" if shareable(&data["message"]) => {
                 json!({"message":message(&data["message"])})
             }
-            "message-edited"
+            "message-edited" | "message-pinned" | "message-unpinned" | "reactions-updated"
                 if self
                     .messages
                     .iter()
                     .rev()
                     .any(|m| m["id"] == data["messageId"] && shareable(m)) =>
             {
-                json!({"messageId":data["messageId"],"content":data["content"]})
+                match event {
+                    "reactions-updated" => {
+                        json!({"messageId":data["messageId"],"reactions":reactions(data)})
+                    }
+                    "message-edited" => {
+                        json!({"messageId":data["messageId"],"content":s(data,"content").chars().take(4000).collect::<String>()})
+                    }
+                    _ => json!({"messageId":data["messageId"]}),
+                }
             }
             "message-deleted" => json!({"messageId":data["messageId"]}),
             _ => return,
         };
         for proc in self.addons.scripts.values() {
-            proc.send(json!({"event":event,"payload":body}));
+            proc.send(json!({"scope":self.addons.scope,"event":event,"payload":body}));
         }
     }
+    fn public_plugin_room(&self) -> bool {
+        visible(&self.active, &self.channels)
+            && self.active["id"].as_i64().is_some_and(|v| v > 0)
+            && self.channels.iter().any(|c| {
+                c["id"] == self.active["id"]
+                    && c["code"] == self.active["code"]
+                    && visible(c, &self.channels)
+            })
+    }
     pub fn sync_extensions(&mut self) {
+        if self.addons.dirty || self.addons.room.is_some() && self.prefs.streamer {
+            let current = (!self.prefs.streamer && self.public_plugin_room()).then(|| {
+                (
+                    self.active["id"].as_i64().unwrap(),
+                    s(&self.active, "code").to_owned(),
+                )
+            });
+            if current != self.addons.room {
+                self.addons.invalidate();
+                self.addons.room = current;
+                self.addons.dirty = true;
+            }
+        }
         if self.addons.dirty
             && (self.addons.open || self.addons.enabled() || !self.addons.prefs.enabled.is_empty())
         {
             self.addons.dirty = false;
-            let public = visible(&self.active, &self.channels);
+            let public = self.addons.room.is_some();
             let rows = if public {
                 self.messages
                     .iter()
@@ -415,7 +496,7 @@ impl App {
             let snapshot = json!({"messages":rows,"channel":if public{channel(&self.active)}else{Value::Null},"channels":channels,"user":{"id":self.identity["id"],"username":self.identity["username"]}});
             for proc in self.addons.scripts.values_mut() {
                 proc.badges = Value::Null;
-                proc.send(json!({"snapshot":snapshot,"event":"message-history","payload":{"messages":snapshot["messages"]}}));
+                if !proc.send(json!({"scope":self.addons.scope,"snapshot":snapshot,"event":"message-history","payload":{"messages":snapshot["messages"]}})) {self.addons.dirty=true;}
             }
             self.addons.snapshot = snapshot;
         } else if self.addons.dirty {
@@ -444,6 +525,7 @@ fn snapshots_hide_private_fields() {
 fn plugins_see_neither_expiring_nor_burn_after_reading_text() {
     let mut app = App {
         active: json!({"code":"room","id":1}),
+        channels: vec![json!({"code":"room","id":1})],
         messages: vec![
             json!({"id":1,"content":"ordinary","burn_seconds":0}),
             json!({"id":2,"content":"timed","destruct_at":"2026-11-10T12:13:14Z"}),
@@ -457,4 +539,35 @@ fn plugins_see_neither_expiring_nor_burn_after_reading_text() {
     let posts = app.addons.snapshot["messages"].as_array().unwrap();
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0]["content"], "ordinary");
+}
+
+#[test]
+fn permissions_and_room_changes_drop_suggestions_and_hidden_forum_posts() {
+    let ch = json!({"code":"publiczz","id":17});
+    let mut a = App {
+        active: ch.clone(),
+        channels: vec![ch],
+        messages: vec![
+            json!({"id":1,"content":"visible","reactions":[{"emoji":"yes","user_id":10},{"emoji":"yes","user_id":12}]}),
+            json!({"id":2,"content":"hidden","nsfw":1}),
+            json!({"id":3,"thread":{"nsfw":true}}),
+            json!({"id":-4,"content":"ephemeral"}),
+        ],
+        ..Default::default()
+    };
+    a.addons.open = true;
+    a.addons.dirty = true;
+    a.sync_extensions();
+    let scope = a.addons.scope;
+    let rows = a.addons.snapshot["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["reactions"], json!({"yes":2}));
+    a.addons.draft = "suggestion".into();
+    a.channels[0]["role_gate"] = json!({"roles":[5]});
+    a.addons.dirty = true;
+    a.sync_extensions();
+    assert_ne!(a.addons.scope, scope);
+    assert!(a.addons.draft.is_empty());
+    assert!(a.addons.snapshot["channel"].is_null());
+    assert!(a.addons.snapshot["messages"].as_array().unwrap().is_empty());
 }

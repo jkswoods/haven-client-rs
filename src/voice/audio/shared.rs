@@ -10,6 +10,7 @@ pub(in crate::voice) struct Streams {
     paired: BTreeMap<i64, Vec<String>>,
     selected: Option<(i64, String)>,
     level: Level,
+    trim: Level,
     samples: VecDeque<f32>,
     ready: bool,
 }
@@ -71,6 +72,13 @@ impl Streams {
         }
     }
 
+    pub(in crate::voice) fn adjust(&mut self, trim: Level) {
+        self.trim = trim;
+        if trim.silent() {
+            self.flush();
+        }
+    }
+
     pub(super) fn flush(&mut self) {
         self.samples.clear();
         self.ready = false;
@@ -78,6 +86,7 @@ impl Streams {
 
     fn accepts(&self, id: i64, stream: &str) -> bool {
         !self.level.silent()
+            && !self.trim.silent()
             && self
                 .selected
                 .as_ref()
@@ -96,7 +105,7 @@ impl Streams {
         if !self.ready {
             return;
         }
-        let gain = self.level.gain();
+        let gain = self.level.gain() * self.trim.gain().min(1.);
         let n = output.len().min(self.samples.len());
         for (out, sample) in output.iter_mut().zip(self.samples.drain(..n)) {
             *out += gain * sample;
@@ -112,7 +121,16 @@ impl Streams {
 
 impl Mixer {
     pub(in crate::voice) fn watch_audio(&mut self, id: i64, stream: &str) {
+        if self
+            .shared
+            .selected
+            .as_ref()
+            .is_some_and(|(who, name)| *who == id && name == stream)
+        {
+            return;
+        }
         self.shared.stop();
+        self.shared.trim = Level::default();
         if self.shared.announced(id, stream) {
             self.shared.level = self.level(id);
             self.shared.selected = Some((id, stream.into()));
@@ -121,6 +139,41 @@ impl Mixer {
 }
 
 impl Controls {
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(crate) fn check_browser_audio(&self, scenario: &str, watching: bool) {
+        let mix = self.mixer.lock().unwrap();
+        let mic = mix.loopback_samples();
+        let game: Vec<_> = mix.shared.buffered().iter().copied().collect();
+        drop(mix);
+        if !watching {
+            assert!(
+                game.is_empty(),
+                "{scenario} buffered game sound with no viewer"
+            );
+        }
+        // The page sends two continuous tones, one per Opus track.
+        for (samples, hz, other) in [(mic, 740., 330.), (game, 330., 740.)]
+            .into_iter()
+            .take(1 + usize::from(watching))
+        {
+            let power = |f: f32| {
+                let mut re = 0.;
+                let mut im = 0.;
+                for (i, &x) in samples.iter().rev().take(2 * FRAME).enumerate() {
+                    let (s, c) =
+                        (std::f32::consts::TAU * f * i as f32 / super::RATE as f32).sin_cos();
+                    re += c * x;
+                    im += s * x;
+                }
+                re * re + im * im
+            };
+            assert!(
+                power(hz) > 10. && power(hz) > 4. * power(other),
+                "{scenario} wrong audio track at {hz} Hz"
+            );
+        }
+    }
+
     // Check before decoding, then again under the mixer lock before
     // enqueueing. Stop watching or deafen can happen between those steps.
     pub(in crate::voice) fn screen_audio(&self, id: i64, stream: &str, samples: &[f32]) -> bool {
@@ -142,6 +195,45 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lowering_game_sound_leaves_voice_intact_and_muting_discards_buffered_sound() {
+        let audio = Controls::default();
+        let mut out = [0.; FRAME * 3];
+        {
+            let mut mix = audio.mixer.lock().unwrap();
+            mix.shared.roster([(3, "screen".into())].into());
+            mix.watch_audio(3, "screen");
+            mix.shared.adjust(Level {
+                volume: 25,
+                muted: false,
+            });
+            mix.push(3, &[0.2; FRAME * 4]);
+        }
+        assert!(audio.screen_audio(3, "screen", &[0.4; FRAME * 4]));
+        let mut mix = audio.mixer.lock().unwrap();
+        // Reselecting the same tile should not make an audible gap.
+        mix.watch_audio(3, "screen");
+        mix.mix_into(&mut out);
+        assert!(out.iter().all(|sample| (*sample - 0.3).abs() < 0.0001));
+        assert!(!mix.shared.samples.is_empty());
+        mix.shared.adjust(Level {
+            volume: 25,
+            muted: true,
+        });
+        assert!(mix.shared.samples.is_empty());
+        assert!(!mix.shared.accepts(3, "screen"));
+        assert_eq!(mix.level(3), Level::default());
+        mix.set_level(
+            3,
+            Level {
+                volume: 75,
+                muted: true,
+            },
+        );
+        mix.shared.adjust(Level::default());
+        assert!(!mix.shared.accepts(3, "screen"));
+    }
 
     #[test]
     fn browser_sound_obeys_watch_mute_and_levels_and_never_enters_voice_clips() {

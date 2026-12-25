@@ -59,11 +59,11 @@ fn get(host: &str) -> Result<String, String> {
 }
 impl App {
     pub fn terms_button(&mut self, ui: &mut eg::Ui) {
-        if ui.link("Read server and Haven terms").clicked() {
+        if crate::widgets::hand(ui.link("Read server and Haven terms")).clicked() {
             self.agreement.open = true;
             self.agreement.text = "Loading…".into();
-            match protocol::origin(&self.host) {
-                Ok(host) => {
+            match crate::joining::target(&self.host) {
+                Ok((host, _)) => {
                     let (tx, rx) = mpsc::channel();
                     self.agreement.rx = Some(rx);
                     std::thread::spawn(move || {

@@ -20,6 +20,15 @@ use webrtc::{
     rtp_transceiver::RtpSender,
 };
 
+// A relayed call negotiates its four possible senders once, then starts
+// forwarding only the sources Haven acknowledged. A direct link prepares
+// and connects a sender together when the source actually exists.
+pub(super) struct Prepared {
+    pub sender: Arc<dyn RtpSender>,
+    pub ssrc: u32,
+    track: Arc<TrackLocalStaticSample>,
+}
+
 pub(super) struct Transmission {
     pub sender: Arc<dyn RtpSender>,
     payload: Arc<AtomicU8>,
@@ -35,16 +44,25 @@ impl Drop for Transmission {
 impl Transmission {
     pub async fn attach(
         pc: &Peer,
-        mut samples: Receiver<Arc<Sample>>,
-        video: Option<Arc<Source>>,
+        samples: Receiver<Arc<Sample>>,
+        media: Option<(Arc<Source>, bool)>,
     ) -> Result<Self, String> {
-        let (stream, name, kind, codec) = if let Some(source) = &video {
-            (
-                source.id.clone(),
-                format!("video-{}", source.id),
-                RtpCodecKind::Video,
-                video::codec(),
-            )
+        let (stream, name, kind, codec) = if let Some((source, game)) = &media {
+            if *game {
+                (
+                    source.id.clone(),
+                    format!("audio-{}", source.id),
+                    RtpCodecKind::Audio,
+                    opus_codec(),
+                )
+            } else {
+                (
+                    source.id.clone(),
+                    format!("video-{}", source.id),
+                    RtpCodecKind::Video,
+                    video::codec(),
+                )
+            }
         } else {
             (
                 "haven".into(),
@@ -53,6 +71,20 @@ impl Transmission {
                 opus_codec(),
             )
         };
+        Ok(Prepared::new(pc, stream, name, kind, codec)
+            .await?
+            .forward(samples, media))
+    }
+}
+
+impl Prepared {
+    pub async fn new(
+        pc: &Peer,
+        stream: String,
+        name: String,
+        kind: RtpCodecKind,
+        codec: rtc::rtp_transceiver::rtp_sender::RTCRtpCodec,
+    ) -> Result<Self, String> {
         let mut bytes = [0; 4];
         SystemRandom::new()
             .fill(&mut bytes)
@@ -79,6 +111,20 @@ impl Transmission {
             .map_err(fail)?,
         );
         let sender = pc.add_track(track.clone()).await.map_err(fail)?;
+        Ok(Self {
+            sender,
+            ssrc,
+            track,
+        })
+    }
+
+    pub fn forward(
+        &self,
+        mut samples: Receiver<Arc<Sample>>,
+        media: Option<(Arc<Source>, bool)>,
+    ) -> Transmission {
+        let track = self.track.clone();
+        let ssrc = self.ssrc;
         // No packet can use this value. RTP payload types are seven bits.
         let payload = Arc::new(AtomicU8::new(u8::MAX));
         let negotiated = payload.clone();
@@ -88,13 +134,13 @@ impl Transmission {
                     Ok(sample) => sample,
                     Err(RecvError::Closed) => break,
                     Err(RecvError::Lagged(_)) => {
-                        if let Some(source) = &video {
+                        if let Some((source, false)) = &media {
                             source.keyframe();
                         }
                         continue;
                     }
                 };
-                if video.as_ref().is_some_and(|source| !source.live()) {
+                if media.as_ref().is_some_and(|(source, _)| !source.live()) {
                     break;
                 }
                 let pt = negotiated.load(Relaxed);
@@ -107,19 +153,21 @@ impl Transmission {
                     .await
                     .is_err()
                 {
-                    if let Some(source) = &video {
+                    if let Some((source, false)) = &media {
                         source.keyframe();
                     }
                 }
             }
         });
-        Ok(Self {
-            sender,
+        Transmission {
+            sender: self.sender.clone(),
             payload,
             task,
-        })
+        }
     }
+}
 
+impl Transmission {
     pub async fn negotiated(&self) -> Result<(), String> {
         // Each sender has exactly one codec. A browser may pick a different
         // dynamic number from the one in our initial offer.

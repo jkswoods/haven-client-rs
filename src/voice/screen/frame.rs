@@ -10,7 +10,73 @@ use yuv::{
     YuvStandardMatrix,
 };
 
+mod patch;
+pub(super) use patch::{Damage, Patch};
+
 pub(super) const FPS: u32 = 15;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) enum Resolution {
+    #[default]
+    Standard,
+    Full,
+    Quad,
+}
+
+impl Resolution {
+    pub fn height(self) -> u32 {
+        match self {
+            Self::Standard => 720,
+            Self::Full => 1080,
+            Self::Quad => 1440,
+        }
+    }
+    fn fit(self, w: u32, h: u32) -> (u32, u32) {
+        fit(w, h, self.height() * 16 / 9, self.height())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Quality {
+    pub size: Resolution,
+    pub fps: u32,
+    /// User-selected encoder target in kb/s. None follows the actual window size.
+    pub kbps: Option<u32>,
+}
+
+impl Default for Quality {
+    fn default() -> Self {
+        Self {
+            size: Resolution::Standard,
+            fps: FPS,
+            kbps: None,
+        }
+    }
+}
+impl Quality {
+    pub fn period(self) -> std::time::Duration {
+        std::time::Duration::from_nanos(1_000_000_000 / self.fps as u64)
+    }
+    pub fn target(self, width: u32, height: u32) -> u32 {
+        if let Some(kbps) = self.kbps {
+            return kbps.clamp(300, 10_000) * 1000;
+        }
+        let factor = match self.fps {
+            60 => 4,
+            30 => 3,
+            _ => 2,
+        };
+        (width * height * factor).clamp(
+            270_000,
+            if self.fps == FPS && self.size != Resolution::Quad {
+                3_200_000
+            } else {
+                10_000_000
+            },
+        )
+    }
+}
+
 pub(super) const MAX_BYTES: usize = 4 * 1024 * 1024;
 const CONVERSION: &str = "Haven couldn’t process this video format.";
 pub(super) type Result<T> = std::result::Result<T, &'static str>;
@@ -50,7 +116,7 @@ pub(super) struct Frame {
     resizer: fir::Resizer,
 }
 impl Frame {
-    /// Compare all the pixels against the last converted input. Split the
+    /// Compare all the pixels against the previous input. Split the
     /// source where the same boundary is an even row of the I420 image.
     /// Each band can then be scaled at exactly the full picture's ratio.
     pub fn changed_rows(&self, old: &VideoFrame, next: &VideoFrame) -> Option<Range<u32>> {
@@ -77,24 +143,28 @@ impl Frame {
     }
 
     pub fn update(&mut self, frame: &VideoFrame, detail: bool) -> Result<()> {
-        self.update_rows(frame, detail, 0..frame.size.1)
+        self.update_rows(
+            frame,
+            if detail {
+                Resolution::Full
+            } else {
+                Resolution::Standard
+            },
+            0..frame.size.1,
+        )
     }
 
     pub fn update_rows(
         &mut self,
         frame: &VideoFrame,
-        detail: bool,
+        resolution: Resolution,
         rows: Range<u32>,
     ) -> Result<()> {
         let (w, h) = frame.size;
         if !valid_input(frame) {
             return Err("This window can’t be shared at its current size.");
         }
-        let (width, height) = if detail {
-            fit(w, h, 1920, 1080)
-        } else {
-            fit(w, h, 1280, 720)
-        };
+        let (width, height) = resolution.fit(w, h);
         // A bilinear downsample never needs a neighbouring band when
         // both edges line up. Keep each chroma pair together.
         let band = band_height(h, height);
@@ -194,11 +264,11 @@ impl Frame {
         Picture::from_i420(&self.pixels, self.size.0, self.size.1).ok_or(CONVERSION)
     }
 
-    pub fn encoder(&self) -> Result<Encoder> {
+    pub fn encoder(&self, quality: Quality) -> Result<Encoder> {
         let (width, height) = self.size;
-        let bitrate = (width * height * 2).clamp(270_000, 3_200_000);
-        let mut config = EncoderConfig::new(width, height, FPS, bitrate);
-        config.keyframe_interval = Some(FPS * 5);
+        let bitrate = quality.target(width, height);
+        let mut config = EncoderConfig::new(width, height, quality.fps, bitrate);
+        config.keyframe_interval = Some(quality.fps * 5);
         Encoder::new(config).map_err(|_| "Video encoding isn’t available for this source.")
     }
 }
@@ -268,6 +338,39 @@ pub(super) fn fixture(width: u32, height: u32) -> VideoFrame {
 mod tests {
     use super::*;
     #[test]
+    fn quality_caps_are_orientation_independent_and_rate_is_bounded() {
+        assert_eq!(Resolution::Quad.fit(3840, 2160), (2560, 1440));
+        assert_eq!(Resolution::Full.fit(1440, 2560), (1080, 1920));
+        assert_eq!(Resolution::Quad.fit(401, 301), (400, 300));
+        assert_eq!(Quality::default().target(1280, 720), 1_843_200);
+        for fps in [15, 30, 60] {
+            let q = Quality {
+                fps,
+                size: Resolution::Quad,
+                kbps: None,
+            };
+            assert_eq!(q.period().as_nanos(), 1_000_000_000 / fps as u128);
+            assert!(q.target(2560, 1440) <= 10_000_000);
+            assert_eq!(
+                Quality {
+                    kbps: Some(5000),
+                    ..q
+                }
+                .target(1920, 1080),
+                5_000_000
+            );
+            let mut frame = Frame::default();
+            frame.update_rows(&fixture(128, 96), q.size, 0..96).unwrap();
+            let out = frame
+                .encoder(q)
+                .unwrap()
+                .encode(&frame.picture().unwrap(), true)
+                .unwrap()
+                .unwrap();
+            assert!(keyframe(&out.data).unwrap());
+        }
+    }
+    #[test]
     fn partial_rows_match_full_resizes_and_colour_conversion() {
         for (w, h, detail) in [
             (160, 90, false),
@@ -302,7 +405,17 @@ mod tests {
                 if w == 1920 && start == end {
                     assert_eq!(rows.len(), 3);
                 }
-                partial.update_rows(&next, detail, rows).unwrap();
+                partial
+                    .update_rows(
+                        &next,
+                        if detail {
+                            Resolution::Full
+                        } else {
+                            Resolution::Standard
+                        },
+                        rows,
+                    )
+                    .unwrap();
                 // Compare with a single, full-height resize. This also
                 // checks the boundaries between neighbouring strips.
                 let (width, height) = partial.size;
@@ -326,7 +439,7 @@ mod tests {
         let mut frame = Frame::default();
         let input = fixture(322, 184);
         frame.update(&input, false).unwrap();
-        let mut enc = frame.encoder().unwrap();
+        let mut enc = frame.encoder(Quality::default()).unwrap();
         let mut dec = vp8_decoder::Decoder::new();
         for request in [false, false, true] {
             let packet = enc

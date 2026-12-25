@@ -5,8 +5,10 @@ mod access;
 mod fields;
 mod form;
 pub(crate) mod library;
+mod operations;
 mod roles;
 mod tools;
+pub(crate) mod warnings;
 use crate::{
     chat::preview,
     eg, flag, icons as i,
@@ -34,6 +36,7 @@ macro_rules! pages {
 pages! {
     Branding, "Overview", GLOBE, "Server identity, sign-in and welcome";
     Community,"Channels & chat", MESSAGES_SQUARE,"Visibility, layout, limits and joining";
+    Layout, "Manage channels", SQUARE_STACK, "Move channels, edit tags and types, manage role gates and join codes";
     Members, "Members", USERS_ROUND, "Find members and moderate the server";
     Roles, "Roles", SHIELD_CHECK, "Role levels, permissions and membership";
     Invites, "Invite links", LINK_2, "Create, pause or revoke links";
@@ -46,9 +49,13 @@ pages! {
     Sounds, "Soundboard", AUDIO_WAVEFORM, "Manage the shared sound library";
     Tags, "Upload tags", TAGS, "Organise file tags";
     Badges, "Badges", BADGE_CHECK, "Member awards and badge details";
-    Bots, "Bot accounts", BOT, "Manage access for existing bots";
-    Webhooks, "Webhooks", TOWER_CONTROL, "Pause or resume webhooks";
+    Bots, "Bot accounts", BOT, "Create bots, manage creators and rotate tokens";
+    Webhooks, "Webhooks", TOWER_CONTROL, "Create, edit and manage incoming webhooks";
+    Cases, "Moderation", SHIELD_CHECK,"Warnings, notes, appeals and retained messages";
     Audit, "Audit log", FILE_TEXT, "Review recent actions";
+    Bridge, "Discord bridge", GIT_FORK,"Configure Ferry, channel pairings and relay permissions";
+    Import, "Import history", FOLDER_INPUT,"Bring selected Discord channels into Haven from an export or Ferry";
+    Extensions, "Server extensions", SQUARE_STACK,"Check, update or roll back distributed plugins and themes";
     Logging, "Server policies", SLIDERS_HORIZONTAL, "Logging, away status and updates";
     Network, "Connectivity", WIFI, "Voice, notifications and image proxy";
     Storage, "Backups & cleanup", FOLDER_OPEN, "Automatic backups and file retention";
@@ -73,20 +80,33 @@ pub struct State {
     invite_cap: u32,
     form: form::Form,
     tools: tools::Tools,
+    ops: Option<Box<operations::Operations>>,
 }
 impl State {
     pub fn waiting(&self) -> bool {
-        self.form.waiting() || self.tools.waiting()
+        self.form.waiting()
+            || self.tools.waiting()
+            || self.ops.as_ref().is_some_and(|ops| ops.waiting())
     }
     pub fn dirty(&self) -> bool {
-        self.form.dirty() || self.tools.dirty()
+        self.form.dirty() || self.tools.dirty() || self.ops.as_ref().is_some_and(|ops| ops.dirty())
     }
     pub fn reset(&mut self) {
         self.form.discard();
         self.tools = Default::default();
+        self.ops = None;
     }
     pub fn response(&mut self, access: &Access, id: u64, data: Value) {
-        self.tools.response(access, id, data);
+        if self.form.relay_response(access, id, &data) {
+            return;
+        }
+        if !self
+            .ops
+            .as_mut()
+            .is_some_and(|ops| ops.response(access, id, &data))
+        {
+            self.tools.response(access, id, data);
+        }
     }
 }
 impl App {
@@ -111,6 +131,9 @@ impl App {
             .unwrap_or_default()
             .min(100_000);
         }
+        if let Some(ops) = &mut self.admin.ops {
+            ops.packet(rights, event, data);
+        }
         self.admin.form.packet(rights, event, data);
         self.admin.tools.packet(rights, event, data);
     }
@@ -123,14 +146,28 @@ impl App {
         self.admin.form = form;
     }
     pub fn admin_page(&mut self, ui: &mut eg::Ui, p: Palette, section: Section, query: &str) {
-        if !self.can_admin() || !self.access_rights.permits(section) {
+        if self.prefs.streamer || !self.can_admin() || !self.access_rights.permits(section) {
             return;
         }
         let mut state = std::mem::take(&mut self.admin);
         if section.has_fields() {
             state.form.ui(ui, p, self, section, query);
         }
-        if section == Section::Sounds {
+        if matches!(
+            section,
+            Section::Layout
+                | Section::Cases
+                | Section::Bots
+                | Section::Webhooks
+                | Section::Extensions
+                | Section::Import
+                | Section::Bridge
+        ) {
+            state
+                .ops
+                .get_or_insert_with(Default::default)
+                .ui(ui, p, self, section);
+        } else if section == Section::Sounds {
             ui.label("Add a clip, trim it or change its volume for everyone on this server.");
             ui.add_space(6.);
             if w::labeled(ui, p, i::AUDIO_LINES, "Open soundboard", true, 202., 37.).clicked() {

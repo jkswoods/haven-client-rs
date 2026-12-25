@@ -1,5 +1,7 @@
 //! A click-through call list. It is driven by the joined voice session,
 //! independently of the selected server, chat channel and soundboard.
+mod chat;
+pub(crate) use chat::Chat;
 mod controls;
 mod display;
 pub use controls::{Pin, Return};
@@ -69,6 +71,7 @@ struct Prefs {
     names: bool,
     show_me: bool,
     auto_panel: bool,
+    messages: bool,
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -81,6 +84,7 @@ impl Default for Prefs {
             names: true,
             show_me: true,
             auto_panel: true,
+            messages: false,
         }
     }
 }
@@ -105,7 +109,7 @@ impl Prefs {
     fn size(&self, count: usize) -> eg::Vec2 {
         eg::vec2(
             if self.names { WIDTH } else { 52. },
-            ROW * count.clamp(1, LIMIT + 1) as f32,
+            ROW * count.clamp(1, LIMIT + 1 + 4) as f32,
         )
     }
     fn place(&self, display: Display, count: usize, zoom: f32) -> Option<eg::Rect> {
@@ -273,6 +277,9 @@ impl Overlay {
             && !call.panel.pinned()
             && (prefs.mode == Mode::Off || focused && prefs.mode != Mode::Always)
         {
+            if let Some(call) = app.call.as_mut() {
+                call.overlay_chat.visible(false, Instant::now());
+            }
             self.last = None;
             self.screen = None;
             self.panel.closed();
@@ -294,18 +301,30 @@ impl Overlay {
                 .and_then(|pointer| display::detect(pointer, focused));
         }
         let fullscreen = self.screen.is_some_and(|(_, full)| full);
-        if let Some((screen, full)) = self.screen {
-            if !app.prefs.streamer
+        let shown = self.screen.filter(|(_, full)| {
+            !app.prefs.streamer
                 && (prefs.mode == Mode::Always
                     || !focused
                         && (prefs.mode == Mode::Background
-                            || prefs.mode == Mode::Fullscreen && full))
+                            || prefs.mode == Mode::Fullscreen && *full))
                 && !call.screen.live()
                 && !call.screen.choosing()
                 && !call.screen.requesting()
-            {
-                Self::draw(ctx, app, call, screen, prefs);
-            }
+        });
+        let messages = shown.is_some()
+            && prefs.messages
+            && prefs.names
+            && app.identity["status"] != "dnd"
+            && app
+                .channels
+                .iter()
+                .find(|v| v["code"] == call.code)
+                .is_some_and(|room| crate::chat::public_channel(room, &app.channels));
+        if let Some(delay) = app.call.as_mut()?.overlay_chat.visible(messages, now) {
+            ctx.request_repaint_after(delay);
+        }
+        if let Some((screen, _)) = shown {
+            Self::draw(ctx, app, app.call.as_ref()?, screen, prefs);
         }
         self.panel.show(
             ctx,
@@ -318,10 +337,11 @@ impl Overlay {
     fn draw(ctx: &eg::Context, app: &App, call: &Voice, screen: Display, prefs: Prefs) {
         let mut list = callers(app, call);
         let extra = select(&mut list, prefs);
-        if list.is_empty() {
+        let messages = &call.overlay_chat.items;
+        if list.is_empty() && messages.is_empty() {
             return;
         }
-        let count = list.len() + usize::from(extra > 0);
+        let count = list.len() + usize::from(extra > 0) + 2 * messages.len();
         let Some(bounds) = prefs.place(screen, count, ctx.zoom_factor()) else {
             return;
         };
@@ -329,7 +349,7 @@ impl Overlay {
             eg::CentralPanel::default()
                 .frame(eg::Frame::NONE)
                 .show_inside(root, |ui| {
-                    paint::list(ui, ui.max_rect(), app, prefs, &list, extra);
+                    paint::list(ui, ui.max_rect(), app, prefs, &list, extra, messages);
                 });
         });
     }

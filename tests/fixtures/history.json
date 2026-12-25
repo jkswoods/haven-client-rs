@@ -1,0 +1,51 @@
+[
+  {
+    "guild": {
+      "name": "Example book club"
+    },
+    "channel": {
+      "id": "111111111111111111",
+      "name": "qa-archive"
+    },
+    "messages": [
+      {
+        "id": "300000000000000000",
+        "author": {
+          "id": "444444444444444444",
+          "name": "ExampleReader"
+        },
+        "content": "Our group meets on Friday.",
+        "timestamp": "2025-06-13T18:00:00Z"
+      },
+      {
+        "id": "300000000000000001",
+        "author": {
+          "id": "444444444444444444",
+          "name": "ExampleReader"
+        },
+        "content": "On the east side of the lake.",
+        "timestamp": "2025-06-13T18:01:00Z"
+      }
+    ]
+  },
+  {
+    "guild": {
+      "name": "Example book club"
+    },
+    "channel": {
+      "id": "222222222222222222",
+      "name": "qa-not-selected"
+    },
+    "messages": [
+      {
+        "id": "300000000000000010",
+        "author": {
+          "id": "444444444444444444",
+          "name": "ExampleReader"
+        },
+        "content": "This entry should stay outside Haven.",
+        "timestamp": "2025-06-13T18:00:00Z"
+      }
+    ]
+  }
+]

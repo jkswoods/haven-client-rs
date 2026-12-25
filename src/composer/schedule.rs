@@ -10,6 +10,7 @@ pub(crate) struct Schedule {
     request: Option<(u64, Instant, Operation)>,
     upload: Option<Receiver<Result<String, String>>>,
     uploaded: Option<String>,
+    owner: Option<std::sync::Arc<()>>,
     original: String,
     attachment: Option<Pending>,
     code: String,
@@ -73,6 +74,16 @@ impl Schedule {
             {
                 return Err("Remove the timer, official status or reply before scheduling.");
             }
+            if let Some(file) = &self.attachment {
+                if file.has_tags() {
+                    return Err(
+                        "Haven can’t schedule tags. Send now or remove the attachment tags.",
+                    );
+                }
+                if app.files.limits.check(file, false).is_err() {
+                    return Err("Review the attachments before scheduling.");
+                }
+            }
             if self.attachment.is_some() && (!app.can_upload() || app.files.busy()) {
                 return Err("File uploads are unavailable right now.");
             }
@@ -113,8 +124,12 @@ impl Schedule {
             let (host, token, ctx) = (app.host.clone(), app.token.clone(), ctx.clone());
             let (tx, rx) = mpsc::channel();
             self.upload = Some(rx);
+            let owner = std::sync::Arc::downgrade(self.owner.insert(std::sync::Arc::new(())));
+            let limits = app.files.limits;
             std::thread::spawn(move || {
-                let _ = tx.send(files::send_file(&host, &token, &file, None));
+                let _ = tx.send(
+                    files::transfer(&host, &token, &file, None, limits, owner).map(|u| u.lines),
+                );
                 ctx.request_repaint();
             });
             return;

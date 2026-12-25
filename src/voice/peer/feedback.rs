@@ -14,7 +14,7 @@ use std::{
     time::Instant,
 };
 
-pub(super) type Target = Arc<Mutex<Weak<Source>>>;
+pub(super) type Target = Arc<Mutex<[Weak<Source>; 2]>>;
 
 #[derive(Default)]
 pub(super) struct Refresh {
@@ -44,8 +44,10 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for Refresh {
                 item.as_any().is::<PictureLossIndication>()
                     || item.as_any().is::<FullIntraRequest>()
             }) {
-                if let Some(source) = self.target.lock().ok().and_then(|s| s.upgrade()) {
-                    source.keyframe();
+                if let Ok(sources) = self.target.lock() {
+                    for source in sources.iter().filter_map(Weak::upgrade) {
+                        source.keyframe();
+                    }
                 }
             }
         }

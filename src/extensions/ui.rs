@@ -10,15 +10,21 @@ impl Manager {
                 actions.push((key.clone(), name.clone()));
             }
         }
-        if !actions.is_empty() {
-            ui.menu_button("Plugin actions", |ui| {
-                for (key, name) in actions {
-                    if ui.button(&name).clicked() {
-                        self.scripts[&key].send(json!({"action":name}));
-                        ui.close();
+        if !actions.is_empty() && self.room.is_some() && !self.dirty {
+            w::hand(
+                ui.menu_button("Plugin actions", |ui| {
+                    for (key, name) in actions {
+                        if w::hand(ui.button(&name))
+                            .on_hover_text(key.rsplit(':').next().unwrap_or("Plugin"))
+                            .clicked()
+                        {
+                            self.scripts[&key].send(json!({"scope":self.scope,"action":name}));
+                            ui.close();
+                        }
                     }
-                }
-            });
+                })
+                .response,
+            );
         }
     }
     fn card(&mut self, ui: &mut eg::Ui, i: usize) {
@@ -154,7 +160,7 @@ impl Manager {
                     self.prefs.layout.clear();
                     self.layout = Layout::Standard;
                 }
-                self.scripts.remove(&key);
+                self.forget_script(&key);
                 self.prefs.enabled.remove(&key);
                 self.save();
             }
@@ -346,6 +352,7 @@ impl Manager {
         });
     }
     pub fn show(&mut self, ctx: &eg::Context) {
+        self.ask_plugin(ctx);
         if !self.open {
             return;
         }

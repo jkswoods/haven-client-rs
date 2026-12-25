@@ -8,7 +8,7 @@ pub(crate) fn hidden(m: &Value, own: &Value) -> bool {
     burn(m).is_some() && m["user_id"] != *own && !m["burning_started_at"].is_string()
 }
 pub(crate) fn temporary(m: &Value) -> bool {
-    burn(m).is_some() || m["destruct_at"].is_string()
+    flag(m, "ephemeral") || burn(m).is_some() || m["destruct_at"].is_string()
 }
 fn deadline(m: &Value) -> Option<i64> {
     if let Some(t) = m["destruct_at"].as_str().and_then(time_ui::date) {
@@ -28,6 +28,9 @@ impl App {
         }
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
+            if flag(m, "ephemeral") {
+                ui.label(bold("Only visible to you", 12.).color(p.accent));
+            }
             if m["highlight"].is_object() {
                 ui.label(w::glyph(i::BADGE_CHECK, 15., p.accent));
                 ui.label(bold("Official", 12.).color(p.accent));
@@ -105,7 +108,7 @@ impl App {
             self.purge_messages(|id| id == removed);
         }
     }
-    fn purge_messages(&mut self, removed: impl Fn(i64) -> bool) {
+    pub(super) fn purge_messages(&mut self, removed: impl Fn(i64) -> bool) {
         self.nav.motion.forget(&removed);
         let hit = |value: &Value| value.as_i64().is_some_and(&removed);
         let gone = |m: &Value| hit(&m["id"]);

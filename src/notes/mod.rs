@@ -11,6 +11,8 @@ use crate::{
     theme::Palette,
     widgets as w, App, Value,
 };
+#[cfg(not(test))]
+pub(crate) use player::pump;
 pub use player::{Button, Key, Player};
 
 pub fn audio(name: &str) -> bool {
@@ -320,7 +322,7 @@ impl App {
     pub fn audio_changes(&mut self, event: &str, data: &Value) {
         if matches!(
             event,
-            "message-deleted" | "message-burned" | "message-edited"
+            "message-deleted" | "message-burned" | "message-edited" | "message-nsfw"
         ) && data["channelCode"] == self.active["code"]
             && self
                 .player

@@ -220,23 +220,24 @@ fn files_and_recordings_are_scoped_searchable_and_never_treated_as_photos() {
     browser.sync(&app);
     assert_eq!(
         browser.index.available().collect::<Vec<_>>(),
-        [Section::Audio, Section::Files]
+        [Section::Videos, Section::Audio, Section::Files]
     );
-    assert_eq!(browser.section, Section::Files);
-    assert_eq!(browser.results.len(), 2);
+    assert_eq!(browser.section, Section::Videos);
+    assert_eq!(browser.results.len(), 1);
     assert!(browser.find(20, "/uploads/movie.mp4").is_none());
     browser.open(0);
     assert!(browser.current().is_none());
+    browser.section = Section::Files;
     browser.query = "AGENDA".to_owned();
     browser.filter();
-    assert_eq!(browser.results, [1]);
+    assert_eq!(browser.results, [0]);
     browser.section = Section::Audio;
     browser.query = "INTRO".to_owned();
     browser.filter();
     assert_eq!(browser.results, [0]);
     app.messages.retain(|m| m["id"] != 21 && m["id"] != 22);
     browser.sync(&app);
-    assert_eq!(browser.section, Section::Files);
+    assert_eq!(browser.section, Section::Videos);
     assert!(browser.results.is_empty());
     assert!(app.player.active.is_none() && !app.files.busy());
 }
@@ -396,4 +397,21 @@ fn only_explicitly_clicked_public_images_offer_an_external_destination() {
         .commands
         .iter()
         .any(|c| matches!(c,eg::OutputCommand::OpenUrl(u) if u.url==link)));
+}
+
+#[test]
+fn webm_recordings_are_one_click_audio_and_movies_get_a_video_tab() {
+    let mut app = chat();
+    app.messages.push(json!({"id":33,"username":"Lake","content":"[file:voice-message-1m04s.webm](/uploads/recorded.webm)\n[file:match.webm](/uploads/match.webm)"}));
+    let mut browser = Browser::default();
+    browser.refresh(&app);
+    let index = &browser.index;
+    assert_eq!(index.items(Section::Audio).len(), 1);
+    assert_eq!(
+        index.items(Section::Audio)[0].url(),
+        "/uploads/recorded.webm"
+    );
+    assert!(!index.items(Section::Audio)[0].file().unwrap().video());
+    assert_eq!(index.items(Section::Videos)[0].url(), "/uploads/match.webm");
+    assert!(app.media.video.is_none() && app.player.active.is_none() && !app.files.busy());
 }

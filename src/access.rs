@@ -33,6 +33,9 @@ impl Drop for Session {
 }
 impl Session {
     fn from_login(app: &App) -> Option<Self> {
+        if app.guest() {
+            return None;
+        }
         let user = &app.identity;
         let saved = Self {
             origin: digest(app.host.as_bytes()),
@@ -317,6 +320,9 @@ impl App {
         });
     }
     pub fn signed_in(&mut self) {
+        if self.guest() {
+            return;
+        }
         if self.access.resuming {
             self.access.resuming = false;
             return;

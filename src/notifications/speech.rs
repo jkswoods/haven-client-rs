@@ -23,6 +23,7 @@ fn readable(m: &Value) -> Option<String> {
         || flag(m, "silent")
         || crate::dm::protected(m)
         || crate::messages::temporary(m)
+        || crate::messages::sensitive(m)
     {
         return None;
     }
@@ -87,7 +88,11 @@ impl Notifications {
                 || a.volume != self.prefs.volume
                 || a.at.elapsed() > Duration::from_secs(75)
                 || a.at.elapsed() > Duration::from_millis(400) && !a.speaker.speaking()
-                || !app.messages.iter().rev().any(|m| m["id"] == a.message)
+                || !app
+                    .messages
+                    .iter()
+                    .rev()
+                    .any(|m| m["id"] == a.message && !crate::messages::sensitive(m))
         }) {
             state.active = None;
         }

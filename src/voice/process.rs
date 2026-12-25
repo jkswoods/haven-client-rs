@@ -82,6 +82,7 @@ pub struct Input {
     pub effect: Settings,
     pub gain: u32,
     pub high_pass: bool,
+    pub echo_cancel: bool,
     pub suppression: Suppression,
     pub auto_level: bool,
     pub automatic: bool,
@@ -95,6 +96,7 @@ impl Default for Input {
             effect: Settings::default(),
             gain: 100,
             high_pass: true,
+            echo_cancel: false,
             suppression: Suppression::default(),
             auto_level: false,
             automatic: true,
@@ -114,6 +116,7 @@ impl Input {
 pub struct Processor {
     effects: Effects,
     denoiser: Option<Box<Denoiser>>,
+    echo: Option<super::echo::Filter>,
     previous: f32,
     filtered: f32,
     floor: f32,
@@ -125,6 +128,7 @@ impl Default for Processor {
         Self {
             effects: Effects::default(),
             denoiser: None,
+            echo: None,
             previous: 0.,
             filtered: 0.,
             floor: -67.,
@@ -149,6 +153,13 @@ impl Processor {
             // boundary. Unmuting must never replay a fragment of the last word.
             *self = Self::default();
             return;
+        }
+        if prefs.echo_cancel && !local_test {
+            self.echo
+                .get_or_insert_with(super::echo::Filter::new)
+                .apply(block, controls);
+        } else {
+            self.echo = None;
         }
         for sample in block.iter_mut() {
             let x = if sample.is_finite() {
