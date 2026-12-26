@@ -254,15 +254,30 @@ pub(super) async fn read(
     audio: Arc<Controls>,
     state: Status,
 ) {
+    let stream = remote.stream_id().await;
+    let screen = audio
+        .mixer
+        .lock()
+        .unwrap()
+        .shared
+        .separate(id, &stream)
+        .then_some(stream);
+    read_track(remote, id, audio, state, screen).await;
+}
+
+pub(super) async fn read_track(
+    remote: Arc<dyn TrackRemote>,
+    id: i64,
+    audio: Arc<Controls>,
+    state: Status,
+    screen: Option<String>,
+) {
     let Ok(mut listener) = Listener::new(id, &audio, &state) else {
         return;
     };
     // Latch the track type even if the roster arrives late, or some
     // remaining packets arrive after Stop.
-    let stream = remote.stream_id().await;
-    if audio.mixer.lock().unwrap().shared.separate(id, &stream) {
-        listener.screen = Some(stream);
-    }
+    listener.screen = screen;
     while !audio.stop.load(Relaxed) {
         let next = remote.poll();
         tokio::pin!(next);

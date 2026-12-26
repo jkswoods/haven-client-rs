@@ -234,7 +234,7 @@ pub(super) fn sample(painter: &eg::Painter, bounds: eg::Rect, p: Palette) {
             bar(rail + 17., y - 1.5, (nav - 22.) * percent, 3., color);
         }
     }
-    draw.circle_filled(pos(rail + 10., bounds.height() - 10.), 3.2, p.success);
+    draw.circle_filled(pos(rail + 10., bounds.height() - 10.), 3.2, p.online);
     bar(
         rail + 17.,
         bounds.height() - 11.5,

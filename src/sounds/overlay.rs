@@ -378,6 +378,7 @@ impl Hud {
 
 #[derive(Default)]
 pub struct Overlay {
+    pub(crate) toggles: toggles::Toggles,
     screenshot_enabled: bool,
     pub(crate) screenshot_error: String,
     route: Option<Route>,
@@ -388,6 +389,11 @@ pub struct Overlay {
     error: String,
 }
 impl Overlay {
+    pub(crate) fn uses_pointer(&self, name: &str) -> bool {
+        self.route
+            .as_ref()
+            .is_some_and(|route| route.binding.plain_button(name))
+    }
     pub(crate) fn screenshot(&mut self, ctx: &eg::Context, app: &App, owner: &App) -> bool {
         if !app.prefs.global_screenshot && !self.screenshot_enabled {
             self.screenshot_error.clear();
@@ -401,6 +407,7 @@ impl Overlay {
             && owner.board.prefs.shortcut.hotkey() == Some(trigger);
         let requested = app.prefs.global_screenshot
             && app.can_screenshot()
+            && !self.toggles.recording()
             && !app.board.recorder.active()
             && !owner.board.recorder.active()
             && !owner
@@ -481,12 +488,19 @@ impl Overlay {
         let focused = ctx.input(|i| i.focused);
         let conflict =
             app.devices.global_talk() && app.board.prefs.shortcut.conflicts(app.devices.global_key);
-        let target = Route::new(app).filter(|r| {
-            !conflict
-                && !(focused && (r.binding.ordinary_click() || ctx.egui_wants_keyboard_input()))
-        });
-        let talk = talk::Target::new(app, current_call).filter(|_| !app.board.recorder.active());
-        if target != self.route || talk != self.talk {
+        let target = Route::new(app)
+            .filter(|_| !self.toggles.recording())
+            .filter(|r| {
+                !conflict
+                    && !(focused && (r.binding.ordinary_click() || ctx.egui_wants_keyboard_input()))
+            });
+        let talk = talk::Target::new(app, current_call)
+            .filter(|_| !app.board.recorder.active() && !self.toggles.recording());
+        let rebind = target != self.route || talk != self.talk;
+        if rebind {
+            if let Some(keys) = self.shortcuts.as_mut() {
+                keys.clear_toggles();
+            }
             // Release before registering so a slot edit or call change can
             // never inherit an active press. Leave push to talk usable if
             // an older soundboard preference conflicts with its shortcut.
@@ -502,6 +516,9 @@ impl Overlay {
             self.talk = talk;
             self.talk_error = self.bind_voice(ctx, app).err().unwrap_or_default();
         }
+        self.toggles.update(ctx, app, &mut self.shortcuts, rebind);
+        let player_keys = current_call && !app.board.recorder.active() && !self.toggles.recording();
+        Shortcuts::update_media(ctx, app, &mut self.shortcuts, player_keys);
         app.devices.talk_note.clone_from(&self.talk_error);
         if self.talk.is_some() {
             let allowed = ctx.memory(|m| m.top_modal_layer().is_none())

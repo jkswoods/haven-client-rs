@@ -31,7 +31,7 @@ Use the repo skills when relevant. Their Markdown instructions also work outside
 ## Verify and hand off
 
 - Use the pinned toolchain. `python3 dev.py check` covers the standard Rust, tooling and documentation checks. Use `python3 dev.py docs` for prose alone and `python3 dev.py preview all` for offline UI evidence. Add or update a regression test for changed behaviour. Run a focused filter first, for example `python3 dev.py test call_ui::health::`. Check that it actually ran tests. For Rust changes run `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings` and `cargo test --locked`.
-- Only run named [integration tests](README.md#integration-tests) with their prerequisites. Some ignored tests modify accounts, system settings or a server. Use disposable fixtures. Never run every ignored test together.
+- Only run named [integration tests](docs/testing.md#integration-tests) with their prerequisites. Some ignored tests modify accounts, system settings or a server. Use disposable fixtures. Never run every ignored test together.
 - Keep `Cargo.lock`, [runtime notices](THIRD-PARTY-NOTICES.txt) and [asset credits](assets/CREDITS.md) current when relevant. Preserve the [OSV gate](.github/workflows/osv.yml) and signed updater checks.
 - Update user-facing instructions for changed controls. Review the diff and run `git diff --check`. Report what changed, how to try it, checks performed and anything still unverified. Distinguish synthetic tests from real hardware or game testing.
 - Keep [release work](docs/releasing.md) separate. A matching `v` tag triggers [public builds and publication](.github/workflows/native.yml). Only bump versions, tag or publish when requested.

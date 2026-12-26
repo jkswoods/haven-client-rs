@@ -560,6 +560,7 @@ enum Residency {
 }
 #[derive(Default)]
 pub struct Media {
+    pub(crate) reading: crate::preferences::Reading,
     artwork: Arc<artwork::Cache>,
     residency: Residency,
     wake: crate::connection::Wake,
@@ -569,18 +570,24 @@ pub struct Media {
     rx: Option<Receiver<(Key, Result<Outcome>)>>,
     pub emojis: Vec<(String, String)>,
     pub emoji_version: u64,
+    pub(crate) attachment_epoch: u64,
     pub(crate) markup: crate::rich::Markup,
+    pub(crate) channel_tags: HashMap<String, String>,
     pub viewer: Option<Viewer>,
+    pub(crate) video: Option<crate::media_ui::video::Video>,
     pub(crate) browser: Option<Box<crate::media_ui::Browser>>,
     pub folded: RefCell<std::collections::HashSet<eg::Id>>,
 }
 impl Media {
     pub(crate) fn close_viewers(&mut self) {
+        self.attachment_epoch = self.attachment_epoch.wrapping_add(1);
+        self.video = None;
         self.viewer = None;
         self.browser = None;
         self.markup = Default::default();
     }
     pub(crate) fn shared_media_changed(&mut self) {
+        self.attachment_epoch = self.attachment_epoch.wrapping_add(1);
         if let Some(b) = &mut self.browser {
             b.dirty = true;
         }
@@ -607,6 +614,7 @@ impl Media {
         }
     }
     pub fn suspend(&mut self) {
+        self.video = None;
         self.markup = Default::default();
         self.queued = None;
         self.rx = None;
@@ -1559,6 +1567,7 @@ mod stability {
         let remote = "https://example.org/image.jpg";
         let messages = [
             json!({"content":upload}),
+            json!({"id":8,"content":format!("{upload}\n/uploads/movie.mp4\n{upload}")}),
             json!({"content":url}),
             json!({"content":remote}),
         ];
@@ -1598,7 +1607,17 @@ mod stability {
         for width in [232., 310., 580.] {
             app.media.store.borrow_mut().clear();
             let reference = measure(width);
-            assert!(reference[0] > 90. && reference[1] - reference[0] > 130.);
+            let [single, grid, rich_link, remote_photo] = reference[..] else {
+                panic!("expected a position for each row")
+            };
+            assert!(
+                single > 90. && grid - single > 110.,
+                "{width}: {reference:?}"
+            );
+            assert!(
+                rich_link - grid > 130. && remote_photo - rich_link > 90.,
+                "{width}: {reference:?}"
+            );
             let photo = Key::Image(upload.into(), None, 1536);
             let preview = Key::Preview(url.into());
             let thumb = Key::Artwork(remote.into(), 768);

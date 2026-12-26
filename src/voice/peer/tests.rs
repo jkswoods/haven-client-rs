@@ -1,4 +1,5 @@
 use super::*;
+mod relay;
 #[test]
 fn must_respect_relay_policy() {
     assert!(config(&json!({"iceServers":[],"iceTransportPolicy":"relay"})).is_err());
@@ -303,8 +304,143 @@ async fn restart_after_ice_candidates_are_lost_keeps_both_microphones() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn game_track_follows_screen_and_never_replaces_the_microphone() {
+    let mut clients = [Client::new(1), Client::new(2)];
+    clients[0].room.offer(2).await.unwrap();
+    exchange(&mut clients, "voice", |p| {
+        p.iter().all(|c| c.audible() >= 3)
+    })
+    .await;
+    let share = screen::Source::synthetic();
+    let game = share.sound.fixture();
+    share.start(false);
+    {
+        let mut mix = clients[1].room.audio.mixer.lock().unwrap();
+        mix.shared.roster([(1, share.id.clone())].into());
+        mix.watch_audio(1, &share.id);
+    }
+    clients[1]
+        .room
+        .sink
+        .watch(1, share.id.clone(), eg::Context::default())
+        .unwrap();
+    clients[0]
+        .room
+        .set_share(Some(share.clone()))
+        .await
+        .unwrap();
+    let repeated = game.clone();
+    let sample = clients[0]
+        .encoder
+        .encode_vec_float(&clients[1].tone, 1500)
+        .unwrap();
+    let sender = tokio::spawn(async move {
+        for _ in 0..560 {
+            let _ = repeated.send(Arc::new(Sample {
+                data: sample.clone().into(),
+                duration: Duration::from_millis(20),
+                ..Sample::new(Instant::now())
+            }));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let before = clients[1].audible();
+    exchange(&mut clients, "two audio tracks and video", |p| {
+        p[1].room.sink.decoded_frames() >= 2
+            && p[1].audible() >= before + 3
+            && p[1]
+                .room
+                .audio
+                .mixer
+                .lock()
+                .unwrap()
+                .shared
+                .buffered()
+                .len()
+                >= FRAME * 2
+    })
+    .await;
+    sender.abort();
+    clients[0].room.set_share(None).await.unwrap();
+    assert!(share.closed());
+    let now = clients[1].audible();
+    exchange(&mut clients, "voice after share", |p| {
+        p[1].audible() >= now + 3 && game.receiver_count() == 0
+    })
+    .await;
+    for c in &mut clients {
+        c.room.close().await
+    }
+}
+
 // Real ICE, DTLS, RTP, Opus and VP8 on loopback. A single microphone feeds
 // two connections. Changing the set of video tracks must preserve both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn camera_and_screen_have_distinct_tracks_and_stop_independently() {
+    let mut peers = [Client::new(1), Client::new(2)];
+    peers[0].room.offer(2).await.unwrap();
+    exchange(&mut peers, "connect both microphones", |p| {
+        p.iter().all(|c| c.audible() > 2)
+    })
+    .await;
+    let screen = screen::Source::synthetic();
+    let camera = screen::Source::fixture("camera");
+    let sink = peers[1].room.sink.clone();
+    sink.watch(1, screen.id.clone(), eg::Context::default())
+        .unwrap();
+    sink.add_camera(1, camera.id.clone());
+    camera.start(false);
+    peers[0]
+        .room
+        .set_camera(Some(camera.clone()))
+        .await
+        .unwrap();
+    exchange(&mut peers, "camera only", |_| sink.track_frames(1).1 >= 2).await;
+    let before = sink.track_frames(1);
+    assert_eq!(before.0, 0);
+    screen.start(false);
+    peers[0].room.set_share(Some(screen.clone())).await.unwrap();
+    exchange(&mut peers, "camera plus screen", |_| {
+        let (desktop, lens) = sink.track_frames(1);
+        desktop >= 3 && lens > before.1 + 2
+    })
+    .await;
+    peers[0].room.set_camera(None).await.unwrap();
+    assert!(camera.closed() && screen.live());
+    let before = sink.track_frames(1);
+    let counts = [peers[0].audible(), peers[1].audible()];
+    exchange(&mut peers, "stop camera and keep screen", |p| {
+        sink.track_frames(1).0 >= before.0 + 4
+            && p.iter().zip(counts).all(|(c, n)| c.audible() >= n + 3)
+    })
+    .await;
+    let camera2 = screen::Source::fixture("camera");
+    camera2.start(false);
+    sink.add_camera(1, camera2.id.clone());
+    peers[0]
+        .room
+        .set_camera(Some(camera2.clone()))
+        .await
+        .unwrap();
+    exchange(&mut peers, "restart camera", |_| {
+        sink.track_frames(1).1 >= 2
+    })
+    .await;
+    peers[0].room.set_share(None).await.unwrap();
+    assert!(screen.closed() && camera2.live());
+    let before = sink.track_frames(1);
+    let counts = [peers[0].audible(), peers[1].audible()];
+    exchange(&mut peers, "stop screen and keep camera", |p| {
+        sink.track_frames(1).1 >= before.1 + 3
+            && p.iter().zip(counts).all(|(c, n)| c.audible() >= n + 3)
+    })
+    .await;
+    for client in &mut peers {
+        client.room.close().await;
+    }
+    assert!(camera2.closed());
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn voice_and_screen_survive_join_share_restart_and_leave() {
     let mut clients = [Client::new(1), Client::new(2), Client::new(3)];
@@ -404,32 +540,6 @@ async fn chrome_share(scenario: &str) {
     let mut stopped = false;
     let mut requested = false;
     let mut announcement = None;
-    let check_audio = |client: &Client, watching: bool| {
-        let mix = client.room.audio.mixer.lock().unwrap();
-        let mic = mix.loopback_samples();
-        let game: Vec<_> = mix.shared.buffered().iter().copied().collect();
-        drop(mix);
-        // The page sends two continuous tones, one per Opus track.
-        for (samples, hz, other) in [(mic, 740., 330.), (game, 330., 740.)]
-            .into_iter()
-            .take(1 + usize::from(watching))
-        {
-            let power = |f: f32| {
-                let mut re = 0.;
-                let mut im = 0.;
-                for (i, &x) in samples.iter().rev().take(2 * FRAME).enumerate() {
-                    let (s, c) = (std::f32::consts::TAU * f * i as f32 / RATE as f32).sin_cos();
-                    re += c * x;
-                    im += s * x;
-                }
-                re * re + im * im
-            };
-            assert!(
-                power(hz) > 10. && power(hz) > 4. * power(other),
-                "{scenario} wrong audio track at {hz} Hz"
-            );
-        }
-    };
     let check_picture = |screens: &screen::Screens| {
         crate::loopback::browser::check_game_frame(&screens.latest().unwrap().1);
     };
@@ -491,7 +601,7 @@ async fn chrome_share(scenario: &str) {
             && stats["sent"].as_u64().unwrap_or_default() >= 18
         {
             assert_eq!(frames, 0, "unselected video must not be decoded");
-            check_audio(&client, false);
+            client.room.audio.check_browser_audio(scenario, false);
             if scenario == "late-id" {
                 screens.receive("screen-share-started", &announcement.take().unwrap());
             }
@@ -514,7 +624,7 @@ async fn chrome_share(scenario: &str) {
                 }
                 1 if scenario != "simultaneous" && frames >= 5 && game >= 2 * FRAME => {
                     check_picture(&screens);
-                    check_audio(&client, true);
+                    client.room.audio.check_browser_audio(scenario, true);
                     assert!(scenario != "retry" || requested);
                     browser.send(json!(["stop-share", {}]));
                     baseline = audible;
@@ -527,7 +637,7 @@ async fn chrome_share(scenario: &str) {
                 }
                 3 if frames >= 5 && game >= 2 * FRAME => {
                     check_picture(&screens);
-                    check_audio(&client, true);
+                    client.room.audio.check_browser_audio(scenario, true);
                     break;
                 }
                 _ => {}

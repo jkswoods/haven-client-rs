@@ -125,6 +125,7 @@ impl Panel {
         if streamer {
             self.more = false;
         }
+        let p = app.colors();
         let call = app.call.as_mut()?;
         if !call.panel.visible(automatic) || call.screen.choosing() {
             self.closed();
@@ -138,7 +139,6 @@ impl Panel {
         let mut leave = false;
         let mut reply = None;
         let sounds = !streamer && app.addons.wheel();
-        let p = app.addons.palette;
         OverlayWindow::Controls.show(ctx, self.initial, SIZE, |root| {
             let ctx = &root.ctx().clone();
             if ctx.input(|i| i.viewport().close_requested()) {
@@ -180,6 +180,10 @@ impl Panel {
                                             match op {
                                                 CallAction::Share => reply = Some(Return::Share),
                                                 CallAction::Health => reply = Some(Return::Health),
+                                                CallAction::Queue | CallAction::Camera => {
+                                                    reply = Some(Return::Main)
+                                                }
+                                                CallAction::StopCamera => call.screen.stop_camera(),
                                                 CallAction::Clip => reply = Some(Return::Clip),
                                                 CallAction::StopShare => call.screen.stop(),
                                                 CallAction::StopClips => {

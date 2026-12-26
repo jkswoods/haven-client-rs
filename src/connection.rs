@@ -48,18 +48,26 @@ impl App {
     }
 
     pub fn failed(&mut self, reason: String) {
+        if self.deletion_interrupted() {
+            return;
+        }
         if !self.connected || self.token.is_empty() {
             self.disconnect();
             self.status = reason;
             return;
         }
+        self.entry.guest_voice = false;
+        self.security.hide();
+        self.selection = Default::default();
         self.tx = None;
         self.rx = None;
         self.nav.motion = Default::default();
+        self.floating_dm = None;
         self.access_rights = Default::default();
         self.options
             .switch(s(&self.active, "code"), s(&self.active, "code"), true);
         self.admin = Default::default();
+        self.warnings = Default::default();
         if let Some(session) = self.identity.as_object_mut() {
             for k in [
                 "isAdmin",
@@ -82,6 +90,13 @@ impl App {
         self.board.cancel_recording();
         self.board.invalidate();
         self.call = None;
+        self.groups = Default::default();
+        self.bots = Default::default();
+        self.role_choice = None;
+        self.activity_disconnected();
+        self.receipts = Default::default();
+        self.discussions.offline();
+        self.calendar.leave();
         self.devices.close();
         self.player.stop();
         self.note = None;
@@ -99,12 +114,15 @@ impl App {
         self.nav.edit = None;
         self.nav.delete = None;
         self.nav.add = None;
+        self.nav.floating_pins = None;
+        self.nav.pins = None;
         for channel in &mut self.channels {
             if let Some(fields) = channel.as_object_mut() {
                 fields.remove("voiceUsers");
             }
         }
         self.feedback = Default::default();
+        self.personal = Default::default();
         self.feedback.queue(Cue::Offline);
         self.retry = Some(Retry::after_failure(0));
     }

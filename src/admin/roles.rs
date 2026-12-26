@@ -1,7 +1,10 @@
 //! Only the explicitly held global grants can be delegated. Leave unedited
 //! attributes out of the update so gradients, icons and channel links survive.
+mod exceptions;
+mod templates;
 use super::{tools::Action, *};
 use crate::widgets::EditMenu as _;
+pub(super) use exceptions::permitted as exception_allowed;
 use std::collections::BTreeSet;
 const RESTRICTED: &[&str] = &[
     "transfer_admin",
@@ -39,6 +42,7 @@ const GROUPS: &[(&str, &[&str])] = &[
             "delete_message",
             "delete_lower_messages",
             "archive_messages",
+            "move_messages",
             "manage_display_names",
             "view_audit_log",
         ],
@@ -82,7 +86,7 @@ const GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
 ];
-fn grantable(access: &Access, key: &str) -> bool {
+pub(super) fn grantable(access: &Access, key: &str) -> bool {
     access.has(key) && (access.owner || !RESTRICTED.contains(&key))
 }
 fn verbs(role: &Value) -> BTreeSet<String> {
@@ -134,6 +138,7 @@ struct Edit {
     color: String,
     grants: BTreeSet<String>,
     channel: bool,
+    upload: Option<i64>,
 }
 impl Edit {
     fn new(role: &Value, a: &Access) -> Self {
@@ -144,6 +149,9 @@ impl Edit {
             color: s(role, "color").into(),
             grants: verbs(role),
             channel: role["scope"] == "channel",
+            upload: role["max_upload_mb"]
+                .as_i64()
+                .filter(|v| (1..=102400).contains(v)),
         }
     }
     fn action(&self, a: &Access, original: &Edit) -> Option<Action> {
@@ -184,6 +192,12 @@ impl Edit {
             }
             body["color"] = json!(self.color);
         }
+        if self.upload != original.upload {
+            if !a.owner || self.upload.is_some_and(|v| !(1..=102400).contains(&v)) {
+                return None;
+            }
+            body["maxUploadMb"] = json!(self.upload);
+        }
         if self.grants != original.grants {
             body["permissions"] = json!(self.grants);
         }
@@ -201,6 +215,8 @@ enum Mode {
     List,
     Edit(Edit, Edit),
     People(i64),
+    New,
+    Exceptions(exceptions::Browser),
 }
 #[derive(Default)]
 pub(super) struct Editor {
@@ -211,6 +227,9 @@ pub(super) struct Editor {
     limit: usize,
 }
 impl Editor {
+    pub(super) fn reviewing_member(&self) -> bool {
+        matches!(self.mode, Mode::Exceptions(_))
+    }
     pub fn dirty(&self) -> bool {
         matches!(&self.mode, Mode::Edit(before,now) if before!=now)
     }
@@ -255,8 +274,12 @@ impl Editor {
                     if a.level > 1
                         && w::labeled(ui, p, i::PLUS, "New role", true, 127., 34.).clicked()
                     {
-                        let edit = Edit::new(&Value::Null, a);
-                        self.mode = Mode::Edit(edit.clone(), edit);
+                        self.mode = Mode::New;
+                    }
+                    if users.iter().any(|u| exceptions::eligible(a, u, roles))
+                        && w::hand(ui.button("Member permissions")).clicked()
+                    {
+                        self.mode = Mode::Exceptions(Default::default());
                     }
                 });
                 let q = self.query.to_lowercase();
@@ -311,6 +334,12 @@ impl Editor {
                     ui.colored_label(p.muted, "No matching roles to manage.");
                 }
             }
+            Mode::New => {
+                if let Some(mode) = templates::picker(ui, p, a) {
+                    self.mode = mode;
+                }
+            }
+            Mode::Exceptions(browser) => action = browser.ui(ui, p, a, users, roles),
             Mode::Edit(before, draft) => {
                 ui.heading(if draft.id.is_none() {
                     "Create role"
@@ -343,6 +372,17 @@ impl Editor {
                     }
                 });
                 ui.add_space(8.);
+                if a.owner {
+                    ui.horizontal_wrapped(|ui| {
+                        let mut on = draft.upload.is_some();
+                        if w::hand(ui.checkbox(&mut on, "Server upload limit")).changed() {
+                            draft.upload = on.then_some(100);
+                        }
+                        if let Some(mb) = &mut draft.upload {
+                            ui.add(eg::DragValue::new(mb).range(1..=102400).suffix(" MB"));
+                        }
+                    });
+                }
                 ui.label(bold("Permissions", 16.));
                 ui.edit(
                     eg::TextEdit::singleline(&mut self.filter)

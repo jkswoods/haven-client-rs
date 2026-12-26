@@ -2067,12 +2067,13 @@ dependencies = [
 
 [[package]]
 name = "haven-native"
-version = "0.0.2-alpha.14"
+version = "0.0.2-alpha.15"
 dependencies = [
  "arboard",
  "async-trait",
  "base64 0.22.1",
  "bytes",
+ "cc",
  "core-foundation 0.9.4",
  "core-graphics",
  "coreaudio-rs",

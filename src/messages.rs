@@ -2,6 +2,12 @@ use crate::widgets::EditMenu as _;
 #[cfg(test)]
 mod bench;
 mod expiry;
+pub(crate) mod links;
+pub(crate) mod manage;
+pub(crate) mod receipts;
+pub(crate) mod role_menu;
+pub(crate) mod sensitivity;
+pub(crate) use sensitivity::sensitive;
 mod timeline;
 use crate::{
     chat::preview,
@@ -17,11 +23,17 @@ use std::{collections::BTreeMap, time::Duration};
 pub(crate) use timeline::{Place, Timeline};
 
 pub(crate) enum Action {
+    Bot(crate::bots::Interaction),
+    SelfRole(i64, bool),
     Save,
     Remind,
     Reveal,
+    ShowContent,
+    HideContent,
+    ContentWarning(bool),
     Vote(usize, bool),
     File(crate::files::Attachment),
+    Video(crate::files::Attachment),
     Audio(crate::files::Attachment, crate::notes::Button),
     View(crate::media::Viewer),
     Photo(String, crate::media::Viewer),
@@ -30,6 +42,11 @@ pub(crate) enum Action {
     Pick,
     Parent(i64),
     Reply,
+    Quote,
+    Thread,
+    Readers,
+    CopyLink,
+    Select,
     Copy,
     Edit,
     Delete,
@@ -41,6 +58,7 @@ fn adjacent(a: &Value, b: &Value) -> bool {
     if !a["user_id"].is_number()
         || a["user_id"] != b["user_id"]
         || a["username"] != b["username"]
+        || a["persona_id"] != b["persona_id"]
         || b["replyContext"].is_object()
         || flag(b, "pinned")
         || flag(b, "break_chain")
@@ -61,10 +79,19 @@ fn adjacent(a: &Value, b: &Value) -> bool {
 }
 impl App {
     pub fn action(&mut self, ctx: &eg::Context, m: Value, a: Action) {
+        if (self.covered(&m) || flag(&m, "_unchecked_preview"))
+            && !matches!(a, Action::ShowContent | Action::Jump)
+        {
+            return;
+        }
         if self.retry.is_some()
             && !matches!(
                 a,
-                Action::Copy
+                Action::ShowContent
+                    | Action::HideContent
+                    | Action::Copy
+                    | Action::CopyLink
+                    | Action::Quote
                     | Action::Save
                     | Action::Remind
                     | Action::Reply
@@ -82,7 +109,12 @@ impl App {
         if burn_hidden(&m, &self.identity["id"])
             && !matches!(
                 a,
-                Action::Reveal | Action::Profile(..) | Action::Unlock | Action::Jump
+                Action::Reveal
+                    | Action::ShowContent
+                    | Action::HideContent
+                    | Action::Profile(..)
+                    | Action::Unlock
+                    | Action::Jump
             )
         {
             return;
@@ -90,13 +122,36 @@ impl App {
         if expiry::temporary(&m)
             && matches!(
                 a,
-                Action::Reply | Action::Edit | Action::Pin(_) | Action::Copy
+                Action::Reply
+                    | Action::Edit
+                    | Action::Pin(_)
+                    | Action::Copy
+                    | Action::CopyLink
+                    | Action::Quote
             )
         {
             return;
         }
         match a {
+            Action::ContentWarning(on) => self.set_content_warning(&m, on),
+            Action::ShowContent | Action::HideContent => {
+                if let Some(id) = id
+                    .as_i64()
+                    .filter(|_| sensitive(&m) && !flag(&m, "_unchecked_preview"))
+                {
+                    if matches!(a, Action::ShowContent) && !self.prefs.streamer {
+                        self.discussions.revealed.insert(id);
+                    } else {
+                        self.discussions.revealed.remove(&id);
+                        self.media.close_viewers();
+                    }
+                    self.feed.changed();
+                }
+            }
+            Action::Bot(tap) => self.bot_click(&m, tap),
+            Action::SelfRole(id, on) => self.pick_role(&m, id, on),
             Action::Save => self.organize(&m, false),
+            Action::Select => self.choose_message(&m),
             Action::Remind => self.organize(&m, true),
             Action::Reveal => {
                 if flag(&self.active, "is_dm")
@@ -121,6 +176,7 @@ impl App {
                 }
             }
             Action::File(file) => self.retrieve(file),
+            Action::Video(file) => self.play_video(ctx, &m, file),
             Action::Audio(file, button) => self.play_audio(ctx, &m, file, button),
             Action::View(v) => self.media.viewer = Some(v),
             Action::Photo(url, fallback) => {
@@ -149,6 +205,15 @@ impl App {
                 }
             }
             Action::Unlock => self.dm.show(&self.active),
+            Action::Quote => self.quote(&m),
+            Action::Thread => self.open_thread(&m, None),
+            Action::Readers => self.show_readers(&m),
+            Action::CopyLink => {
+                if let Some(link) = self.post_link(&m) {
+                    ctx.copy_text(link);
+                    self.status = "Message link copied.".into()
+                }
+            }
             Action::Copy => ctx.copy_text(crate::dm::readable(&m).to_owned()),
             Action::Reply => {
                 self.nav.reply = Some(m);
@@ -251,6 +316,7 @@ impl App {
         }
         self.options.delivery = Default::default();
         self.nav.reply = None;
+        self.nav.quote = None;
         self.nav.scroll_latest = true;
         self.draft.clear();
         self.status.clear();
@@ -263,6 +329,7 @@ impl App {
     fn compose(&mut self, ui: &mut eg::Ui, p: Palette) {
         self.audio_controls(ui, p);
         self.composer_feedback(ui, p);
+        self.selection_bar(ui, p);
         self.unconfirmed(ui, p);
         self.undo_bar(ui, p);
         if !self.status.is_empty() {
@@ -291,40 +358,47 @@ impl App {
         if !self.files.note.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(p.muted, &self.files.note);
-                if !self.files.busy() && ui.small_button("Dismiss").clicked() {
+                if !self.files.busy()
+                    && ui.small_button(self.prefs.language.tr("Dismiss")).clicked()
+                {
                     self.files.note.clear()
                 }
             });
         }
         if !self.can_post() {
+            if flag(&self.active, "is_forum") {
+                self.forum_controls(ui, p);
+                return;
+            }
             if flag(&self.active, "is_dm") && self.dm.cipher(&self.active).is_none() {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(p.muted, self.dm.reason(&self.active));
-                    if ui.button("Encryption").clicked() {
+                    if ui.button(self.prefs.language.tr("Encryption")).clicked() {
                         self.dm.show(&self.active);
                     }
                 });
                 return;
             }
             let msg = if self.active.is_null() {
-                "Join a channel to start chatting."
-            } else if flag(&self.active, "is_forum") {
-                "Forum posts are read only in this build."
+                self.prefs.language.tr("Join a channel to start chatting.")
             } else {
-                "Read only"
+                self.prefs.language.tr("Read only")
             };
             ui.colored_label(p.muted, msg);
             return;
         }
-        if !self.addons.draft.is_empty() {
+        if !self.prefs.streamer
+            && self.addons.same_room(&self.active)
+            && !self.addons.draft.is_empty()
+        {
             ui.horizontal_wrapped(|ui| {
-                ui.label("Plugin draft");
+                ui.label(self.prefs.language.tr("Plugin draft"));
                 ui.colored_label(p.muted, preview(&self.addons.draft, 70));
-                if ui.small_button("Insert").clicked() {
+                if w::hand(ui.small_button(self.prefs.language.tr("Insert"))).clicked() {
                     self.draft.push_str(&std::mem::take(&mut self.addons.draft));
                     self.nav.composer_focus = true;
                 }
-                if ui.small_button("Dismiss").clicked() {
+                if w::hand(ui.small_button(self.prefs.language.tr("Dismiss"))).clicked() {
                     self.addons.draft.clear();
                 }
             });
@@ -336,7 +410,8 @@ impl App {
                 preview(crate::dm::readable(reply), 70)
             );
             ui.horizontal(|ui| {
-                if ui.small_button("×").clicked() {
+                self.ping_option(ui, p);
+                if w::hand(ui.small_button("×")).clicked() {
                     self.nav.reply = None;
                 }
                 ui.add(eg::Label::new(eg::RichText::new(caption).color(p.accent)).truncate());
@@ -385,7 +460,12 @@ impl App {
         let normal = !expiry::temporary(m);
         let unlocked = !dm::protected(m) && normal;
         let organize = self.can_organize(m);
-        ui.set_min_width(176.);
+        let width = if self.prefs.language == crate::language::Language::English {
+            176.
+        } else {
+            260.
+        };
+        ui.set_min_width(width);
         ui.spacing_mut().item_spacing.y = 1.;
         if post && self.active["reactions_enabled"] != 0 {
             ui.horizontal(|ui| {
@@ -405,7 +485,7 @@ impl App {
                     ui,
                     p,
                     i::SMILE_PLUS,
-                    "Choose reaction",
+                    self.prefs.language.tr("Choose reaction"),
                     false,
                     27.,
                     17.,
@@ -421,7 +501,24 @@ impl App {
         for (show, g, label, a) in [
             (search, i::ARROW_RIGHT, "Jump to message", Action::Jump),
             (post && normal, i::REPLY, "Reply", Action::Reply),
+            (
+                self.can_discuss(m),
+                i::MESSAGES_SQUARE,
+                if m["thread"]["count"].as_i64().unwrap_or_default() > 0 {
+                    "Open thread"
+                } else {
+                    "Start thread"
+                },
+                Action::Thread,
+            ),
+            (self.can_quote(m), i::CORNER_UP_LEFT, "Quote", Action::Quote),
             (unlocked, i::COPY, "Copy text", Action::Copy),
+            (
+                self.post_link(m).is_some(),
+                i::LINK,
+                "Copy message link",
+                Action::CopyLink,
+            ),
             (
                 organize,
                 i::FOLDER_OPEN,
@@ -434,10 +531,26 @@ impl App {
             ),
             (organize, i::CLOCK_3, "Remind me…", Action::Remind),
             (
+                self.can_show_readers(m),
+                i::CHECK_CHECK,
+                "Seen by…",
+                Action::Readers,
+            ),
+            (
                 post && own && unlocked && !m["poll"].is_object(),
                 i::PENCIL,
                 "Edit message",
                 Action::Edit,
+            ),
+            (
+                !search && self.can_mark(m),
+                if sensitive(m) { i::EYE } else { i::EYE_OFF },
+                if sensitive(m) {
+                    "Remove warning"
+                } else {
+                    "Mark as sensitive"
+                },
+                Action::ContentWarning(!sensitive(m)),
             ),
             (
                 post && normal,
@@ -449,12 +562,24 @@ impl App {
                 },
                 Action::Pin(origin),
             ),
+            (
+                !search && self.selectable_message(m),
+                i::CIRCLE_CHECK,
+                if self.selected(m["id"].as_i64()) {
+                    "Deselect message"
+                } else {
+                    "Select message"
+                },
+                Action::Select,
+            ),
             (own && post, i::TRASH_2, "Delete message…", Action::Delete),
         ] {
             if !show {
                 continue;
             }
-            let (rect, r) = ui.allocate_exact_size(eg::vec2(176., 29.), eg::Sense::click());
+            let (rect, r) = ui.allocate_exact_size(eg::vec2(width, 29.), eg::Sense::click());
+            let label = self.prefs.language.tr(label);
+            r.widget_info(|| eg::WidgetInfo::labeled(eg::WidgetType::Button, r.enabled(), label));
             let color = if g == i::TRASH_2 { p.danger } else { p.text };
             if r.hovered() {
                 ui.painter().rect_filled(rect, 6, p.hover);
@@ -483,6 +608,9 @@ impl App {
         let reactions = m["reactions"].as_array().filter(|v| !v.is_empty())?;
         let mut groups = BTreeMap::<&str, (usize, bool)>::new();
         for r in reactions {
+            if role_menu::seeded(m, s(r, "emoji")) {
+                continue;
+            }
             let (count, mine) = groups.entry(s(r, "emoji")).or_default();
             *count += 1;
             *mine |= r["user_id"] == self.identity["id"];
@@ -573,6 +701,19 @@ impl App {
         });
         result
     }
+    pub(crate) fn message_person<'a>(&'a self, m: &'a Value) -> &'a Value {
+        if m["persona_id"].is_i64()
+            || m["persona_avatar"].is_string()
+            || m["webhook_username"].is_string()
+        {
+            m
+        } else {
+            self.person(&m["user_id"])
+                .filter(|u| u["avatar"].is_string() || !m["avatar"].is_string())
+                .unwrap_or(m)
+        }
+    }
+
     pub(crate) fn row(
         &self,
         ui: &mut eg::Ui,
@@ -582,6 +723,9 @@ impl App {
         search: bool,
         clock: Option<&str>,
     ) -> (Option<Action>, f32) {
+        if self.covered(m) || flag(m, "_unchecked_preview") {
+            return (self.cover_row(ui, p, m, search), 0.);
+        }
         let grouped = clock.is_none();
         let row_start = ui.cursor().top();
         let mut content_top = row_start;
@@ -617,15 +761,7 @@ impl App {
                             eg::Sense::hover()
                         },
                     );
-                    let person =
-                        if m["persona_avatar"].is_string() || m["webhook_username"].is_string() {
-                            m
-                        } else {
-                            self.person(&m["user_id"])
-                                .filter(|u| u["avatar"].is_string() || !m["avatar"].is_string())
-                                .unwrap_or(m)
-                        };
-                    self.avatar_at(ui, p, person, rect, p.bg, false);
+                    self.avatar_at(ui, p, self.message_person(m), rect, p.bg, false);
                     if let Some(uid) = uid {
                         if w::hand(r).on_hover_text(name).clicked() {
                             action = Some(Action::Profile(uid, rect))
@@ -635,13 +771,27 @@ impl App {
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing = eg::vec2(8., if compact { 1. } else { 3. });
+                    if let Some(id) = m["quoteOf"].as_i64().filter(|&id| id > 0) {
+                        if w::hand(ui.link(R::new("View quoted message").size(12.))).clicked() {
+                            action = Some(Action::Parent(id));
+                        }
+                    }
                     if let Some(reply) = m.get("replyContext").filter(|v| v.is_object()) {
                         ui.horizontal(|ui| {
                             ui.label(w::glyph(i::CORNER_UP_LEFT, 13., p.muted));
                             let label = format!(
                                 "{}   {}",
                                 s(reply, "username"),
-                                preview(dm::readable(reply), 120)
+                                if sensitivity::verified_excerpt(
+                                    &self.active,
+                                    &self.messages,
+                                    s(&self.active, "code"),
+                                    reply
+                                ) {
+                                    preview(&sensitivity::summary(reply), 120)
+                                } else {
+                                    "View original message".into()
+                                }
                             );
                             let r = ui.add(
                                 eg::Label::new(R::new(label).color(p.muted).size(13.))
@@ -667,32 +817,51 @@ impl App {
                             .truncate()
                             .selectable(false)
                             .sense(eg::Sense::click());
-                            let width = (ui.available_width() - 84.).max(48.).min(
-                                w::text_width(
-                                    ui,
-                                    &short,
-                                    eg::FontId::new(
-                                        if compact { 13.5 } else { 15. },
-                                        eg::FontFamily::Name("Semibold".into()),
-                                    ),
-                                ) + 1.,
-                            );
+                            let persona = m["persona_id"].is_i64();
+                            let width = (ui.available_width() - if persona { 136. } else { 84. })
+                                .max(48.)
+                                .min(
+                                    w::text_width(
+                                        ui,
+                                        &short,
+                                        eg::FontId::new(
+                                            if compact { 13.5 } else { 15. },
+                                            eg::FontFamily::Name("Semibold".into()),
+                                        ),
+                                    ) + 1.,
+                                );
                             let r = ui.add_sized(eg::vec2(width, 18.), button);
                             let anchor = r.rect;
                             if let Some(id) = uid {
-                                if w::hand(r).on_hover_text("View profile").clicked() {
+                                if w::hand(r)
+                                    .on_hover_text(self.prefs.language.tr("View profile"))
+                                    .clicked()
+                                {
                                     action = Some(Action::Profile(id, anchor))
                                 }
+                            }
+                            if persona {
+                                ui.label(R::new("Persona").size(11.).color(p.link))
+                                    .on_hover_text(
+                                        "Click the name to see the account behind this persona.",
+                                    );
                             }
                             ui.label(R::new(clock).size(11.5).color(p.muted))
                                 .on_hover_ui(|ui| {
                                     ui.label(time_ui::local(created));
                                 });
-                            if !self.prefs.streamer && self.addons.enabled() {
+                            if !self.prefs.streamer
+                                && self.addons.enabled()
+                                && self.addons.same_room(&self.active)
+                            {
                                 let badge = self.addons.badge(&m["id"]);
                                 if !badge.is_empty() {
                                     ui.label(R::new(badge).size(11.5).color(p.link));
                                 }
+                            }
+                            if flag(m, "is_archived") {
+                                ui.label(w::glyph(i::SHIELD_CHECK, 13., p.accent))
+                                    .on_hover_text("Archived · protected from cleanup");
                             }
                             if flag(m, "pinned") {
                                 ui.label(w::glyph(i::PIN, 13., p.accent))
@@ -701,6 +870,10 @@ impl App {
                         });
                     }
                     content_top = ui.cursor().top();
+                    if sensitive(m) && w::hand(ui.small_button("Hide sensitive content")).clicked()
+                    {
+                        action = Some(Action::HideContent);
+                    }
                     self.marker(ui, p, m);
                     let hidden = burn_hidden(m, &self.identity["id"]);
                     if hidden {
@@ -722,6 +895,14 @@ impl App {
                         {
                             action = Some(if keys { Action::Reveal } else { Action::Unlock });
                         }
+                    } else if m["roleMenu"]["roles"]
+                        .as_array()
+                        .is_some_and(|v| !v.is_empty())
+                        && !flag(&self.active, "is_dm")
+                    {
+                        if let Some(a) = self.role_buttons(ui, p, m, search) {
+                            action = Some(a);
+                        }
                     } else if m["poll"].is_object() && !flag(&self.active, "is_dm") {
                         if let Some(a) = self.poll_card(ui, p, m, search) {
                             action = Some(a);
@@ -731,11 +912,21 @@ impl App {
                     {
                         action = Some(a);
                     }
+                    if let Some(label) = self.receipt_label(m) {
+                        ui.label(R::new(label).size(11.5).color(p.muted));
+                    }
+                    if self.thread_chip(ui, p, m) {
+                        action = Some(Action::Thread);
+                    }
                     if m["edited_at"].is_string() {
-                        ui.label(R::new("Edited").size(11.).color(p.muted))
-                            .on_hover_ui(|ui| {
-                                ui.label(time_ui::local(s(m, "edited_at")));
-                            });
+                        ui.label(
+                            R::new(self.prefs.language.tr("Edited"))
+                                .size(11.)
+                                .color(p.muted),
+                        )
+                        .on_hover_ui(|ui| {
+                            ui.label(time_ui::local(s(m, "edited_at")));
+                        });
                     }
                     if let Some(a) = self.reactions(ui, p, m) {
                         action = Some(a)
@@ -750,7 +941,7 @@ impl App {
                     Some(n) == id && t.elapsed() < Duration::from_millis(1450)
                 }));
         let hovered = ui.rect_contains_pointer(r.rect) || menu_open;
-        frame.frame.fill = if anchor {
+        frame.frame.fill = if anchor || (!search && self.selected(id)) {
             p.active
         } else if hovered {
             p.card
@@ -772,7 +963,8 @@ impl App {
             }
             let post = self.can_post() && !expiry::temporary(m);
             let react = post && self.active["reactions_enabled"] != 0;
-            let width = 30. * (1 + u8::from(post) + u8::from(react)) as f32 + 6.;
+            let select = self.selecting() && !search && self.selectable_message(m);
+            let width = 30. * (1 + u8::from(select) + u8::from(post) + u8::from(react)) as f32 + 6.;
             let pos = r.rect.right_top() + eg::vec2(-width - 6., if grouped { -5. } else { -3. });
             let rect = eg::Rect::from_min_size(pos, eg::vec2(width, 32.));
             let mut bar = ui.new_child(
@@ -786,6 +978,27 @@ impl App {
             bar.painter()
                 .rect_stroke(rect, 8, w::stroke(p), eg::StrokeKind::Inside);
             bar.add_space(3.);
+            if select {
+                let selected = self.selected(id);
+                if w::tool_at(
+                    &mut bar,
+                    p,
+                    if selected { i::CIRCLE_CHECK } else { i::SQUARE },
+                    if selected {
+                        self.prefs.language.tr("Deselect message")
+                    } else {
+                        self.prefs.language.tr("Select message")
+                    },
+                    selected,
+                    30.,
+                    16.,
+                    p.accent,
+                )
+                .clicked()
+                {
+                    action = Some(Action::Select);
+                }
+            }
             if react
                 && w::tool_at(
                     &mut bar,
@@ -802,8 +1015,17 @@ impl App {
                 action = Some(Action::Pick)
             }
             if post
-                && w::tool_at(&mut bar, p, i::REPLY, "Reply", false, 30., 16., p.secondary)
-                    .clicked()
+                && w::tool_at(
+                    &mut bar,
+                    p,
+                    i::REPLY,
+                    self.prefs.language.tr("Reply"),
+                    false,
+                    30.,
+                    16.,
+                    p.secondary,
+                )
+                .clicked()
             {
                 action = Some(Action::Reply)
             }
@@ -847,7 +1069,16 @@ impl App {
                 .align(side)
                 .layout(eg::Layout::top_down_justified(eg::Align::Min))
                 .close_behavior(eg::PopupCloseBehavior::CloseOnClick)
-                .show(|ui| self.message_menu(ui, p, m, search, anchor.rect.center()))
+                .show(|ui| {
+                    let height = (ui.ctx().content_rect().height() - 62.).max(155.);
+                    eg::ScrollArea::vertical()
+                        .max_height(height)
+                        .auto_shrink([true, true])
+                        .show(ui, |ui| {
+                            self.message_menu(ui, p, m, search, anchor.rect.center())
+                        })
+                        .inner
+                })
                 .map(|r| r.inner)
             {
                 action = Some(a)
@@ -856,6 +1087,7 @@ impl App {
         (action, content_top - row_start)
     }
     pub fn message_area(&mut self, root: &mut eg::Ui, p: Palette, layout: Layout) {
+        self.update_receipt(root.ctx());
         if self.nav.loading
             && self
                 .nav
@@ -895,20 +1127,14 @@ impl App {
             }
             return;
         }
-        if !self.filter.is_empty() {
-            ui.horizontal(|ui| {
-                let count = self.nav.lookup.as_ref().map_or_else(
-                    || "Filtering loaded messages".to_owned(),
-                    |r| format!("{} of {} results", r.len(), self.nav.total),
-                );
-                ui.colored_label(p.muted, count);
-                if w::hand(ui.button("Clear search")).clicked() {
-                    self.filter.clear();
-                    self.nav.lookup = None;
-                }
-            });
+        if !self.filter.is_empty() && self.search_header(ui, p) {
+            return;
         }
         let searching = !self.filter.is_empty();
+        if !searching && flag(&self.active, "is_forum") {
+            self.forum_feed(ui, p);
+            return;
+        }
         let mut feed = std::mem::take(&mut self.feed);
         let latest = !searching && std::mem::take(&mut self.nav.scroll_latest);
         let result = feed.draw(self, ui, p, layout, latest);
@@ -962,7 +1188,9 @@ impl App {
             self.nav.waiting_first = None;
             if let Some(id) = self
                 .messages
-                .last()
+                .iter()
+                .rev()
+                .find(|m| !flag(m, "ephemeral"))
                 .and_then(|m| m["id"].as_i64())
                 .filter(|id| *id > self.nav.last_read)
             {
@@ -1052,6 +1280,12 @@ impl App {
         }
     }
     pub fn dialogs(&mut self, ctx: &eg::Context, p: Palette) {
+        self.readers_dialog(ctx, p);
+        self.manage_selection(ctx, p);
+        if self.nav.add.is_some() && (self.guest() || self.retry.is_some()) {
+            self.nav.add = None;
+            self.nav.extra.clear();
+        }
         if let Some(create) = self.nav.add {
             let response = eg::Modal::new("join".into()).show(ctx, |ui| {
                 ui.set_width(325.);
@@ -1075,28 +1309,23 @@ impl App {
                 );
                 ui.horizontal(|ui| {
                     let ready = !self.nav.extra.trim().is_empty();
-                    if ui
-                        .add_enabled(
-                            ready,
-                            eg::Button::new(if create { "Create" } else { "Join" }),
-                        )
-                        .clicked()
+                    if w::hand(ui.add_enabled(
+                        ready,
+                        eg::Button::new(if create { "Create" } else { "Join" }),
+                    ))
+                    .clicked()
                         || ready && e.lost_focus() && ui.input(|i| i.key_pressed(eg::Key::Enter))
                     {
-                        if create {
-                            self.emit("create-channel", json!({"name":self.nav.extra.trim()}))
-                        } else {
-                            self.emit("join-channel", json!({"code":self.nav.extra.trim()}))
-                        }
-                        self.nav.add = None;
-                        self.nav.extra.clear();
+                        self.confirm_channel();
                     }
-                    if ui.button("Cancel").clicked() {
+                    if w::hand(ui.button(self.prefs.language.tr("Cancel"))).clicked() {
+                        self.nav.extra.clear();
                         self.nav.add = None;
                     }
                 });
             });
             if response.should_close() {
+                self.nav.extra.clear();
                 self.nav.add = None;
             }
         }
@@ -1104,13 +1333,13 @@ impl App {
             let mut finish = false;
             let mut payload = None;
             let response=eg::Modal::new("edit".into()).show(ctx,|ui|{
-                ui.set_width(395.);ui.label(bold("Edit message",20.));
+                ui.set_width(395.);ui.label(bold(self.prefs.language.tr("Edit message"),20.));
                 ui.edit(eg::TextEdit::multiline(text).desired_rows(4).desired_width(366.).margin(9));
                 ui.horizontal(|ui|{
-                    if ui.add_enabled(!text.trim().is_empty(),eg::Button::new("Save changes")).clicked(){
+                    if ui.add_enabled(!text.trim().is_empty(),eg::Button::new(self.prefs.language.tr("Save changes"))).clicked(){
                         payload=Some(json!({"channelCode":self.active["code"],"messageId":msg["id"],"content":text.trim()}));finish=true;
                     }
-                    if ui.button("Cancel").clicked(){finish=true;}
+                    if ui.button(self.prefs.language.tr("Cancel")).clicked(){finish=true;}
                 });
             });
             if let Some(mut data) = payload {
@@ -1127,14 +1356,14 @@ impl App {
         if let Some(msg) = self.nav.delete.clone() {
             let response = eg::Modal::new("delete".into()).show(ctx, |ui| {
                 ui.set_width(350.);
-                ui.label(bold("Delete this message?", 20.));
+                ui.label(bold(self.prefs.language.tr("Delete this message?"), 20.));
                 ui.label(preview(crate::dm::readable(&msg), 160));
                 ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(self.prefs.language.tr("Cancel")).clicked() {
                         self.nav.delete = None;
                     }
                     if ui
-                        .button(bold("Delete message", 14.).color(p.danger))
+                        .button(bold(self.prefs.language.tr("Delete message"), 14.).color(p.danger))
                         .clicked()
                     {
                         self.emit(

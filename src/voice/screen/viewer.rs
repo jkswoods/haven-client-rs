@@ -1,11 +1,11 @@
-//! One opt-in decoder per call. The RTP read task drains unselected tracks
+//! One bounded decoder per selected tile. The RTP read task drains unselected tracks
 //! without decoding them. Screen selection and media never reach plugins.
-use super::frame;
+use super::{frame, Feed};
 use crate::eg;
 use bytes::Bytes;
 use rtc::rtp::Packet;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{
         atomic::{
             AtomicBool,
@@ -18,9 +18,8 @@ use std::{
 };
 
 #[derive(Clone, Default)]
-pub(in crate::voice) struct Sink(Arc<Mutex<Option<Watch>>>);
+pub(in crate::voice) struct Sink(Arc<Mutex<BTreeMap<Feed, Watch>>>, Arc<tokio::sync::Notify>);
 struct Watch {
-    author: i64,
     stream: String,
     tx: SyncSender<Packet>,
     surface: Arc<Surface>,
@@ -45,8 +44,47 @@ impl Drop for Watch {
     }
 }
 impl Sink {
+    pub(in crate::voice) async fn selected(&self) {
+        self.1.notified().await;
+    }
+    pub(in crate::voice) fn selection(&self, author: i64, camera: bool) -> Option<String> {
+        let feed = if camera {
+            Feed::Camera(author)
+        } else {
+            Feed::Screen(author)
+        };
+        self.0.lock().unwrap().get(&feed).map(|w| w.stream.clone())
+    }
+    #[cfg(test)]
     pub fn watch(&self, author: i64, stream: String, ctx: eg::Context) -> Result<(), &'static str> {
         self.stop();
+        self.add(Feed::Screen(author), stream, ctx)
+    }
+    #[cfg(test)]
+    pub(in crate::voice) fn add_screen(&self, author: i64, stream: String) {
+        self.add(Feed::Screen(author), stream, eg::Context::default())
+            .unwrap();
+    }
+    #[cfg(test)]
+    pub(in crate::voice) fn add_camera(&self, author: i64, stream: String) {
+        self.add(Feed::Camera(author), stream, eg::Context::default())
+            .unwrap();
+    }
+    #[cfg(test)]
+    pub(in crate::voice) fn track_frames(&self, id: i64) -> (u64, u64) {
+        let count = |feed| self.rendered(feed).map_or(0, |frame| frame.count);
+        (count(Feed::Screen(id)), count(Feed::Camera(id)))
+    }
+    pub(super) fn add(
+        &self,
+        feed: Feed,
+        stream: String,
+        ctx: eg::Context,
+    ) -> Result<(), &'static str> {
+        self.remove(feed);
+        if self.0.lock().unwrap().len() >= super::MAX_TILES {
+            return Err("Close a video to watch another.");
+        }
         let surface = Arc::new(Surface::default());
         let viewer = surface.clone();
         let (tx, rx) = sync_channel(512);
@@ -82,58 +120,74 @@ impl Sink {
                 }
             })
             .map_err(|_| "Couldn’t start the viewer.")?;
-        *self.0.lock().unwrap() = Some(Watch {
-            author,
-            stream,
-            tx,
-            surface,
-            last_pli: None,
-            last_packet: None,
-        });
+        self.0.lock().unwrap().insert(
+            feed,
+            Watch {
+                stream,
+                tx,
+                surface,
+                last_pli: None,
+                last_packet: None,
+            },
+        );
+        self.1.notify_one();
         Ok(())
     }
-    pub fn stop(&self) {
-        self.0.lock().unwrap().take();
+    pub(super) fn remove(&self, feed: Feed) {
+        self.0.lock().unwrap().remove(&feed);
     }
-    pub(super) fn receiving_since(&self, since: Instant) -> bool {
+    #[cfg(test)]
+    pub fn stop(&self) {
+        self.0.lock().unwrap().clear();
+    }
+    pub(super) fn receiving_since(&self, feed: Feed, since: Instant) -> bool {
         self.0
             .lock()
             .unwrap()
-            .as_ref()
+            .get(&feed)
             .and_then(|w| w.last_packet)
             .is_some_and(|t| t.saturating_duration_since(since) > Duration::from_secs(2))
     }
     #[cfg(test)]
     pub(in crate::voice) fn decoded_frames(&self) -> u64 {
-        self.rendered().map_or(0, |frame| frame.count)
+        self.0
+            .lock()
+            .unwrap()
+            .values()
+            .map(|w| w.surface.image.lock().unwrap().count)
+            .sum()
     }
     #[cfg(test)]
     pub(super) fn simulate_frame(&self, last_packet: Option<Instant>) {
         let mut guard = self.0.lock().unwrap();
-        let watch = guard.as_mut().unwrap();
+        let watch = guard.values_mut().next().unwrap();
         watch.surface.image.lock().unwrap().count += 1;
         watch.last_packet = last_packet;
     }
-    pub(super) fn rendered(&self) -> Option<Rendered> {
+    #[cfg(feature = "preview-examples")]
+    pub(super) fn set_sample(&self, feed: Feed, frame: Rendered) {
+        let watches = self.0.lock().unwrap();
+        *watches[&feed].surface.image.lock().unwrap() = frame;
+    }
+    pub(super) fn rendered(&self, feed: Feed) -> Option<Rendered> {
         self.0
             .lock()
             .unwrap()
-            .as_ref()
+            .get(&feed)
             .map(|w| w.surface.image.lock().unwrap().clone())
     }
     /// True means send one RTCP PLI. Rate limit recovery even if every
     /// packet is unusable or the channel is temporarily overloaded.
     pub fn receive(&self, author: i64, stream: &str, packet: Packet) -> bool {
         let mut guard = self.0.lock().unwrap();
-        let Some(w) = guard.as_mut() else {
-            return false;
-        };
-        if w.author != author
-            || (!w.stream.is_empty() && w.stream != stream)
-            || packet.payload.is_empty()
-        {
+        if packet.payload.is_empty() {
             return false;
         }
+        let Some((_, w)) = guard.iter_mut().find(|(feed, w)| {
+            feed.author() == author && (w.stream.is_empty() || w.stream == stream)
+        }) else {
+            return false;
+        };
         w.last_packet = Some(Instant::now());
         if w.tx.try_send(packet).is_err() {
             w.surface.needs_keyframe.store(true, Release);
@@ -342,6 +396,6 @@ mod tests {
         assert!(!viewer.receive(2, "screen", p.clone()));
         viewer.stop();
         assert!(!viewer.receive(2, "screen", p));
-        assert!(viewer.rendered().is_none());
+        assert!(viewer.rendered(Feed::Screen(2)).is_none());
     }
 }

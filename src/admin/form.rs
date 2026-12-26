@@ -1,3 +1,4 @@
+mod relay;
 use super::{
     fields::{self, Field, Kind, FIELDS},
     *,
@@ -15,6 +16,7 @@ struct Change {
 }
 #[derive(Default)]
 pub(super) struct Form {
+    relay: relay::Relay,
     values: BTreeMap<&'static str, String>,
     ready: bool,
     edits: BTreeMap<&'static str, Change>,
@@ -38,6 +40,7 @@ impl Form {
     }
     pub fn discard(&mut self) {
         self.edits.clear();
+        self.relay = Default::default();
         self.pending.clear();
         self.saving = None;
         self.notice.clear();
@@ -69,19 +72,25 @@ impl Form {
             })
             .raw = raw;
     }
+    fn finish_save(&mut self) {
+        if !self.pending.is_empty() || self.relay.pending.is_some() {
+            return;
+        }
+        if self.saving.take().is_some() && !self.problem {
+            self.notice = "Changes saved".into();
+        }
+    }
     fn receive(&mut self, field: &'static Field, value: &str) {
         self.values.insert(field.key, value.into());
         if self.edits.get(field.key).is_some_and(|d| d.raw == value) {
             self.edits.remove(field.key);
-            if self.pending.remove(field.key) && self.pending.is_empty() {
-                self.saving = None;
-                self.problem = false;
-                self.notice = "Changes saved".into();
-            }
+            self.pending.remove(field.key);
+            self.finish_save();
         }
     }
     pub fn packet(&mut self, access: &Access, event: &str, v: &Value) {
         match event {
+            "voice-relay-status" if access.owner => self.relay.received(v),
             "server-settings" if v.is_object() => {
                 for f in FIELDS.iter().filter(|f| f.allowed(access)) {
                     let current = v[f.key].as_str().unwrap_or(f.default);
@@ -110,7 +119,7 @@ impl Form {
         }
     }
     fn prepare(&self, app: &App) -> Result<Vec<(&'static str, String)>, String> {
-        if !self.ready || !app.can_admin() {
+        if !self.ready || !app.can_admin() || app.prefs.streamer {
             return Err("Reconnect and reload server settings.".into());
         }
         let mut changes = vec![];
@@ -166,6 +175,13 @@ impl Form {
                 return;
             }
         };
+        let relay = match self.relay_command(app, &changes) {
+            Ok(command) => command,
+            Err(error) => {
+                self.fail(error);
+                return;
+            }
+        };
         self.edits
             .retain(|k, _| changes.iter().any(|(key, _)| key == k));
         self.confirm = false;
@@ -174,9 +190,17 @@ impl Form {
             return;
         }
         self.saving = Some(Instant::now());
+        self.problem = false;
+        if let Some(body) = relay {
+            let enabled = body["mode"] == "builtin";
+            self.relay.pending = Some((app.request("voice-relay-save", body), enabled));
+        }
         for (key, value) in changes {
             self.edits.get_mut(key).unwrap().raw = value.clone();
             self.pending.insert(key);
+            if key.starts_with("voice_relay_") {
+                continue;
+            }
             if key == "whitelist_enabled" {
                 app.emit("whitelist-toggle", json!({"enabled":value=="true"}));
             } else {
@@ -219,6 +243,7 @@ impl Form {
             .is_some_and(|at| at.elapsed() > Duration::from_secs(7))
         {
             self.pending.clear();
+            self.relay.pending = None;
             self.saving = None;
             if self.notice.is_empty() {
                 self.fail("Haven didn’t confirm every change. Check the remaining fields.");
@@ -283,6 +308,13 @@ impl Form {
         }
         if self.edits.is_empty() {
             return;
+        }
+        if self.confirm && self.edits.keys().any(|key| key.starts_with("voice_relay_")) {
+            ui.label(
+                R::new("Relay restart may interrupt calls.")
+                    .size(12.5)
+                    .color(p.danger),
+            );
         }
         ui.horizontal(|ui| {
             if self.confirm {
@@ -592,6 +624,9 @@ impl Form {
                                 }
                             });
                         }
+                    }
+                    if f.key == "voice_relay_mode" {
+                        self.relay.ui(ui, p, app);
                     }
                     if !f.hint.is_empty() {
                         ui.label(R::new(f.hint).size(12.5).color(p.muted));

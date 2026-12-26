@@ -1,3 +1,4 @@
+mod rotation;
 use crate::{flag, s, App};
 use serde_json::{json, Value};
 /// A hidden parent makes its children private too. Fail closed while the
@@ -24,6 +25,8 @@ pub(crate) fn public_channel(room: &Value, channels: &[Value]) -> bool {
 }
 pub(crate) fn restricted(ch: &Value) -> bool {
     ch["code_visibility"] == "private"
+        || !ch["role_gate"].is_null()
+        || !ch["roleGate"].is_null()
         || [
             "is_dm",
             "is_group",
@@ -63,6 +66,7 @@ pub struct State {
     pub rooms: crate::rooms::RoomIndex,
     pub unread_total: std::cell::OnceCell<u64>,
     pub find: bool,
+    pub search_ui: crate::rooms::Search,
     pub focus_find: bool,
     pub collapsed: std::collections::HashSet<String>,
     pub pending: String,
@@ -71,11 +75,16 @@ pub struct State {
     pub sent_typing: Option<Instant>,
     pub last_read: i64,
     pub reply: Option<Value>,
+    pub quote: Option<(i64, String)>,
+    pub no_reply_ping: bool,
     pub edit: Option<(Value, String)>,
     pub delete: Option<Value>,
     pub add: Option<bool>,
     pub extra: String,
     pub pins: Option<Vec<Value>>,
+    pub rating: Option<crate::messages::sensitivity::Change>,
+    pub arrived: Option<i64>,
+    pub floating_pins: Option<crate::rooms::pins::Panel>,
     pub history: Option<Instant>,
     pub loading: bool,
     pub older: bool,
@@ -144,9 +153,16 @@ impl App {
             self.status = "Reconnect to switch channels.".into();
             return;
         }
+        self.groups.close();
+        self.bots = Default::default();
+        self.role_choice = None;
+        self.receipts.close();
+        self.discussions.leave();
+        self.calendar.leave();
         self.outbox.pause_sends();
         self.player.stop();
         self.note = None;
+        self.return_upload();
         self.files.leave_draft();
         self.options.switch(
             s(&self.active, "code"),
@@ -188,15 +204,17 @@ impl App {
         self.active = c;
         self.nav.selected = u8::from(flag(&self.active, "is_dm"));
         self.nav.narrow = false;
-        self.nav.find = false;
+        self.clear_search();
         self.dm.open = false;
         self.request_partner();
         self.addons.dirty = true;
         self.nav.reply = None;
+        self.nav.quote = None;
         self.nav.edit = None;
         self.nav.delete = None;
         self.nav.lookup = None;
         self.nav.pins = None;
+        self.nav.rating = None;
         self.nav.motion = Default::default();
         self.nav.member_drawer = false;
         self.nav.expire_at = None;
@@ -218,6 +236,8 @@ impl App {
         self.messages.clear();
         self.people.clear();
         self.reset_profile();
+        self.nav.arrived = None;
+        self.selection = Default::default();
         self.filter.clear();
         self.status.clear();
         if around.is_some() {
@@ -244,6 +264,10 @@ impl App {
     }
     pub fn history(&mut self, before: Option<i64>, around: Option<i64>) {
         if self.retry.is_some() {
+            return;
+        }
+        if flag(&self.active, "is_calendar") {
+            self.nav.loading = false;
             return;
         }
         self.nav.loading = true;
@@ -294,7 +318,18 @@ impl App {
         }
     }
     fn joined(&mut self, data: &Value, restored: bool) {
-        self.channels = data.as_array().cloned().unwrap_or_default();
+        let mut rooms = data.as_array().cloned().unwrap_or_default();
+        if self.guest() {
+            rooms.retain(|room| !flag(room, "is_dm") && !flag(room, "is_group"));
+        }
+        let rotated = self.rotate_drafts(&rooms);
+        self.channels = rooms;
+        self.update_channel_tags();
+        self.discussions.prune(&self.channels);
+        self.calendar.sync(&self.channels);
+        if restored && self.nav.no_reply_ping {
+            self.emit("reply-ping", json!({"on":false}));
+        }
         self.nav.rooms = Default::default();
         self.nav.unread_total.take();
         if restored
@@ -328,10 +363,12 @@ impl App {
             .cloned()
             .unwrap_or_default();
         self.nav.pending.clear();
-        if self.active["code"] != selected["code"]
+        if rotated
+            || self.active["code"] != selected["code"]
             || flag(&self.active, "is_dm") != flag(&selected, "is_dm")
             || flag(&self.active, "is_group") != flag(&selected, "is_group")
-            || self.active["dm_target"]["id"] != selected["dm_target"]["id"]
+            || !flag(&selected, "is_group")
+                && self.active["dm_target"]["id"] != selected["dm_target"]["id"]
             || self.active["id"] != selected["id"]
         {
             self.select(selected)
@@ -373,6 +410,7 @@ impl App {
                         || flag(&self.identity, "isAdmin")
                         || flag(&self.identity, "is_admin");
                     if !c.screen.has_streams {
+                        c.screen.stop_camera();
                         c.screen.stop();
                     }
                 }
@@ -420,15 +458,80 @@ impl App {
         }
     }
     pub fn packet(&mut self, event: &str, data: &Value) {
+        if matches!(event, "connections" | "connect-token") {
+            self.connection_event(event, data);
+            return;
+        }
         if matches!(event, "force-logout" | "banned") {
             self.auth_ended();
             return;
         }
+        if event == "new-message" && flag(&data["message"], "ephemeral") {
+            let mut m = data["message"].clone();
+            if !self.prefs.streamer
+                && self.connected
+                && self.active["code"] == data["channelCode"]
+                && self.active["code"].is_string()
+                && !self.nav.current_slice
+                && flag(&m, "bot")
+                && (m["recipient_id"] == self.identity["id"] || m["user_id"] == self.identity["id"])
+                && self.identity["id"].is_i64()
+                && m["id"].as_i64().is_some_and(|n| n < 0)
+                && !self.messages.iter().any(|v| v["id"] == m["id"])
+            {
+                crate::dm::incoming(&mut m, flag(&self.active, "is_group"));
+                if flag(&self.active, "is_dm") {
+                    self.dm.dirty = true;
+                }
+                if self
+                    .messages
+                    .iter()
+                    .filter(|v| flag(v, "ephemeral"))
+                    .count()
+                    >= 30
+                {
+                    if let Some(old) = self.messages.iter().position(|v| flag(v, "ephemeral")) {
+                        self.messages.remove(old);
+                    }
+                }
+                self.messages.push(m);
+                self.feed.changed();
+            }
+            return;
+        }
+        self.sensitivity_event(event, data);
+        self.bot_event(event, data);
         let restored = event == "channels-list" && self.restore_connection();
         self.admin_packet(event, data);
+        if event == "mod-warning" {
+            self.warnings.push(data);
+        }
         self.composer_packet(event, data);
+        self.discussion_event(event, data);
+        if matches!(event, "calendar-changed" | "calendar-removed") {
+            self.calendar.event(event, data);
+        }
         self.crypt_packet(event, data);
+        self.group_menu_event(event, data);
+        self.receipt_event(event, data);
+        self.role_event(event, data);
+        self.personal_event(event, data);
+        self.catalog_update(event, data);
+        match event {
+            "server-settings" => self.files.configure(data),
+            "server-setting-changed" => self.files.setting(data),
+            _ => {}
+        }
+        self.pin_event(event, data);
+        self.floating_event(event, data);
+        self.management_event(event, data);
         self.presence(event, data);
+        if matches!(
+            event,
+            "sessions-list" | "encrypted-key-result" | "encrypted-key-stored"
+        ) {
+            self.security_tick(event, data);
+        }
         self.extension_event(event, data);
         self.process_voice(event, data);
         let here = data["channelCode"] == self.active["code"] && self.active["code"].is_string();
@@ -487,6 +590,9 @@ impl App {
         }
         match event {
             "channels-list" => {
+                if (restored || !self.connected) && !self.prefs.streamer && !self.guest() {
+                    self.emit("get-group-invites", json!({}));
+                }
                 if !self.connected {
                     if !self.token.is_empty() {
                         self.media
@@ -495,10 +601,13 @@ impl App {
                     self.addons.start(&self.host, &self.user);
                     self.status.clear();
                     self.signed_in();
+                }
+                if restored || !self.connected {
                     self.emit("get-server-settings", json!({}));
                 }
                 self.connected = true;
                 self.joined(data, restored);
+                self.offer_invite();
                 self.sync_inbox();
             }
             "library-updated" if s(data, "kind") == "emojis" => self.media.reload_emoji(),
@@ -508,6 +617,12 @@ impl App {
             }
             "server-setting-changed" => match s(data, "key") {
                 "max_sound_kb" => self.board.configure(&json!({"max_sound_kb":data["value"]})),
+                "guests_allow_voice" if self.guest() => {
+                    self.entry.guest_voice = data["value"] == true || data["value"] == "true";
+                    if !self.entry.guest_voice {
+                        self.call = None;
+                    }
+                }
                 "server_name" | "server_name_effective" => {
                     self.nav.server = preview(s(data, "value"), 52)
                 }
@@ -523,6 +638,13 @@ impl App {
                 _ => {}
             },
             "server-settings" => {
+                if self.guest() && data.is_object() {
+                    self.entry.guest_voice = data["guests_allow_voice"] != false
+                        && data["guests_allow_voice"] != "false";
+                    if !self.entry.guest_voice {
+                        self.call = None;
+                    }
+                }
                 self.board.configure(data);
                 self.nav.gif_search = data
                     .get("gif_search_available")
@@ -554,6 +676,14 @@ impl App {
                 }
                 self.emit("get-channels", json!({}))
             }
+            "temp-channel-created"
+            | "temp-channel-deleted"
+            | "channel-merged"
+            | "channel-code-rotated" => {
+                // A room can change codes or disappear while its timeline is open.
+                // Never join a call or restart a capture on a server broadcast.
+                self.emit("get-channels", json!({}));
+            }
             "channel-created" | "channel-joined" => {
                 if event == "channel-joined" || data["created_by"] == self.identity["id"] {
                     self.nav.pending = s(data, "code").into();
@@ -572,7 +702,7 @@ impl App {
             "message-history" if here => {
                 let mut rows = data["messages"].as_array().cloned().unwrap_or_default();
                 for row in &mut rows {
-                    crate::dm::incoming(row, group)
+                    crate::dm::incoming(row, group);
                 }
                 if let Some(after) = self.nav.after.take() {
                     self.nav.loading = false;
@@ -665,6 +795,7 @@ impl App {
                     }
                 }
                 self.messages = rows;
+                self.history_link(data);
                 self.addons.dirty = true;
             }
             "new-message" | "group-notice" if here && !self.nav.current_slice => {
@@ -746,7 +877,13 @@ impl App {
             "pinned-messages" if here && self.nav.pins.is_some() => {
                 let mut rows = data["pins"].as_array().cloned().unwrap_or_default();
                 for row in &mut rows {
-                    crate::dm::incoming(row, group)
+                    crate::dm::incoming(row, group);
+                    crate::messages::sensitivity::check_excerpt(
+                        &self.active,
+                        &self.messages,
+                        s(&self.active, "code"),
+                        row,
+                    );
                 }
                 self.nav.pins = Some(rows)
             }
@@ -758,30 +895,7 @@ impl App {
                 let until = Instant::now() + std::time::Duration::from_millis(3400);
                 self.nav.typing.insert(s(data, "username").into(), until);
             }
-            "search-results"
-                if !flag(&self.active, "is_dm")
-                    && !group
-                    && data["token"] == self.nav.lookup_token
-                    && !self.filter.is_empty() =>
-            {
-                self.nav.lookup = Some(
-                    data["results"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|m| m["channel_code"] == self.active["code"])
-                        .cloned()
-                        .map(|mut m| {
-                            crate::dm::incoming(&mut m, false);
-                            m
-                        })
-                        .collect(),
-                );
-                self.nav.total = data["total"].as_i64().unwrap_or(0);
-            }
-            "search-throttled" => {
-                self.status = "Please wait a moment before searching again.".into()
-            }
+            "search-results" | "search-throttled" => self.search_reply(event, data),
             _ => {}
         }
     }
@@ -820,18 +934,19 @@ mod tests {
             });
             output.viewport_output[&crate::eg::ViewportId::ROOT].repaint_delay
         };
-        app.packet(
-            "user-typing",
-            &json!({"channelCode":"00000001", "username":"Ash"}),
-        );
-        for _ in 0..5 {
-            frame(&mut app, false);
-        }
-        assert!(frame(&mut app, false) > Duration::from_secs(8));
-        for _ in 0..5 {
-            frame(&mut app, true);
-        }
-        let delay = frame(&mut app, true);
+        let activity = json!({"channelCode":"00000001", "username":"Ash"});
+        let measure = |app: &mut App, visible| {
+            app.packet("user-typing", &activity);
+            for _ in 0..5 {
+                frame(app, visible);
+            }
+            // Warming up fonts and layout can consume the original deadline
+            // under load. Measure a fresh event with the view already settled.
+            app.packet("user-typing", &activity);
+            frame(app, visible)
+        };
+        assert!(measure(&mut app, false) > Duration::from_secs(8));
+        let delay = measure(&mut app, true);
         assert!(
             (Duration::from_secs(1)..=Duration::from_millis(3400)).contains(&delay),
             "{delay:?}"

@@ -96,6 +96,10 @@ pub(super) struct Shortcuts {
     primary: Option<HotKey>,
     passive: Option<Watch>,
     push: Option<HotKey>,
+    commands: [Option<HotKey>; 2],
+    pub(super) toggles: toggles::Input,
+    media: toggles::Input,
+    media_scope: Option<(u64, Instant, Instant)>,
     gate: Arc<std::sync::Mutex<talk::Gate>>,
     extra: Vec<(HotKey, usize)>,
     pub pointer: Pointer,
@@ -113,11 +117,23 @@ impl Shortcuts {
         let ctx = ctx.clone();
         let gate = Arc::new(std::sync::Mutex::new(talk::Gate::default()));
         let input = gate.clone();
+        let toggles = toggles::Input::default();
+        let actions = toggles.clone();
+        let media = toggles::Input::default();
+        let player = media.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
             if e.id == key && enabled.load(Acquire) {
                 if e.state == HotKeyState::Pressed && shots.try_send(Instant::now()).is_ok() {
                     ctx.request_repaint_of(eg::ViewportId::ROOT);
                 }
+                return;
+            }
+            if actions
+                .lock()
+                .is_ok_and(|mut g| g.event(&e, Instant::now()))
+                || player.lock().is_ok_and(|mut g| g.event(&e, Instant::now()))
+            {
+                ctx.request_repaint_of(eg::ViewportId::ROOT);
                 return;
             }
             let voice = input
@@ -135,10 +151,130 @@ impl Shortcuts {
             primary: None,
             passive: None,
             push: None,
+            commands: Default::default(),
+            toggles,
+            media,
+            media_scope: None,
             gate,
             extra: Vec::new(),
             pointer,
         })
+    }
+    fn media_keys() -> [HotKey; 2] {
+        // X11 names the physical Play/Pause button XF86AudioPlay.
+        let play = if cfg!(target_os = "linux") {
+            Code::MediaPlay
+        } else {
+            Code::MediaPlayPause
+        };
+        [
+            HotKey::new(None, play),
+            HotKey::new(None, Code::MediaTrackNext),
+        ]
+    }
+    fn register_media(
+        mut register: impl FnMut(HotKey) -> bool,
+        mut undo: impl FnMut(HotKey),
+    ) -> bool {
+        let commands = Self::media_keys();
+        for (index, &command) in commands.iter().enumerate() {
+            if !register(command) {
+                // macOS remembers a media binding before the OS grants
+                // or denies the system-defined event listener.
+                #[cfg(target_os = "macos")]
+                undo(command);
+                for &previous in &commands[..index] {
+                    undo(previous);
+                }
+                return false;
+            }
+        }
+        true
+    }
+    fn clear_media(&mut self) {
+        if self.media_scope.take().is_none() {
+            return;
+        }
+        if let Ok(mut gate) = self.media.lock() {
+            gate.bind([None; 2]);
+        }
+        for key in Self::media_keys() {
+            let _ = self.manager.unregister(key);
+        }
+    }
+    pub(super) fn update_media(
+        ctx: &eg::Context,
+        app: &mut App,
+        keys: &mut Option<Self>,
+        enabled: bool,
+    ) {
+        let target = if enabled { app.listen_keys() } else { None };
+        if keys.as_ref().and_then(|m| m.media_scope) != target {
+            if let Some(manager) = keys.as_mut() {
+                manager.clear_media();
+            }
+            let Some(scope) = target else {
+                return;
+            };
+            if keys.is_none() {
+                *keys = Self::new(ctx).ok();
+            }
+            let Some(manager) = keys else {
+                app.listen_keys_failed();
+                return;
+            };
+            let commands = Self::media_keys();
+            if !Self::register_media(
+                |k| manager.manager.register(k).is_ok(),
+                |k| {
+                    let _ = manager.manager.unregister(k);
+                },
+            ) {
+                app.listen_keys_failed();
+                return;
+            }
+            manager.media_scope = Some(scope);
+            if let Ok(mut gate) = manager.media.lock() {
+                gate.bind(commands.map(Some));
+            }
+        }
+        if let (Some(manager), Some(scope)) = (keys, target) {
+            let now = Instant::now();
+            let next = || {
+                manager
+                    .media
+                    .lock()
+                    .ok()
+                    .and_then(|mut gate| gate.next(now))
+            };
+            while let Some(index) = next() {
+                app.listen_key(scope, index == 1);
+            }
+        }
+    }
+    pub(super) fn clear_toggles(&mut self) {
+        if let Ok(mut gate) = self.toggles.lock() {
+            gate.bind([None; 2]);
+        }
+        for key in std::mem::take(&mut self.commands).into_iter().flatten() {
+            let _ = self.manager.unregister(key);
+        }
+    }
+    pub(super) fn bind_toggles(&mut self, commands: [Option<HotKey>; 2]) -> Result<(), usize> {
+        let mut result = Ok(());
+        for (n, key) in commands.into_iter().enumerate() {
+            if let Some(key) = key {
+                if self.manager.register(key).is_ok() {
+                    self.commands[n] = Some(key);
+                } else {
+                    result = Err(n);
+                }
+            }
+        }
+        if let Ok(mut gate) = self.toggles.lock() {
+            gate.bind(self.commands);
+        }
+        result
     }
     pub fn bind_screenshot(&mut self, yes: bool) -> Result<(), String> {
         if self.screenshot.load(Acquire) == yes {
@@ -309,6 +445,8 @@ impl Drop for Shortcuts {
     fn drop(&mut self) {
         let _ = self.bind_screenshot(false);
         self.release_talk();
+        self.clear_toggles();
+        self.clear_media();
         self.clear()
     }
 }
@@ -509,4 +647,30 @@ fn passive_gestures_are_ordered_and_stale_releases_cancel() {
         .unwrap();
     assert!(matches!(watch.next(), Some(Gesture::Cancel)));
     assert!(watch.next().is_none());
+}
+
+#[test]
+fn media_keys_roll_back_as_a_pair_without_touching_call_shortcuts() {
+    let commands = Shortcuts::media_keys();
+    for blocked in [Some(commands[0]), Some(commands[1]), None] {
+        let mut registered = Vec::new();
+        let mut released = Vec::new();
+        let ok = Shortcuts::register_media(
+            |key| {
+                if blocked == Some(key) {
+                    return false;
+                }
+                registered.push(key);
+                true
+            },
+            |key| released.push(key),
+        );
+        assert_eq!(ok, blocked.is_none());
+        if ok {
+            assert_eq!(registered, commands);
+            assert!(released.is_empty());
+        } else {
+            assert!(registered.iter().all(|k| released.contains(k)));
+        }
+    }
 }

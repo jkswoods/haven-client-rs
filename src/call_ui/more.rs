@@ -6,6 +6,9 @@ use std::time::Instant;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CallAction {
     Health,
+    Queue,
+    Camera,
+    StopCamera,
     Share,
     StopShare,
     Clip,
@@ -16,7 +19,10 @@ pub(crate) enum CallAction {
 
 #[derive(Clone, Copy)]
 pub(crate) struct CallMenu {
+    lang: crate::language::Language,
     start: Instant,
+    camera: bool,
+    on_camera: bool,
     share: bool,
     sharing: bool,
     clips: bool,
@@ -24,12 +30,16 @@ pub(crate) struct CallMenu {
     pause_triggers: Option<bool>,
     playing: bool,
     health: bool,
+    queue: bool,
 }
 impl CallMenu {
     pub fn for_app(app: &App) -> Option<Self> {
         let call = app.call.as_ref().filter(|c| c.joined())?;
         Some(Self {
+            lang: app.prefs.language,
             start: call.start,
+            camera: !app.prefs.streamer && call.screen.can_choose_camera(),
+            on_camera: call.screen.has_camera(),
             share: call.screen.has_streams && !call.screen.choosing(),
             sharing: call.screen.live() || call.screen.requesting(),
             clips: app.can_clip(),
@@ -40,25 +50,39 @@ impl CallMenu {
                 .filter(|_| app.owns_trigger_input() && app.board_ready()),
             playing: app.board.playing(),
             health: !app.prefs.streamer,
+            queue: !app.prefs.streamer && app.music_allowed(),
         })
     }
     fn items(self) -> impl Iterator<Item = CallAction> {
         use CallAction::*;
         [
             (self.sharing || self.share).then_some(if self.sharing { StopShare } else { Share }),
+            (self.on_camera || self.camera).then_some(if self.on_camera {
+                StopCamera
+            } else {
+                Camera
+            }),
             self.clips.then_some(Clip),
             self.buffering.then_some(StopClips),
             self.pause_triggers.map(PauseTriggers),
             self.playing.then_some(StopSound),
+            self.queue.then_some(Queue),
             self.health.then_some(Health),
         ]
         .into_iter()
         .flatten()
     }
+    pub(crate) fn offers(self, action: CallAction) -> bool {
+        self.items().any(|item| item == action)
+    }
     pub fn available(self) -> bool {
         self.items().next().is_some()
     }
     fn visible(mut self, mini: bool) -> impl Iterator<Item = CallAction> {
+        if mini {
+            self.queue = false;
+            self.camera = false;
+        }
         // Keep urgent controls reachable in the four-row floating menu.
         // The full window always offers diagnostics and trigger controls.
         if mini && self.items().count() > 4 {
@@ -66,6 +90,9 @@ impl CallMenu {
         }
         if mini && self.items().count() > 4 {
             self.pause_triggers = None;
+        }
+        if mini && self.items().count() > 4 {
+            self.clips = false;
         }
         self.items()
     }
@@ -82,6 +109,21 @@ impl CallMenu {
         };
         for action in self.visible(mini) {
             let (icon, label, help) = match action {
+                Camera => (
+                    i::VIDEO,
+                    "Camera…",
+                    "Choose a camera and confirm before sharing it with the call",
+                ),
+                StopCamera => (
+                    i::SQUARE_STOP,
+                    "Stop camera",
+                    "Turn off your camera without stopping a screen share",
+                ),
+                Queue => (
+                    i::MUSIC_2,
+                    "Listen Together",
+                    "View the call queue or sync a file from this device",
+                ),
                 Health => (
                     i::ACTIVITY,
                     "Call health",
@@ -119,7 +161,9 @@ impl CallMenu {
                 ),
                 StopSound => (i::VOLUME_X, "Stop sound", "Stop soundboard playback"),
             };
-            let stop = matches!(action, StopShare | StopClips);
+            let label = self.lang.tr(label);
+            let help = self.lang.tr(help);
+            let stop = matches!(action, StopShare | StopClips | StopCamera);
             let (rect, r) =
                 ui.allocate_exact_size(eg::vec2(ui.available_width(), height), eg::Sense::click());
             r.widget_info(|| eg::WidgetInfo::labeled(eg::WidgetType::Button, r.enabled(), label));
@@ -145,7 +189,7 @@ impl CallMenu {
                 ui.painter().text(
                     rect.right_center() - eg::vec2(9., 0.),
                     eg::Align2::RIGHT_CENTER,
-                    "Off",
+                    self.lang.tr("Off"),
                     eg::FontId::proportional(12.),
                     p.muted,
                 );
@@ -176,9 +220,15 @@ impl CallMenu {
         } else {
             eg::RectAlign::BOTTOM_START
         };
+        let width = if self.lang == crate::language::Language::English {
+            210.
+        } else {
+            256.
+        };
         let mut anchor = button.clone();
         // Align the menu with its trigger in either the header or sidebar.
-        anchor.rect.min.x = (button.rect.right() - 224.).max(ui.ctx().content_rect().left() + 8.);
+        anchor.rect.min.x =
+            (button.rect.right() - width - 14.).max(ui.ctx().content_rect().left() + 8.);
         eg::Popup::from_response(&anchor)
             .id(id)
             .open_memory(None)
@@ -186,7 +236,7 @@ impl CallMenu {
             .layout(eg::Layout::top_down_justified(eg::Align::Min))
             .close_behavior(eg::PopupCloseBehavior::CloseOnClick)
             .show(|ui| {
-                ui.set_width(210.);
+                ui.set_width(width);
                 self.entries(ui, p, false)
             })
             .and_then(|r| r.inner)
@@ -266,7 +316,7 @@ impl App {
                     p,
                     ui.available_width(),
                     i::ELLIPSIS,
-                    "More call actions",
+                    menu.lang.tr("More call actions"),
                     menu.buffering || menu.sharing,
                 );
                 action = menu.popup(ui, p, &button, true);
@@ -281,24 +331,27 @@ impl App {
             ui,
             p,
             i::ELLIPSIS,
-            "More call actions",
+            menu.lang.tr("More call actions"),
             menu.sharing || menu.buffering,
         );
         if let Some(op) = menu.popup(ui, p, &more, false) {
             self.call_action(ui.ctx(), menu, op);
         }
     }
-    fn call_action(&mut self, ctx: &eg::Context, original: CallMenu, op: CallAction) {
+    pub(crate) fn call_action(&mut self, ctx: &eg::Context, original: CallMenu, op: CallAction) {
         let Some(current) = CallMenu::for_app(self) else {
             return;
         };
-        if current.start != original.start || !current.items().any(|v| v == op) {
+        if current.start != original.start || !current.offers(op) {
             return;
         }
         let Some(call) = &mut self.call else { return };
         use CallAction::*;
         match op {
             Health => self.open_call_health(),
+            Queue => call.queue.open = true,
+            Camera => call.screen.choose_camera(ctx),
+            StopCamera => call.screen.stop_camera(),
             Share => {
                 self.nav.narrow = false;
                 call.screen.choose(ctx, self.window_handle);
@@ -319,7 +372,10 @@ mod tests {
     fn call_actions_follow_capabilities_and_stop_controls_follow_live_state() {
         use CallAction::*;
         let mut menu = CallMenu {
+            lang: Default::default(),
             start: Instant::now(),
+            camera: false,
+            on_camera: false,
             share: false,
             sharing: false,
             clips: false,
@@ -327,8 +383,14 @@ mod tests {
             pause_triggers: None,
             playing: false,
             health: false,
+            queue: false,
         };
         assert!(!menu.available());
+        menu.queue = true;
+        assert!(menu.offers(Queue));
+        assert!(menu.visible(true).next().is_none());
+        assert_eq!(menu.visible(false).collect::<Vec<_>>(), [Queue]);
+        menu.queue = false;
         menu.health = true;
         assert_eq!(menu.visible(true).collect::<Vec<_>>(), [Health]);
         menu.health = false;
@@ -336,7 +398,9 @@ mod tests {
         assert_eq!(menu.items().collect::<Vec<_>>(), vec![Share]);
         menu.clips = true;
         assert_eq!(menu.items().collect::<Vec<_>>(), vec![Share, Clip]);
+        assert!(menu.offers(Share));
         menu.sharing = true;
+        assert!(!menu.offers(Share));
         menu.buffering = true;
         assert_eq!(
             menu.items().collect::<Vec<_>>(),

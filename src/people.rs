@@ -1,6 +1,10 @@
 //! Server-authoritative member lists. Channel membership is for mentions,
 //! never a substitute for a presence event.
+mod activity;
 mod avatar;
+mod border;
+mod pictures;
+mod style;
 use crate::widgets::EditMenu as _;
 use crate::{
     chat::preview,
@@ -34,12 +38,16 @@ pub struct Profiles {
     // update an untouched field without overwriting a selection in progress.
     shape: Option<Shape>,
     pending_shape: Option<(Shape, Instant)>,
-    upload: Option<mpsc::Receiver<Result<String, String>>>,
+    upload: Option<pictures::Upload>,
+    editor: pictures::Editor,
+    style: style::Style,
+    manual: activity::Draft,
+    activity: activity::Activity,
     note: String,
 }
 impl Profiles {
     pub fn working(&self) -> bool {
-        self.upload.is_some()
+        self.upload.is_some() || self.editor.loading()
     }
 }
 
@@ -134,10 +142,10 @@ impl Status {
     }
     fn color(self, p: Palette) -> C {
         match self {
-            Self::Online => p.success,
-            Self::Away => C::from_rgb(244, 187, 87),
+            Self::Online => p.online,
+            Self::Away => p.warning,
             Self::Dnd => p.danger,
-            _ => p.muted,
+            _ => p.offline,
         }
     }
     pub fn paint(self, at: &eg::Painter, center: eg::Pos2, r: f32, p: Palette, back: C) {
@@ -312,6 +320,7 @@ fn sort_members(list: &mut [Value]) {
 }
 impl App {
     pub fn presence(&mut self, event: &str, data: &Value) {
+        self.activity_event(event, data);
         match event {
             "online-users" | "online-users-delta" => {
                 let code = s(data, "channelCode");
@@ -384,7 +393,16 @@ impl App {
                         if let Some(shape) = Shape::record(next) {
                             shape.set(card);
                         }
-                        for key in ["online", "status", "statusText", "avatar"] {
+                        for key in [
+                            "online",
+                            "status",
+                            "statusText",
+                            "avatar",
+                            "activity",
+                            "birthday",
+                            "border",
+                            "borderTransform",
+                        ] {
                             if key == "avatar" && next.get(key).is_none() {
                                 continue;
                             }
@@ -393,6 +411,7 @@ impl App {
                     } else {
                         card["online"] = Value::Null;
                         card["status"] = Value::Null;
+                        card["activity"] = Value::Null;
                     }
                 }
             }
@@ -421,8 +440,18 @@ impl App {
                             self.identity[field] = data[field].clone();
                         }
                     }
-                    if let Some(url) = data.get("avatar") {
-                        self.identity["avatar"] = url.clone();
+                    for key in [
+                        "avatar",
+                        "banner",
+                        "bannerColor",
+                        "border",
+                        "borderTransform",
+                        "profileLinks",
+                        "profileTheme",
+                    ] {
+                        if let Some(value) = data.get(key) {
+                            self.identity[key] = value.clone();
+                        }
                     }
                 }
                 if Shape::record(data).is_some() {
@@ -431,6 +460,26 @@ impl App {
                 self.profiles.card = Some(card);
             }
             "avatar-shape-updated" => self.confirm_shape(data),
+            "banner-color-updated" | "profile-theme-updated" | "profile-links-updated"
+                if self.identity["id"].is_i64() =>
+            {
+                let (key, reply) = match event {
+                    "banner-color-updated" => ("bannerColor", "color"),
+                    "profile-theme-updated" => ("profileTheme", "theme"),
+                    _ => ("profileLinks", "links"),
+                };
+                if let Some(value) = data.get(reply) {
+                    self.identity[key] = value.clone();
+                    if let Some(card) = self
+                        .profiles
+                        .card
+                        .as_mut()
+                        .filter(|v| v["id"] == self.identity["id"])
+                    {
+                        card[key] = value.clone();
+                    }
+                }
+            }
             "status-updated" | "bio-updated" => {
                 let own = &self.identity["id"].clone();
                 for u in std::iter::once(&mut self.identity)
@@ -539,9 +588,12 @@ impl App {
         self.profiles.status = s(&self.identity, "status").to_owned();
         self.profiles.bio = s(&self.identity, "bio").to_owned();
         self.profiles.shape = None;
+        self.profiles.style = Default::default();
+        self.profiles.editor = Default::default();
+        self.profiles.manual = Default::default();
     }
     pub fn start_dm(&mut self, id: i64) {
-        if id <= 0 {
+        if self.guest() || id <= 0 {
             return;
         }
         self.profiles.card = None;
@@ -616,11 +668,11 @@ impl App {
             );
         }
         if let Some(tex) = self.profile_picture(ui.ctx(), s(u, "border"), 180) {
-            ui.painter().image(
-                tex.id(),
+            border::paint(
+                ui.painter(),
                 rect.expand(size * 0.08),
-                eg::Rect::from_min_max(eg::Pos2::ZERO, eg::pos2(1., 1.)),
-                C::WHITE,
+                &tex,
+                &u["borderTransform"],
             );
         }
     }
@@ -712,7 +764,7 @@ impl App {
                     ""
                 };
                 if line.is_empty() && st.connected() {
-                    line = s(&u["activity"]["game"], "name")
+                    line = activity::name(u)
                 }
                 if line.is_empty() && matches!(st, Status::Away | Status::Dnd | Status::Invisible) {
                     line = st.label()
@@ -772,38 +824,8 @@ impl App {
         }
         chosen
     }
-    pub fn poll_avatar(&mut self) {
-        self.check_shape();
-        let Some(done) = self
-            .profiles
-            .upload
-            .as_ref()
-            .and_then(|r| r.try_recv().ok())
-        else {
-            return;
-        };
-        self.profiles.upload = None;
-        match done {
-            Ok(url) => {
-                self.profiles.note = "Profile picture updated.".into();
-                let id = self.identity["id"].clone();
-                self.identity["avatar"] = json!(url);
-                for v in self
-                    .people
-                    .iter_mut()
-                    .chain(self.profiles.card.iter_mut())
-                    .filter(|v| v["id"] == id)
-                {
-                    v["avatar"] = json!(url)
-                }
-                self.emit("set-avatar", json!({"url":url}));
-                self.emit("get-channels", json!({}));
-            }
-            Err(e) => self.profiles.note = e,
-        }
-    }
     pub fn profile_dialog(&mut self, ctx: &eg::Context, p: Palette) {
-        if self.profiles.new_dm {
+        if self.profiles.new_dm && !self.guest() {
             self.new_dm_dialog(ctx, p)
         }
         let Some(u) = self.profiles.card.clone() else {
@@ -874,6 +896,20 @@ impl App {
                 }
                 ui.set_width(width);
                 let editing = own && self.profiles.editing;
+                if !self.prefs.reading.contrast {
+                    let colours = if editing {
+                        self.profiles.style.gradient(&u)
+                    } else {
+                        style::gradient(&u)
+                    };
+                    if let Some(colors) = colours {
+                        let bounds = eg::Rect::from_min_size(
+                            ui.cursor().min,
+                            eg::vec2(width, previous.min(available)),
+                        );
+                        style::tint_card(ui, bounds.expand(8.), colors, p);
+                    }
+                }
                 let compact = editing && available < 550.;
                 let actions = editing && self.retry.is_none();
                 if compact {
@@ -884,6 +920,7 @@ impl App {
                 } else {
                     0.
                 };
+                let page = self.profiles.style.page;
                 let mut content = |ui: &mut eg::Ui| {
                     ui.set_width(width);
                     let (rect, _) = ui.allocate_exact_size(
@@ -912,9 +949,13 @@ impl App {
                     } else if let Some(tex) = self.profile_picture(ctx, s(&u, "banner"), 820) {
                         w::picture(ui.painter(), rect, &tex, 11);
                     } else {
-                        let color = theme::color(s(&u, "bannerColor"))
-                            .or_else(|| role_color(role(&u), p))
-                            .unwrap_or_else(|| tint(display(&u), p));
+                        let color = (if editing {
+                            self.profiles.style.banner(&u)
+                        } else {
+                            style::banner(&u)
+                        })
+                        .or_else(|| role_color(role(&u), p))
+                        .unwrap_or_else(|| tint(display(&u), p));
                         ui.painter()
                             .rect_filled(rect, 11, color.gamma_multiply(0.45));
                     }
@@ -1001,6 +1042,12 @@ impl App {
                         if !s(&u, "statusText").is_empty() {
                             rich::show(ui, &self.media, s(&u, "statusText"), p, 14.);
                         }
+                        if self.status_of(&u).connected() {
+                            activity::view(ui, p, &u);
+                        }
+                        if own {
+                            self.stop_activity_button(ui);
+                        }
                         if !s(&u, "bio").is_empty() {
                             ui.add_space(4.);
                             w::caption(ui, p, "About");
@@ -1015,18 +1062,7 @@ impl App {
                                 }
                             });
                         }
-                        if let Some(badges) = u["badges"].as_array().filter(|a| !a.is_empty()) {
-                            ui.horizontal_wrapped(|ui| {
-                                for badge in badges {
-                                    if let Some(label) =
-                                        badge["name"].as_str().or(badge["label"].as_str())
-                                    {
-                                        ui.label(w::glyph(i::BADGE_CHECK, 16., p.link));
-                                        ui.label(bold(label, 12.));
-                                    }
-                                }
-                            });
-                        }
+                        style::details(ui, p, &u);
                         if let Some(date) = s(&u, "createdAt").get(..10) {
                             ui.colored_label(p.muted, format!("Member since {date}"));
                         }
@@ -1045,32 +1081,39 @@ impl App {
                             {
                                 self.start_profile_edit();
                             }
-                            if w::labeled(
-                                ui,
-                                p,
-                                i::LOCK_KEYHOLE,
-                                "Direct message keys",
-                                false,
-                                ui.available_width(),
-                                36.,
-                            )
-                            .clicked()
+                            if !self.guest()
+                                && w::labeled(
+                                    ui,
+                                    p,
+                                    i::LOCK_KEYHOLE,
+                                    "Direct message keys",
+                                    false,
+                                    ui.available_width(),
+                                    36.,
+                                )
+                                .clicked()
                             {
                                 show_keys = true;
                             }
                         }
-                        if w::labeled(
-                            ui,
-                            p,
-                            i::MESSAGE_CIRCLE,
-                            if own { "Message yourself" } else { "Message" },
-                            !own,
-                            ui.available_width(),
-                            39.,
-                        )
-                        .clicked()
+                        if !self.guest()
+                            && !flag(&u, "isGuest")
+                            && !flag(&u, "is_guest")
+                            && w::labeled(
+                                ui,
+                                p,
+                                i::MESSAGE_CIRCLE,
+                                if own { "Message yourself" } else { "Message" },
+                                !own,
+                                ui.available_width(),
+                                39.,
+                            )
+                            .clicked()
                         {
                             message = true
+                        }
+                        if !own {
+                            self.person_mute_button(ui, id);
                         }
                     }
                     if !self.profiles.note.is_empty() {
@@ -1081,7 +1124,7 @@ impl App {
                 // when the measured content cannot fit anywhere on this screen.
                 let height = if previous > available {
                     eg::ScrollArea::vertical()
-                        .id_salt(("overflow", id, editing))
+                        .id_salt(("overflow", id, editing, page))
                         .max_height((available - footer).max(1.))
                         .auto_shrink([false, true])
                         .show(ui, content)
@@ -1153,25 +1196,24 @@ impl App {
             ui.label("Reconnect to edit your profile.");
             return;
         }
+        self.profiles.style.tabs(ui, p);
+        use style::Page;
+        match self.profiles.style.page {
+            Page::About => {}
+            Page::Pictures => return self.picture_panel(ui, p, picture),
+            Page::Colours => return self.profiles.style.colours(ui, p, &self.identity),
+            Page::Links => {
+                return self.profiles.style.edit_links(
+                    ui,
+                    p,
+                    &self.identity,
+                    self.profiles.requested.is_none(),
+                )
+            }
+            Page::Activity => return self.edit_activity(ui, p),
+        }
         let q = &mut self.profiles;
         let w = ui.available_width();
-        if q.upload.is_some() {
-            ui.spinner();
-        } else if w::labeled(ui, p, i::IMAGE, "Change profile picture…", false, w, 35.).clicked()
-        {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Picture", &["png", "jpg", "jpeg", "webp", "gif"])
-                .pick_file()
-            {
-                let host = self.host.clone();
-                let token = self.token.clone();
-                let (tx, rx) = mpsc::channel();
-                q.upload = Some(rx);
-                std::thread::spawn(move || {
-                    let _ = tx.send(files::avatar_upload(&host, &token, &path));
-                });
-            }
-        }
         let selected = current.picker(ui, p, picture);
         if selected != current {
             q.shape = Some(selected);
@@ -1209,15 +1251,33 @@ impl App {
         let q = &mut self.profiles;
         let w = ui.available_width();
         let mut save = false;
+        let ready = q.style.valid() && q.editor.allowed(self.access_rights.has("upload_files"));
         ui.horizontal(|ui| {
             if w::labeled(ui, p, i::X, "Cancel", false, (w - 8.) * 0.42, 37.).clicked() {
                 q.editing = false;
             }
-            save =
-                w::labeled(ui, p, i::CHECK, "Save changes", true, (w - 8.) * 0.58, 37.).clicked();
+            ui.add_enabled_ui(ready, |ui| {
+                save = w::labeled(
+                    ui,
+                    p,
+                    i::CHECK,
+                    if !q.style.valid() {
+                        "Check links"
+                    } else {
+                        "Save changes"
+                    },
+                    true,
+                    (w - 8.) * 0.58,
+                    37.,
+                )
+                .clicked();
+            });
         });
-        if save {
+        if save && ready && self.connected && self.retry.is_none() && !self.prefs.streamer {
             q.editing = false;
+            self.save_picture();
+            self.save_activity();
+            self.profiles.style.save(self);
             let q = &self.profiles;
             if q.status != s(&self.identity, "status") || q.text != s(&self.identity, "statusText")
             {

@@ -11,7 +11,7 @@ impl Browser {
             return;
         }
         let mut chosen = self.section;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.;
             for section in self.index.available() {
                 let active = section == self.section;
@@ -64,7 +64,15 @@ impl Browser {
                             cell,
                             eg::Layout::top_down(eg::Align::Min),
                             |ui| {
-                                if self.section == Section::Audio {
+                                if file.video() {
+                                    crate::media_ui::video::ui::row(
+                                        ui,
+                                        p,
+                                        file,
+                                        app.files.busy(),
+                                        body,
+                                    )
+                                } else if self.section == Section::Audio {
                                     app.audio_row(ui, p, item.message, file, body)
                                 } else {
                                     file_row(ui, p, file, app.files.busy())

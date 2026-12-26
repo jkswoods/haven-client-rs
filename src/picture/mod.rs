@@ -1,7 +1,7 @@
 //! The draft owns every image job. Changing channels, cancelling or removing
 //! the attachment drops its receiver. Only Send can start a network transfer.
 mod canvas;
-mod render;
+pub(crate) mod render;
 mod screenshot;
 mod ui;
 
@@ -194,6 +194,17 @@ impl App {
             self.pending_note(ui, p);
             return;
         }
+        let direct = crate::flag(&self.active, "is_dm");
+        self.files
+            .select_attachment(ui, p, direct, self.access_rights.has("manage_tags"));
+        let Some(file) = self
+            .files
+            .pending
+            .as_ref()
+            .map(|f| f.at(self.files.selected))
+        else {
+            return;
+        };
         let state = &mut self.files.picture;
         state.inspect(ui.ctx(), file);
         let mut remove = false;
@@ -266,8 +277,7 @@ impl App {
             });
         });
         if remove {
-            self.files.pending = None;
-            self.files.picture = Default::default();
+            self.files.remove_selected();
         }
     }
 
@@ -293,7 +303,7 @@ impl App {
                     .pending
                     .as_ref()
                     .zip(self.files.picture.source.as_ref())
-                    .is_some_and(|(a, b)| a.same_source(b))
+                    .is_some_and(|(a, b)| a.at(self.files.selected).same_source(b))
         {
             self.files.picture = Default::default();
             return;
@@ -310,7 +320,13 @@ impl App {
             }
             self.nav.composer_focus = true;
         } else if let Some(edited) = editor.poll() {
-            self.files.pending = Some(edited);
+            if !screenshot {
+                if let Some(file) = self.files.pending.as_mut() {
+                    file.replace_at(self.files.selected, edited);
+                }
+            } else {
+                self.files.pending = Some(edited);
+            }
             *state = Workspace::default();
             self.nav.composer_focus = true;
         } else if editor.saving.is_some() {

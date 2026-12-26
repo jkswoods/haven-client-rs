@@ -11,8 +11,10 @@ import sys
 if sys.version_info < (3, 11):
     sys.exit("Use Python 3.11 or newer. See CONTRIBUTING.md.")
 
+from tools.fixtures.loopback import SUITES
+
 ROOT = Path(__file__).resolve().parent
-PREVIEWS = ("dialogs", "call-health", "whats-new")
+PREVIEWS = ("dialogs", "call-health", "whats-new", "community")
 
 
 def run(*args):
@@ -89,6 +91,10 @@ def main():
     commands.add_parser("test", help="run a focused Rust test").add_argument("filter")
     commands.add_parser("preview", help="render offline examples on a display").add_argument(
         "group", choices=(*PREVIEWS, "all"), nargs="?", default="dialogs")
+    fixture = commands.add_parser("fixture", help="test a disposable standalone checkout of Haven 4.33.0")
+    fixture.add_argument("directory", type=Path)
+    fixture.add_argument("suite", choices=(*SUITES, "all"),
+                         nargs="?", default="all")
     commands.add_parser("release-check", help="verify release metadata without signing or publishing")
     args = parser.parse_args()
     if args.command in ("docs", "check"):
@@ -99,12 +105,14 @@ def main():
         run(sys.executable, "-B", "tools/release.py", "metadata")
     if args.command == "check":
         run(sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py")
-    if args.command in ("setup", "check", "test", "preview"):
+    if args.command in ("setup", "check", "test", "preview", "fixture"):
         setup()
     if args.command == "test":
         focused(args.filter)
     elif args.command == "preview":
         preview(args.group)
+    elif args.command == "fixture":
+        run(sys.executable, "-B", "tools/fixtures/loopback.py", args.directory, args.suite)
     elif args.command == "check":
         run("cargo", "fmt", "--check")
         run("cargo", "clippy", "--locked", "--all-targets", "--all-features", "--", "-D", "warnings")

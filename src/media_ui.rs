@@ -12,6 +12,8 @@ use crate::{
 use serde_json::Value;
 mod browser;
 mod previews;
+mod tiles;
+pub(crate) mod video;
 pub(crate) use browser::Browser;
 
 fn near(ui: &eg::Ui) -> bool {
@@ -22,10 +24,58 @@ fn near(ui: &eg::Ui) -> bool {
 fn public_links(ch: &Value, m: &Value, channels: &[Value]) -> bool {
     crate::chat::public_channel(ch, channels)
         && !crate::messages::temporary(m)
-        && !flag(m, "nsfw")
+        && !crate::messages::sensitive(m)
         && !flag(m, "_opened")
         && !flag(m, "encrypted")
         && !dm::protected(m)
+}
+/// Only full, public, permanent posts can supply an audio file for a voice room.
+/// Use the same parser as the row itself, including code blocks and spoiler state.
+pub(crate) fn room_audio(app: &App, msg: &Value) -> Vec<Attachment> {
+    if !public_links(&app.active, msg, &app.channels)
+        || [
+            "deleted",
+            "is_deleted",
+            "_unverified",
+            "_unchecked_preview",
+            "is_private",
+            "is_ephemeral",
+            "ephemeral",
+            "is_system",
+            "is_archived",
+            "whisper",
+            "is_whisper",
+            "spoiler",
+            "is_spoiler",
+        ]
+        .iter()
+        .any(|key| flag(msg, key))
+        || ["channel_code", "channelCode"]
+            .iter()
+            .any(|key| !msg[*key].is_null() && msg[*key] != app.active["code"])
+        || !msg["channel_id"].is_null() && msg["channel_id"] != app.active["id"]
+        || !msg["thread_parent_id"].is_null()
+        || !msg["thread_id"].is_null() && msg["thread_id"] != 0
+        || !msg["whisper_to"].is_null()
+        || !msg["content"].is_string()
+    {
+        return vec![];
+    }
+    split_body(msg, &app.host)
+        .files
+        .into_iter()
+        .filter_map(|(_, hidden, file)| {
+            let name = file.name.to_ascii_lowercase();
+            (!hidden
+                && !file.encrypted
+                && file.audio()
+                && !file.video()
+                && name != "voice note.wav"
+                && !name.starts_with("voice-message-")
+                && !name.starts_with("voice-note-"))
+            .then_some(file)
+        })
+        .collect()
 }
 /// Parse attachments once, with identical limits, code fences and key epochs
 /// for message rows and the shared-media browser.
@@ -58,7 +108,7 @@ fn split_body<'a>(message: &'a Value, host: &str) -> Body<'a> {
             spoiler = !spoiler;
         }
         let rest = t.strip_prefix("spoiler-img:").unwrap_or(t);
-        if let Some(mut file) = files::parse_at(rest, host).filter(|_| files.len() < 16) {
+        if let Some(mut file) = files::parse_at(rest, host).filter(|_| files.len() < 50) {
             file.epoch = message["_epoch"].as_u64().and_then(|v| v.try_into().ok());
             files.push((n, spoiler || t != rest, file));
         } else {
@@ -73,11 +123,16 @@ fn split_body<'a>(message: &'a Value, host: &str) -> Body<'a> {
 
 struct Picture {
     url: String,
+    cover: Option<eg::Id>,
     file: Option<Attachment>,
 }
 impl Picture {
     fn external(url: String) -> Self {
-        Self { url, file: None }
+        Self {
+            url,
+            file: None,
+            cover: None,
+        }
     }
 }
 impl App {
@@ -107,7 +162,16 @@ impl App {
         let body = split_body(m, &self.host);
         for (n, spoiler, file) in body.files {
             let id = ui.id().with(("spoiler", n, &file.path));
-            if spoiler && !self.media.folded.borrow().contains(&id) {
+            let hidden = spoiler && !self.media.folded.borrow().contains(&id);
+            if file.image
+                || file.video() && !self.prefs.streamer && m["id"].as_i64().is_some_and(|id| id > 0)
+            {
+                pics.push(Picture {
+                    url: file.path.clone(),
+                    file: Some(file),
+                    cover: hidden.then_some(id),
+                });
+            } else if hidden {
                 if w::labeled(
                     ui,
                     p,
@@ -121,13 +185,6 @@ impl App {
                 {
                     self.media.folded.borrow_mut().insert(id);
                 }
-                continue;
-            }
-            if file.image {
-                pics.push(Picture {
-                    url: file.path.clone(),
-                    file: Some(file),
-                });
             } else {
                 files.push(file);
             }
@@ -155,6 +212,8 @@ impl App {
                 rect.left_center() + eg::vec2(23., 0.),
                 if file.encrypted {
                     i::LOCK_KEYHOLE
+                } else if file.video() {
+                    i::CLAPPERBOARD
                 } else {
                     i::FILE_TEXT
                 },
@@ -206,7 +265,7 @@ impl App {
                 }
             }
         }
-        action
+        self.bot_card(ui, p, m).or(action)
     }
     fn gallery(
         &self,
@@ -217,17 +276,26 @@ impl App {
         height: f32,
     ) -> Option<Action> {
         let multi = pics.len() > 1;
-        let cols = if !multi {
-            1
-        } else if pics.len() >= 3 && pics.len() % 2 == 1 {
-            3
-        } else {
-            2
-        };
-        let w = (width - 4. * (cols - 1) as f32) / cols as f32;
+        if !multi {
+            let pic = pics.first()?;
+            if let Some(file) = pic.file.as_ref().filter(|file| file.video()) {
+                if let Some(id) = pic.cover {
+                    let width = ui.available_width().min(418.);
+                    let (_, r) = ui.allocate_exact_size(eg::vec2(width, 54.), eg::Sense::click());
+                    if tiles::cover(ui, p, r) {
+                        self.media.folded.borrow_mut().insert(id);
+                    }
+                    return None;
+                }
+                return video::ui::row(ui, p, file, self.files.busy(), 418.);
+            }
+        }
+        let grid = tiles::Grid::new(ui, width, pics);
+        let w = grid.width;
         let mut index = None;
+        let mut action = None;
         let mut slides = vec![];
-        for group in pics.chunks(cols) {
+        for group in pics[..grid.shown].chunks(grid.cols) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.;
                 for pic in group {
@@ -254,6 +322,20 @@ impl App {
                     };
                     let (rect, response) = ui.allocate_exact_size(extent, eg::Sense::click());
                     let locked = pic.file.as_ref().is_some_and(|f| f.encrypted) && cipher.is_none();
+                    if let Some(id) = pic.cover {
+                        if tiles::cover(ui, p, response) {
+                            self.media.folded.borrow_mut().insert(id);
+                        }
+                        continue;
+                    }
+                    if let Some(file) = pic.file.as_ref().filter(|file| file.video()) {
+                        if let Some(choice) =
+                            tiles::movie(ui, p, file, response, self.files.busy(), locked)
+                        {
+                            action = Some(choice);
+                        }
+                        continue;
+                    }
                     let state = if locked {
                         Load::Waiting
                     } else {
@@ -342,6 +424,10 @@ impl App {
                 }
             });
         }
+        grid.more(ui, pics.len());
+        if action.is_some() {
+            return action;
+        }
         index.map(|(current, url, motion)| {
             Action::Photo(
                 url,
@@ -357,6 +443,10 @@ impl App {
     }
 
     pub fn lightbox(&mut self, ctx: &eg::Context, p: Palette) {
+        if self.media.video.is_some() {
+            self.show_video(ctx, p);
+            return;
+        }
         if self.media.browser.is_some() {
             self.show_browser(ctx, p);
             return;

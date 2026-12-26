@@ -27,6 +27,28 @@ struct Room {
     notice: &'static str,
     last: Option<(i64, String)>,
 }
+impl Identity {
+    pub(super) fn group_signing_ready(&self) -> bool {
+        self.local.is_some() && self.groups.signing.is_some()
+    }
+
+    /// An interaction is addressed privately to the bot even when its
+    /// original post was sent to an entire verified group.
+    pub(crate) fn bot_cipher(&self, ch: &Value, id: i64) -> Option<Cipher> {
+        if !flag(ch, "is_dm") || id <= 0 || id == self.own || self.pending.contains_key(&id) {
+            return None;
+        }
+        if flag(ch, "is_group") {
+            self.groups.sending(ch)?;
+            let member = self.groups.room.members.get(&id)?;
+            Cipher::pair(self.local.as_ref()?, &member.ecdh).ok()
+        } else if ch["dm_target"]["id"] == id {
+            self.cipher(ch).cloned()
+        } else {
+            None
+        }
+    }
+}
 impl Groups {
     fn matches(&self, ch: &Value) -> bool {
         flag(ch, "is_dm")
@@ -273,6 +295,7 @@ impl Room {
                     m["_epoch"] = json!(e);
                     m["_opened"] = json!(true);
                     m["_unverified"] = json!(false);
+                    crate::bots::unpack(m);
                 }
                 Err(_) => m["_unverified"] = json!(true),
                 Ok(None) => {}
@@ -414,7 +437,10 @@ impl App {
     pub(super) fn request_group(&mut self) {
         let r = &mut self.dm.groups.room;
         let old = std::mem::take(r);
-        if !flag(&self.active, "is_group") || !flag(&self.active, "is_dm") {
+        if !flag(&self.active, "is_group")
+            || !flag(&self.active, "is_dm")
+            || self.groups.leaving(s(&self.active, "code"))
+        {
             return;
         }
         r.code = s(&self.active, "code").into();
@@ -451,13 +477,17 @@ impl App {
                 self.nav.pending = s(v, "code").into();
                 self.emit("get-channels", json!({}));
             }
-            "group-dm-member-joined"
-            | "group-dm-member-left"
-            | "group-dm-updated"
-            | "group-dm-left"
-            | "group-dm-deleted" => {
+            "group-dm-member-joined" | "group-dm-member-left" | "group-dm-updated" => {
                 if here {
                     self.request_group();
+                }
+                self.emit("get-channels", json!({}));
+            }
+            "group-dm-left" | "group-dm-deleted" => {
+                // The server has already revoked our membership. Never ask for
+                // a new roster or group keys in response to our own departure.
+                if here {
+                    self.select(Value::Null);
                 }
                 self.emit("get-channels", json!({}));
             }
@@ -506,14 +536,26 @@ impl App {
         if !self.dm.groups.matches(&self.active) {
             return;
         }
-        let r = &mut self.dm.groups.room;
         for m in self
             .messages
             .iter_mut()
             .chain(self.nav.pins.iter_mut().flatten())
         {
             if !crate::messages::burn_hidden(m, &self.identity["id"]) {
-                r.read(m);
+                if flag(m, "ephemeral")
+                    && flag(m, "bot")
+                    && m["id"].as_i64().is_some_and(|v| v < 0)
+                    && m["recipient_id"] == self.identity["id"]
+                {
+                    if let Some(cipher) = m["user_id"]
+                        .as_i64()
+                        .and_then(|id| self.dm.bot_cipher(&self.active, id))
+                    {
+                        reveal(m, &cipher);
+                    }
+                } else {
+                    self.dm.groups.room.read(m);
+                }
             }
         }
     }

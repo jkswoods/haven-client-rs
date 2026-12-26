@@ -1,5 +1,7 @@
 //! Attachments use explicitly selected local files and same-origin upload URLs.
+mod batch;
 use crate::{chat::preview, dm::Cipher, flag, protocol, s, App};
+pub(crate) use batch::{transfer, video_path};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -68,6 +70,19 @@ pub struct Attachment {
     pub epoch: Option<u32>,
 }
 impl Attachment {
+    pub(crate) fn video(&self) -> bool {
+        // Haven's browser recorder and ordinary movies can both use
+        // WebM. Keep a labelled voice note on the one-click audio path.
+        let voice = self
+            .name
+            .get(..14)
+            .is_some_and(|p| p.eq_ignore_ascii_case("voice-message-"))
+            && self
+                .name
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("webm"));
+        !self.image && !voice && (video_path(&self.name) || video_path(&self.path))
+    }
     pub(crate) fn audio(&self) -> bool {
         !self.image && (crate::notes::audio(&self.name) || crate::notes::audio(&self.path))
     }
@@ -157,7 +172,11 @@ fn mime(name: &str) -> &'static str {
         "txt" => "text/plain",
         "pdf" => "application/pdf",
         "mp3" => "audio/mpeg",
-        "mp4" => "video/mp4",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "ogv" => "video/ogg",
+        "mkv" => "video/x-matroska",
         "zip" => "application/zip",
         "wav" => "audio/wav",
         _ => "application/octet-stream",
@@ -165,10 +184,11 @@ fn mime(name: &str) -> &'static str {
 }
 #[cfg(test)]
 pub fn upload(host: &str, token: &str, file: &Path) -> Result<String, String> {
-    send_file(host, token, &Pending::Disk(file.into()), None)
+    send_one(host, token, &Pending::Disk(file.into()), None, LIMIT)
 }
 #[derive(Clone)]
 pub enum Pending {
+    Batch(Vec<batch::Part>),
     Disk(PathBuf),
     Pasted(std::sync::Arc<[u8]>),
     Note(std::sync::Arc<[u8]>),
@@ -180,18 +200,24 @@ pub enum Pending {
 impl Pending {
     pub(crate) fn resident_bytes(&self) -> usize {
         match self {
+            Self::Batch(items) => items
+                .iter()
+                .map(|i| i.file.resident_bytes() + i.tags.len())
+                .sum(),
             Self::Disk(_) => 0,
             Self::Pasted(v) | Self::Note(v) | Self::Edited { bytes: v, .. } => v.len(),
         }
     }
     pub fn bytes(&self) -> Result<Vec<u8>, String> {
         match self {
+            Self::Batch(_) => Err("Choose one attachment first.".into()),
             Self::Disk(path) => read(path),
             Self::Pasted(v) | Self::Note(v) | Self::Edited { bytes: v, .. } => Ok(v.to_vec()),
         }
     }
     pub fn same_source(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::Batch(a), Self::Batch(b)) => Self::same_batch(a, b),
             (Self::Disk(a), Self::Disk(b)) => a == b,
             (Self::Pasted(a), Self::Pasted(b))
             | (Self::Note(a), Self::Note(b))
@@ -208,6 +234,8 @@ impl Pending {
     }
     pub fn name(&self) -> String {
         match self {
+            Self::Batch(items) if items.len() == 1 => items[0].file.name(),
+            Self::Batch(items) => format!("{} attachments", items.len()),
             Self::Disk(file) => safe_name(&file.file_name().unwrap_or_default().to_string_lossy()),
             Self::Note(_) => "Voice note.wav".into(),
             Self::Pasted(_) => "pasted-image.png".into(),
@@ -234,15 +262,16 @@ pub(crate) fn read(file: &Path) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
-pub(crate) fn send_file(
+fn send_one(
     host: &str,
     token: &str,
     file: &Pending,
     key: Option<&Cipher>,
+    limit: u64,
 ) -> Result<String, String> {
     let mut bytes = file.bytes()?;
-    if bytes.is_empty() || bytes.len() as u64 > LIMIT {
-        return Err("Select a file up to 32 MiB.".into());
+    if bytes.is_empty() || bytes.len() as u64 > limit {
+        return Err(format!("Select a file up to {} MiB.", limit / 1024 / 1024));
     }
     let name = file.name();
     let size = bytes.len();
@@ -314,6 +343,15 @@ pub(crate) fn send_file(
     }
 }
 pub fn download(host: &str, token: &str, path: &str) -> Result<Vec<u8>, String> {
+    download_limited(host, token, path, LIMIT)
+}
+pub(crate) fn download_limited(
+    host: &str,
+    token: &str,
+    path: &str,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
+    let limit = limit.min(LIMIT);
     if !valid(path) {
         return Err("Bad upload path.".into());
     }
@@ -327,9 +365,14 @@ pub fn download(host: &str, token: &str, path: &str) -> Result<Vec<u8>, String> 
     }
     res.body_mut()
         .with_config()
-        .limit(LIMIT)
+        .limit(limit)
         .read_to_vec()
-        .map_err(|_| "File unavailable or larger than 32 MiB.".into())
+        .map_err(|_| {
+            format!(
+                "File unavailable or larger than {} MiB.",
+                limit / 1024 / 1024
+            )
+        })
 }
 enum Done {
     Uploaded(Value, Option<[u8; 32]>),
@@ -337,6 +380,9 @@ enum Done {
 }
 #[derive(Default)]
 pub struct Files {
+    pub(crate) limits: batch::Limits,
+    pub(crate) selected: usize,
+    upload_owner: Option<std::sync::Arc<()>>,
     delivery: crate::composer::Delivery,
     pub pending: Option<Pending>,
     pub picture: crate::picture::Workspace,
@@ -352,7 +398,7 @@ impl Files {
         self.active.is_some() || self.pasting.is_some()
     }
     pub fn paste(&mut self, ctx: crate::eg::Context) {
-        if self.busy() || self.pending.is_some() {
+        if !self.accepts_more() {
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -364,6 +410,8 @@ impl Files {
         });
     }
     pub fn leave_draft(&mut self) {
+        self.selected = 0;
+        self.upload_owner = None;
         if self.pasting.take().is_some() {
             self.note.clear();
         }
@@ -387,20 +435,30 @@ impl App {
         self.files.note = "Uploading…".into();
         let path = std::sync::Arc::new(path);
         self.files.uploading = Some(path.clone());
+        let limits = self.files.limits;
+        let owner =
+            std::sync::Arc::downgrade(self.files.upload_owner.insert(std::sync::Arc::new(())));
+        let wake = self.wake.clone();
 
         std::thread::spawn(move || {
-            let result = send_file(&host, &token, &path, cipher.as_ref()).map(|line| {
-                let content = s(&body, "content");
-                body["content"] = json!(if content.is_empty() {
-                    line
-                } else {
-                    format!("{content}\n{line}")
+            let result =
+                transfer(&host, &token, &path, cipher.as_ref(), limits, owner).map(|result| {
+                    let line = result.lines;
+                    if !result.tags.is_empty() {
+                        body["mediaTags"] = json!(result.tags);
+                    }
+                    let content = s(&body, "content");
+                    body["content"] = json!(if content.is_empty() {
+                        line
+                    } else {
+                        format!("{content}\n{line}")
+                    });
+                    let _ = tx.send(Ok(Done::Uploaded(body, cipher.as_ref().map(Cipher::id))));
                 });
-                let _ = tx.send(Ok(Done::Uploaded(body, cipher.as_ref().map(Cipher::id))));
-            });
             if let Err(e) = result {
                 let _ = tx.send(Err(e));
             }
+            wake.request();
         });
     }
     pub fn retrieve(&mut self, file: Attachment) {
@@ -452,10 +510,10 @@ impl App {
             self.files.pasting = None;
             self.files.note.clear();
             match result {
-                Ok(file) => {
-                    self.files.pending = Some(file);
-                    self.nav.composer_focus = true;
-                }
+                Ok(file) => match self.files.append(vec![file]) {
+                    Ok(()) => self.nav.composer_focus = true,
+                    Err(e) => self.files.note = e,
+                },
                 Err(e) => self.files.note = e,
             }
         }
@@ -471,6 +529,13 @@ impl App {
             Ok(Done::Saved) => "File saved.".into(),
             Ok(Done::Uploaded(mut payload, expected)) => {
                 if payload["code"] == self.active["code"]
+                    && self.files.upload_owner.take().is_some()
+                    && self.files.uploading.as_ref().is_some_and(|file| {
+                        self.files
+                            .limits
+                            .check(file, flag(&self.active, "is_dm"))
+                            .is_ok()
+                    })
                     && self.can_post()
                     && self.dm.cipher(&self.active).map(Cipher::id) == expected
                 {
@@ -503,6 +568,7 @@ impl App {
         self.return_upload();
     }
     pub fn return_upload(&mut self) {
+        self.files.upload_owner = None;
         if let Some((code, content)) = self.files.backup.take() {
             // Dropping the receiver prevents a late HTTP result from posting
             // the file after the socket has gone away.
@@ -552,22 +618,31 @@ fn attachment_paths() {
     assert_eq!(safe_name("../../a\\b.txt"), "ab.txt")
 }
 
-pub fn avatar_upload(host: &str, token: &str, file: &Path) -> Result<String, String> {
-    let bytes = read(file)?;
-    let ext = match image::guess_format(&bytes) {
+pub(crate) fn profile_upload(
+    host: &str,
+    token: &str,
+    kind: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let field = match kind {
+        "avatar" | "banner" | "border" => kind,
+        "persona-avatar" => "avatar",
+        _ => return Err("Unknown picture type.".into()),
+    };
+    let ext = match image::guess_format(bytes) {
         Ok(image::ImageFormat::Png) => "png",
         Ok(image::ImageFormat::Jpeg) => "jpg",
         Ok(image::ImageFormat::Gif) => "gif",
         Ok(image::ImageFormat::WebP) => "webp",
         _ => return Err("Choose a PNG, JPEG, GIF or WebP image.".into()),
     };
-    let name = format!("avatar.{ext}");
-    let boundary = format!("----Haven{}", &crate::dm::digest(&bytes)[..32]);
-    let mut body=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"{name}\"\r\nContent-Type: {}\r\n\r\n",mime(&name)).into_bytes();
-    body.extend_from_slice(&bytes);
+    let name = format!("{field}.{ext}");
+    let boundary = format!("----Haven{}", &crate::dm::digest(bytes)[..32]);
+    let mut body=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: {}\r\n\r\n",mime(&name)).into_bytes();
+    body.extend_from_slice(bytes);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     let mut res = protocol::http()
-        .post(format!("{host}/api/upload-avatar"))
+        .post(format!("{host}/api/upload-{kind}"))
         .header("Authorization", format!("Bearer {token}"))
         .header(
             "Content-Type",

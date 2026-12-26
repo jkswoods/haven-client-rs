@@ -1,14 +1,19 @@
 //! A call owns its audio devices, encoder and WebRTC peers. All signalling
 //! travels on the authenticated Haven connection, outside the plugin runtime.
+/// Shared cap for remote members in a relay call. Direct peer connections
+/// have a separate, lower limit. A roster snapshot can also contain us.
+pub(crate) const MAX_REMOTE_CALLERS: usize = 192;
 mod attenuation;
 pub mod audio;
 #[cfg(test)]
 mod bench;
 mod devices;
+mod echo;
 pub mod effects;
 mod levels;
 mod mix;
 mod muted;
+pub(crate) mod push_mute;
 pub use mix::{ClipAudio, Playback};
 mod replay;
 pub use levels::Level;
@@ -133,6 +138,8 @@ impl Wire {
 pub struct Snapshot {
     pub joined: bool,
     pub relay: bool,
+    pub server_relay: bool,
+    pub forwarded: std::collections::BTreeSet<i64>,
     pub error: String,
     pub warning: String,
     pub links: BTreeMap<i64, String>,
@@ -153,7 +160,11 @@ pub struct Devices {
     /// to an earlier version cannot silently enable the microphone.
     #[serde(rename = "listen_only", alias = "join_muted")]
     pub join_muted: bool,
+    #[serde(skip)]
+    pub server_relay: bool,
     pub warn_muted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mute_key: Option<String>,
     #[cfg(test)]
     #[serde(skip)]
     pub test_tone: bool,
@@ -174,6 +185,9 @@ type Clip = Arc<Mutex<Option<mix::Sound>>>;
 pub struct Voice {
     owner_host: String,
     pub panel: crate::game::Pin,
+    pub(crate) push_mute: push_mute::Controller,
+    pub(crate) overlay_chat: crate::game::Chat,
+    pub(crate) queue: crate::call_ui::listen::Queue,
     pub code: String,
     pub name: String,
     pub roster: Vec<Value>,
@@ -186,6 +200,7 @@ pub struct Voice {
     wire: Wire,
     state: Status,
     incoming: mpsc::Sender<(String, Value)>,
+    replies: peer::relay::Replies,
     measurements: mpsc::Sender<peer::latency::Request>,
     clip: Clip,
     pub start: Instant,
@@ -194,6 +209,7 @@ impl Drop for Voice {
     fn drop(&mut self) {
         self.audio.enable_clips(false);
         self.screen.unwatch();
+        self.screen.stop_camera();
         self.screen.stop();
         if !self.audio.stop.swap(true, Relaxed) {
             self.audio.recovery.wake();
@@ -235,6 +251,9 @@ impl Voice {
             channel["streams_enabled"] != 0 && channel["streams_enabled"] != false,
             audio.clone(),
         );
+        if !devices.input.push && devices.mute_key.is_some() {
+            audio.push_mute.prime();
+        }
         audio.configure(devices.playback);
         audio.configure_reminder(devices.warn_muted && !devices.input.push);
         let levels = levels::Levels::load(&host, local_id);
@@ -244,14 +263,19 @@ impl Voice {
         audio.push_mode.store(devices.input.push, Relaxed);
         audio.db.store(-90, Relaxed);
         audio.threshold.store(devices.input.threshold, Relaxed);
-        *audio.input.lock().unwrap() = devices.input;
+        audio.set_input(devices.input);
         let state = Status::default();
         let clip = Clip::default();
         let (incoming, rx) = mpsc::channel(512);
         let (measurements, probes) = mpsc::channel(1);
+        let replies = peer::relay::Replies::default();
         let v = Self {
+            replies: replies.clone(),
             owner_host: host.clone(),
             panel: Default::default(),
+            push_mute: Default::default(),
+            overlay_chat: Default::default(),
+            queue: Default::default(),
             code,
             name: crate::title(channel),
             wire: wire.clone(),
@@ -287,6 +311,7 @@ impl Voice {
                     .map_err(|_| "Could not start the voice engine.")?;
                 let result = rt.block_on(
                     Worker {
+                        replies,
                         state: state.clone(),
                         wire: wire.clone(),
                         audio: audio.clone(),
@@ -324,7 +349,7 @@ impl Voice {
         self.audio.push_mode.store(devices.input.push, Relaxed);
         self.audio
             .configure_reminder(devices.warn_muted && !devices.input.push);
-        *self.audio.input.lock().unwrap() = devices.input;
+        self.audio.set_input(devices.input);
         if reopen {
             *self.audio.switch.lock().unwrap() = Some(devices.clone());
             self.audio.recovery.wake();
@@ -344,6 +369,8 @@ impl Voice {
         let state = self.state.lock().unwrap();
         if !state.warning.is_empty() {
             state.warning.clone()
+        } else if state.server_relay {
+            "Haven server relay".into()
         } else if state.relay {
             "Relayed audio".into()
         } else {
@@ -432,6 +459,10 @@ impl Voice {
                 .get(&id)
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(900))
     }
+    pub fn relay_reply(&self, id: u64, value: &Value) -> bool {
+        self.replies.receive(id, value)
+    }
+
     pub fn receive(&mut self, event: &str, data: &Value) {
         // Haven emits this to the joined voice room without a channel code.
         if event == "voice-speaking" {
@@ -455,6 +486,10 @@ impl Voice {
             return;
         }
         if s(data, "channelCode") != self.code && s(data, "code") != self.code {
+            return;
+        }
+        if event.starts_with("music-") {
+            self.queue.receive(&self.code, event, data, &self.audio);
             return;
         }
         self.screen.receive(event, data);
@@ -485,7 +520,14 @@ impl Voice {
                     self.speech.remove(&id);
                 }
             }
-            "voice-ice-candidate" | "voice-offer" | "voice-answer" | "renegotiate-screen" => {}
+            "voice-ice-candidate"
+            | "voice-offer"
+            | "voice-answer"
+            | "renegotiate-screen"
+            | "renegotiate-webcam"
+            | "relay:lost"
+            | "relay:new-producer"
+            | "relay:producer-closed" => {}
             _ => return,
         }
         if event != "voice-users-update" {
@@ -503,6 +545,7 @@ impl Voice {
 }
 
 struct Worker {
+    replies: peer::relay::Replies,
     state: Status,
     wire: Wire,
     audio: Arc<Controls>,
@@ -543,12 +586,21 @@ impl Worker {
         if self.audio.stop.load(Relaxed) {
             return Ok(());
         }
-        self.wire.send("voice-join", json!({"relay":0}));
+        self.wire.send(
+            "voice-join",
+            json!({"relay":u8::from(self.devices.server_relay)}),
+        );
         while !self.audio.stop.load(Relaxed) {
             tokio::select! {
                 Some(request)=self.probes.recv()=>room.measure(request),
                 _=recovery.tick(), if joined=>{
+                    room.check_relay().await?;
                     if let Err(e)=room.recover(Instant::now()).await{self.state.lock().unwrap().warning=e;}
+                }
+                change=self.video.camera.changed()=>{
+                    if change.is_err() {break}
+                    let camera=self.video.camera.borrow_and_update().clone();
+                    if let Err(e)=room.set_camera(camera).await{self.state.lock().unwrap().warning=e;}
                 }
                 change=self.video.source.changed()=>{
                     if change.is_err() {break}
@@ -557,8 +609,12 @@ impl Worker {
                 }
                 evt=self.rx.recv()=>{
                     let Some((name,data))=evt else{break};
+                    room.relay_event(&name,&data)?;
                     match name.as_str(){
                         "voice-existing-users"=>{
+                            if !joined && self.devices.server_relay && data["transport"]=="relay" {
+                                room.begin_relay(self.replies.clone(), &data["users"])?;
+                            }
                             let rate=data["voiceBitrate"].as_i64().filter(|v|*v>0).unwrap_or(48).clamp(6,256);
                             let _=outgoing.encoder.set_bitrate(opus::Bitrate::Bits(rate as i32*1000));
                             if !simulation&&!joined{
@@ -568,8 +624,8 @@ impl Worker {
                             self.state.lock().unwrap().joined=true;
                             self.wire.send("voice-mute-state",json!({"muted":self.audio.silent()}));
                             if let Some(users)=data["users"].as_array(){
-                                for u in users.iter().filter(|u|u["isBot"]!=true).take(48){
-                                    if let Some(id)=u["id"].as_i64(){
+                                for u in users.iter().filter(|u|u["isBot"]!=true).take(MAX_REMOTE_CALLERS){
+                                    if let Some(id)=u["id"].as_i64().filter(|&id|room.use_mesh(id)){
                                         if let Err(e)=room.offer(id).await{self.state.lock().unwrap().warning=e;}
                                     }
                                 }
@@ -578,7 +634,7 @@ impl Worker {
                         "voice-offer"|"voice-answer"|"voice-ice-candidate" if joined=>{
                             if let Err(e)=room.signal(&name,&data).await{self.state.lock().unwrap().warning=e;}
                         }
-                        "renegotiate-screen" if joined=>if let Some(id)=data["targetUserId"].as_i64(){
+                        "renegotiate-screen"|"renegotiate-webcam" if joined=>if let Some(id)=data["targetUserId"].as_i64().filter(|&id|room.use_mesh(id)){
                             if let Err(e)=room.reoffer_share(id).await{self.state.lock().unwrap().warning=e;}
                         },
                         "voice-user-left"=>if let Some(id)=data["user"]["id"].as_i64(){room.remove(id).await;},

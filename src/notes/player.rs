@@ -205,7 +205,7 @@ impl Player {
 }
 
 #[cfg(not(test))]
-fn pump(controls: &Arc<Controls>, output: &str) -> Result<(), String> {
+pub(crate) fn pump(controls: &Arc<Controls>, output: &str) -> Result<(), String> {
     use std::time::Instant;
     let mut stream = None;
     let mut last = Instant::now();

@@ -17,6 +17,7 @@ enum Page {
     Game,
     Shortcuts,
     Updates,
+    Hosting,
     Server(Section),
 }
 fn soundcheck_search(query: &str) -> bool {
@@ -33,6 +34,7 @@ fn mute_search(query: &str) -> bool {
             | "talking while muted"
             | "speaking while muted"
             | "mute warning"
+            | "push to mute"
             | "speech reminder"
             | "speak while muted"
             | "input mode"
@@ -60,7 +62,7 @@ fn effect_search(query: &str) -> bool {
             .any(|preset| preset.label().to_ascii_lowercase().contains(query)))
 }
 impl Page {
-    const LOCAL: [Page; 7] = [
+    const LOCAL: [Page; 8] = [
         Self::Account,
         Self::Chat,
         Self::Notifications,
@@ -68,6 +70,7 @@ impl Page {
         Self::Game,
         Self::Shortcuts,
         Self::Updates,
+        Self::Hosting,
     ];
     fn info(self) -> (&'static str, char, &'static str) {
         match self {
@@ -79,7 +82,7 @@ impl Page {
             Self::Chat => (
                 "Chat & privacy",
                 i::SHIELD_CHECK,
-                "Manage messages, link previews and screenshots on this device",
+                "Manage messages, read receipts, link previews and screenshots",
             ),
             Self::Voice => (
                 "Voice & audio",
@@ -89,7 +92,7 @@ impl Page {
             Self::Notifications => (
                 "Notifications",
                 i::BELL,
-                "Choose which sounds play on this device",
+                "Desktop alerts, sounds and spoken messages",
             ),
             Self::Game => (
                 "Call overlays",
@@ -101,6 +104,11 @@ impl Page {
                 i::KEYBOARD,
                 "Keyboard shortcuts for chat and calls",
             ),
+            Self::Hosting => (
+                "Local hosting",
+                i::FOLDER_OPEN,
+                "Run an installed Haven server on this computer",
+            ),
             Self::Updates => (
                 "Startup & updates",
                 i::DOWNLOAD,
@@ -108,6 +116,10 @@ impl Page {
             ),
             Self::Server(s) => s.info(),
         }
+    }
+    fn localized(self, lang: crate::language::Language) -> (&'static str, char, &'static str) {
+        let (name, icon, hint) = self.info();
+        (lang.tr(name), icon, lang.tr(hint))
     }
     fn visible(self, app: &App) -> bool {
         if app.prefs.streamer {
@@ -132,6 +144,10 @@ impl Page {
             return true;
         }
         let (label, _, hint) = self.info();
+        let (name, _, help) = self.localized(app.prefs.language);
+        if name.to_lowercase().contains(query) || help.to_lowercase().contains(query) {
+            return true;
+        }
         let keywords = match self {
             Self::Account if navigation::account_result(query).is_some() => return true,
             Self::Voice if VoicePage::find(app, query).is_some() => return true,
@@ -148,22 +164,23 @@ impl Page {
                 "privacy delay undo send message general streamer mode reduce motion \
                 animation accessibility"
             }
+            Self::Hosting=>"start local server host folder node.js port stop",
             Self::Updates => {
                 "start at login login items start up startup autostart sign in launch \
                 automatically boot download install releases what's new what’s new whats new \
-                release notes changelog system tray menu bar"
+                release notes changelog system tray menu bar close hide unread badge keep running"
             }
             Self::Voice => {
-                "device krisp suppression voice changer filter volume gain mic test \
+                "device echo cancellation aec krisp suppression voice changer filter volume gain mic test \
                 soundcheck sound check calibrate calibration output balance soundboard ducking \
                 deafen headset disconnect call health latency jitter packet loss connection ping"
             }
-            Self::Notifications => "sounds mute volume cue preview elevenlabs tts speech aloud",
+            Self::Notifications => "desktop notification alerts sounds mute volume cue preview elevenlabs tts speech aloud",
             Self::Game => {
                 "games game overlay people highlight speaker mini panel transparency window"
             }
             Self::Shortcuts => {
-                "keybind binding record shortcut soundboard wheel mouse key combination"
+                "keybind binding record shortcut soundboard wheel mouse key combination toggle microphone mute deafen hotkey global"
             }
         };
         keywords.contains(query)
@@ -186,9 +203,11 @@ enum Destination {
     Close,
     Profile,
     Add,
+    Local,
     SignOut,
     Themes(&'static str),
     Keys,
+    Security,
     Soundboard,
     Wheel,
     News,
@@ -215,6 +234,7 @@ impl Dialog {
 
 fn account(ui: &mut eg::Ui, p: Palette, app: &App) -> Option<Destination> {
     let mut dest = None;
+    let lang = app.prefs.language;
     let user = &app.identity;
     ui.spacing_mut().item_spacing.y = 10.;
     dialog::group(ui, p, |ui| {
@@ -224,9 +244,9 @@ fn account(ui: &mut eg::Ui, p: Palette, app: &App) -> Option<Destination> {
             let (area, _) = ui.allocate_exact_size(eg::Vec2::splat(size), eg::Sense::hover());
             app.avatar_at(ui, p, user, area, p.card, true);
             let (button, width) = if compact {
-                ("Edit profile", 118.)
+                (lang.tr("Edit profile"), 118.)
             } else {
-                ("Edit profile & status", 192.)
+                (lang.tr("Edit profile & status"), 192.)
             };
             ui.add_space(5.);
             let space = ui.available_width() - width - ui.spacing().item_spacing.x;
@@ -263,16 +283,22 @@ fn account(ui: &mut eg::Ui, p: Palette, app: &App) -> Option<Destination> {
     }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.;
-        let width = (ui.available_width() - 10.) * 0.5;
-        if dialog::choice(
-            ui,
-            p,
-            width,
-            i::LOCK_KEYHOLE,
-            "Encrypted messages",
-            "Manage keys for direct messages",
-        )
-        .clicked()
+        let guest = app.guest();
+        let width = if guest {
+            ui.available_width()
+        } else {
+            (ui.available_width() - 10.) * 0.5
+        };
+        if !guest
+            && dialog::choice(
+                ui,
+                p,
+                width,
+                i::LOCK_KEYHOLE,
+                lang.tr("Encrypted messages"),
+                lang.tr("Manage keys for direct messages"),
+            )
+            .clicked()
         {
             dest = Some(Destination::Keys);
         }
@@ -281,8 +307,8 @@ fn account(ui: &mut eg::Ui, p: Palette, app: &App) -> Option<Destination> {
             p,
             width,
             i::CIRCLE_PLUS,
-            "Add a server",
-            "Connect to another Haven community",
+            lang.tr("Add a server"),
+            lang.tr("Connect to another Haven community"),
         )
         .clicked()
         {
@@ -292,9 +318,15 @@ fn account(ui: &mut eg::Ui, p: Palette, app: &App) -> Option<Destination> {
     ui.spacing_mut().item_spacing.y = 5.;
     ui.separator();
     ui.add_space(3.);
-    if w::hand(ui.button(R::new("Sign out of this server").color(p.danger))).clicked() {
-        dest = Some(Destination::SignOut);
-    }
+    ui.horizontal_wrapped(|ui| {
+        if app.security_available() && w::hand(ui.button(lang.tr("Account security"))).clicked() {
+            dest = Some(Destination::Security);
+        }
+        if w::hand(ui.button(R::new(lang.tr("Sign out of this server")).color(p.danger))).clicked()
+        {
+            dest = Some(Destination::SignOut);
+        }
+    });
     dest
 }
 
@@ -400,10 +432,12 @@ impl Desktop {
         }
         if self.options.live {
             self.active.admin.reset();
+            self.hosting.hide();
             self.active.devices.close();
             self.notifications.flush();
             self.updates.close();
         }
+        self.overlay.toggles.clear();
         self.options = Default::default();
         self.settings = false;
     }
@@ -438,6 +472,7 @@ impl Desktop {
             Destination::Profile
                 | Destination::Themes(_)
                 | Destination::Keys
+                | Destination::Security
                 | Destination::Add
                 | Destination::SignOut
         ) && !Page::Account.visible(&self.active)
@@ -463,6 +498,7 @@ impl Desktop {
             return;
         }
         self.active.admin.reset();
+        self.hosting.hide();
         if let Destination::Page(page) = dest {
             self.settings = true;
             self.options.page = page;
@@ -489,9 +525,20 @@ impl Desktop {
                     }
                 }
                 Destination::Themes(query) => self.active.addons.open_gallery(query),
-                Destination::Keys => self.active.dm.show(&self.active.active),
+                Destination::Keys if !self.active.guest() => {
+                    self.active.dm.show(&self.active.active)
+                }
+                Destination::Security => self.active.open_security(),
                 Destination::SignOut => self.active.nav.signout = true,
                 Destination::Add => self.open_join(),
+                Destination::Local
+                    if Page::Hosting.visible(&self.active) && !self.active.sharing_display() =>
+                {
+                    if let Some(address) = self.hosting.address() {
+                        self.open_join();
+                        self.join.origin = address;
+                    }
+                }
                 Destination::Soundboard => self.active.board.open_list(),
                 Destination::Wheel => self.active.board.open_wheel_settings(),
                 Destination::News => self.news.open(),
@@ -501,6 +548,9 @@ impl Desktop {
         ctx.request_repaint();
     }
     fn page(&mut self, ui: &mut eg::Ui, p: Palette, refresh_devices: bool) -> Option<Destination> {
+        if self.options.page != Page::Shortcuts {
+            self.overlay.toggles.clear();
+        }
         match self.options.page {
             Page::Account => return account(ui, p, &self.active),
             Page::Chat => {
@@ -512,6 +562,9 @@ impl Desktop {
                     &self.overlay.screenshot_error,
                     &mut self.preview_cache,
                 );
+                if self.options.chat == ChatPanel::General && !self.prefs.streamer {
+                    self.active.receipt_settings(ui, p);
+                }
                 if before != self.prefs {
                     self.prefs_error = self.prefs.save().is_err();
                     ui.ctx().request_repaint();
@@ -526,7 +579,16 @@ impl Desktop {
                     .page(ui, p, &self.active.devices.devices.output)
             }
             Page::Game => self.game.settings(ui, p, &mut self.active),
-            Page::Shortcuts => return shortcuts(ui, p, &self.active),
+            Page::Shortcuts => {
+                self.overlay.toggles.page(ui, p, &self.active);
+                return shortcuts(ui, p, &self.active);
+            }
+            Page::Hosting => {
+                return self
+                    .hosting
+                    .page(ui, p, self.active.sharing_display())
+                    .then_some(Destination::Local)
+            }
             Page::Updates => {
                 if w::labeled(
                     ui,
@@ -543,7 +605,39 @@ impl Desktop {
                 }
                 ui.add_space(6.);
                 self.options.startup.page(ui, p);
-                tray_status(ui, p, self.tray.available());
+                let available = self.tray.available();
+                tray_status(ui, p, available);
+                let before = self.prefs;
+                ui.add_enabled_ui(available, |ui| {
+                    w::dialog::switch(
+                        ui,
+                        p,
+                        &mut self.prefs.close_to_tray,
+                        if cfg!(target_os = "macos") {
+                            "Keep running in the menu bar on close"
+                        } else {
+                            "Close to system tray"
+                        },
+                    );
+                    w::dialog::hint(
+                        ui,
+                        p,
+                        "Calls stay connected. Use Quit Haven Native from the icon to exit.",
+                    );
+                    w::dialog::switch(ui, p, &mut self.prefs.tray_badge, "Show unread indicator");
+                    w::dialog::hint(
+                        ui,
+                        p,
+                        "Combines servers without showing names. Hidden in Streamer Mode.",
+                    );
+                });
+                if before != self.prefs {
+                    self.prefs_error = self.prefs.save().is_err();
+                    ui.ctx().request_repaint();
+                }
+                if self.prefs_error {
+                    ui.colored_label(p.danger, "Couldn’t save desktop settings.");
+                }
                 ui.add_space(12.);
                 w::caption(ui, p, "Updates");
                 let work = busy(&self.active) || self.parked.values().any(busy);
@@ -586,6 +680,10 @@ impl Desktop {
             "chat" => Page::Chat,
             "links" => {
                 desktop.options.chat = ChatPanel::Links;
+                Page::Chat
+            }
+            "reading" => {
+                desktop.options.chat = ChatPanel::Reading;
                 Page::Chat
             }
             "screenshots" => {
@@ -705,11 +803,11 @@ impl Desktop {
                 .shrink2(eg::vec2(pad, if compact { 10. } else { 16. }));
             let mut heading = region(ui, inner.with_max_y(inner.top() + 36.), "heading");
             let page = self.options.page;
-            let (title, _, hint) = page.info();
+            let (title, _, hint) = page.localized(self.prefs.language);
             heading.horizontal_centered(|ui| {
                 ui.label(bold(title, if compact { 19. } else { 22. }));
                 ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                    if !blocked && dialog::done(ui, p) {
+                    if !blocked && dialog::done_in(ui, p, self.prefs.language) {
                         to = Some(Destination::Close);
                     }
                 });
@@ -723,7 +821,8 @@ impl Desktop {
                 }
                 tabs.horizontal_centered(|ui| {
                     if page == Page::Chat {
-                        self.options.reset_scroll |= self.options.chat.tabs(ui, p);
+                        self.options.reset_scroll |=
+                            self.options.chat.tabs(ui, p, self.prefs.language);
                     } else {
                         let before = self.active.voice_section();
                         refresh_devices = self.active.voice_tabs(ui, p);
@@ -821,31 +920,19 @@ impl Desktop {
     }
 
     pub(super) fn show_release_guide(&mut self, ctx: &eg::Context, p: Palette) {
-        use news::Action;
-        let app = &self.active;
-        let destination = |action| match action {
-            Action::Themes if Page::Account.visible(app) => Some(Destination::Themes("")),
-            Action::Sounds
-                if Page::Account.visible(app) && app.addons.wheel() && !app.board.busy() =>
-            {
-                Some(Destination::Soundboard)
-            }
-            Action::Links if Page::Chat.visible(app) => Some(Destination::Page(Page::Chat)),
-            Action::Profile if Page::Account.visible(app) && app.identity["id"].is_i64() => {
-                Some(Destination::Profile)
-            }
-            Action::Overlays if Page::Game.visible(app) => Some(Destination::Page(Page::Game)),
-            _ => None,
+        // Use the live call menu so a guide shortcut can only open options
+        // available in this call. The action handler rechecks the call on click.
+        let menu = || {
+            crate::call_ui::CallMenu::for_app(&self.active).filter(|_| !self.active.prefs.streamer)
         };
-        let Some(action) = self.news.show(ctx, p, |a| destination(a).is_some()) else {
+        let Some(action) = self
+            .news
+            .show(ctx, p, |a| menu().is_some_and(|m| m.offers(a)))
+        else {
             return;
         };
-        if let Some(dest) = destination(action) {
-            self.options.search.clear();
-            if action == Action::Links {
-                self.options.chat = ChatPanel::Links;
-            }
-            self.destination(ctx, dest, false);
+        if let Some(menu) = menu() {
+            self.active.call_action(ctx, menu, action);
         }
     }
 }
@@ -868,6 +955,53 @@ mod tests {
         desktop.active.identity = json!({"id":7, "username":"Avery"});
         desktop.settings = true;
         Fixture::new(desktop, size, Desktop::show_options)
+    }
+
+    #[test]
+    fn language_search_opens_the_picker_and_keeps_a_way_back_to_english() {
+        for size in [eg::vec2(520., 480.), eg::vec2(1100., 820.)] {
+            for (target, language, translated) in [
+                ("sprache", "Deutsch", "Anzeigesprache"),
+                ("idioma", "Español", "Idioma de la interfaz"),
+                ("français", "Français", "Langue de l’interface"),
+            ] {
+                let mut ui = account_screen(size);
+                assert!(ui.visible("My account"));
+                ui.key(eg::Key::F, eg::Modifiers::COMMAND);
+                ui.type_text(target);
+                assert_eq!(ui.item.options.search, target);
+                assert!(
+                    ui.visible("Reading"),
+                    "no reading result for {target:?} in {size:?}"
+                );
+                ui.key(eg::Key::Enter, eg::Modifiers::NONE);
+                assert_eq!(
+                    ui.item.options.chat,
+                    ChatPanel::Reading,
+                    "{target:?} in {size:?}"
+                );
+                ui.click(language);
+                assert!(ui.visible(translated));
+                assert_eq!(
+                    crate::preferences::Preferences::load()
+                        .language
+                        .tr("Interface language"),
+                    translated
+                );
+                ui.click("English");
+                assert!(ui.visible("Interface language"));
+            }
+        }
+    }
+    #[test]
+    fn guest_accounts_have_no_private_key_or_security_actions() {
+        for size in [eg::vec2(520., 480.), eg::vec2(1100., 820.)] {
+            let mut ui = account_screen(size);
+            ui.item.active.identity["isGuest"] = json!(true);
+            assert!(ui.visible("Add a server"));
+            assert!(!ui.visible("Encrypted messages"));
+            assert!(!ui.visible("Account security"));
+        }
     }
 
     #[test]
@@ -975,55 +1109,33 @@ mod tests {
         assert!(!app.devices.in_soundcheck());
     }
     #[test]
-    fn release_shortcut_opens_link_controls_before_sign_in() {
+    fn chat_settings_open_link_controls_before_sign_in() {
         check_shortcut(
-            Destination::News,
-            &["Link previews", "Link settings"],
+            Destination::Page(Page::Chat),
+            &["Link previews"],
             Page::Chat,
             "Public preview images",
         );
     }
 
     #[test]
-    fn release_shortcuts_open_the_matching_dialog_and_respect_streamer_mode() {
+    fn release_guide_never_starts_a_call_to_offer_a_shortcut() {
         for size in [eg::vec2(520., 480.), eg::vec2(1100., 820.)] {
-            let guide = |streamer| {
+            for (connected, streamer) in [(false, false), (true, false), (true, true)] {
                 let mut desktop = account_screen(size).item;
+                desktop.active.connected = connected;
+                if !connected {
+                    desktop.active.identity = Default::default();
+                }
                 desktop.active.prefs.streamer = streamer;
                 desktop.destination(&eg::Context::default(), Destination::News, false);
-                Fixture::new(desktop, size, Desktop::show_release_guide)
-            };
-            for (index, label) in [
-                "Browse themes",
-                "Open soundboard",
-                "Link settings",
-                "Edit profile",
-                "Overlay settings",
-            ]
-            .iter()
-            .enumerate()
-            {
-                let mut ui = guide(false);
-                let mut private = guide(true);
-                for _ in 0..index {
-                    ui.click("Next");
-                    private.click("Next");
-                }
-                assert_eq!(private.visible(label), *label == "Link settings");
-                ui.click(label);
-                let d = ui.item;
-                match *label {
-                    "Browse themes" => assert!(d.active.addons.open && !d.active.addons.plugins),
-                    "Open soundboard" => assert!(d.active.board.open),
-                    "Link settings" => assert!(
-                        d.settings
-                            && d.options.page == Page::Chat
-                            && d.options.chat == ChatPanel::Links
-                    ),
-                    "Edit profile" => assert!(d.active.profiles.card.is_some()),
-                    "Overlay settings" => assert!(d.settings && d.options.page == Page::Game),
-                    _ => unreachable!(),
-                }
+                let mut ui = Fixture::new(desktop, size, Desktop::show_release_guide);
+                assert!(ui.visible("Share your game with sound"));
+                assert!(!ui.visible("Share options"));
+                ui.click("Next");
+                assert!(ui.visible("Listen in sync with friends"));
+                assert!(!ui.visible("Open queue"));
+                assert!(ui.item.active.call.is_none());
             }
         }
     }

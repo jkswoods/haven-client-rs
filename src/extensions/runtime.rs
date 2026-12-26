@@ -96,15 +96,21 @@ pub fn worker() {
         }
     }
 }
+/// Context is stamped by the parent worker, never inferred from script output.
+pub(super) struct Reply {
+    pub scope: u64,
+    pub action: bool,
+    pub value: Value,
+}
 pub struct Process {
     tx: SyncSender<Value>,
-    pub rx: Receiver<Value>,
+    pub(super) rx: Receiver<Reply>,
     pub badges: Value,
     pub actions: Vec<String>,
 }
 impl Process {
-    pub fn send(&self, value: Value) {
-        let _ = self.tx.try_send(value);
+    pub fn send(&self, value: Value) -> bool {
+        self.tx.try_send(value).is_ok()
     }
     pub fn start(first: Value, wake: crate::connection::Wake) -> Result<Self, String> {
         let mut cmd =
@@ -133,6 +139,7 @@ impl Process {
             // request, without a 500 ms tick through every server window.
             let mut timer = None;
             let mut previous = Value::Null;
+            let mut scope = 0;
             loop {
                 let msg = if let Some(wait) = timer {
                     match requests.recv_timeout(wait) {
@@ -146,6 +153,14 @@ impl Process {
                     };
                     msg
                 };
+                if msg.get("snapshot").is_some() {
+                    scope = msg["scope"].as_u64().unwrap_or_default();
+                } else if msg["scope"]
+                    .as_u64()
+                    .is_some_and(|request| request != scope)
+                {
+                    continue;
+                }
                 if finished.send(false).is_err() {
                     break;
                 }
@@ -174,9 +189,17 @@ impl Process {
                 // A snapshot resets the channel's badges on the UI thread.
                 // Even an identical reply must repopulate them. Only suppress
                 // duplicate background work, such as an idle timer tick.
-                if msg.get("snapshot").is_some() || transient || val != previous {
+                let action = msg.get("action").is_some();
+                if action || msg.get("snapshot").is_some() || transient || val != previous {
                     previous = if transient { Value::Null } else { val.clone() };
-                    if res.send(val).is_err() {
+                    if res
+                        .send(Reply {
+                            scope,
+                            action,
+                            value: val,
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                     wake.request();
@@ -269,4 +292,36 @@ fn idle_plugins_have_no_timer_and_active_ones_report_their_own_deadline() {
         .evaluate(&json!({"source":"function start(){}","snapshot":{"messages":[]}}).to_string())
         .unwrap();
     assert!(idle["next"].is_null());
+}
+
+#[test]
+fn prompt_requires_click_and_stays_in_the_initiating_public_channel() {
+    let source = r#"module.exports=class Demo {
+        async start(){
+            const label=HavenApi.DOM.query('.message .msg-author').textContent;
+            HavenApi.Native.setBadge(12,label);
+            HavenApi.Native.addAction('Question',async()=>{
+                if (await HavenApi.UI.confirm('Proceed?', 'Only in this room'))
+                    HavenApi.Native.setDraft("ok");
+            });
+            if (await HavenApi.UI.confirm('Startup', 'No popups')) HavenApi.Native.setDraft('unexpected');
+        }
+    }"#;
+    let vm = Engine::new().unwrap();
+    let snapshot = json!({"channel":{"id":5},"messages":[{"id":12,"username":"Rae"}]});
+    let result = vm
+        .evaluate(&json!({"scope":1,"snapshot":snapshot,"source":source}).to_string())
+        .unwrap();
+    assert_eq!(result["badges"]["12"], "Rae");
+    assert!(result["question"].is_null());
+    assert_eq!(result["draft"], "");
+    let ask = r#"{"action":"Question"}"#;
+    assert_eq!(vm.evaluate(ask).unwrap()["question"]["title"], "Proceed?");
+    assert_eq!(vm.evaluate(r#"{"answer":true}"#).unwrap()["draft"], "ok");
+    vm.evaluate(ask).unwrap();
+    let changed = vm
+        .evaluate(&json!({"scope":2,"snapshot":{"channel":null,"messages":[]}}).to_string())
+        .unwrap();
+    assert!(changed["question"].is_null());
+    assert_eq!(vm.evaluate(r#"{"answer":true}"#).unwrap()["draft"], "");
 }

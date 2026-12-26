@@ -60,6 +60,11 @@ fn inbox_combines_offline_and_live_activity_without_crossing_search_or_read_curs
     );
     assert!(app.nav.lookup.is_none());
     assert_eq!(app.inbox.search.len(), 2);
+    assert!(app
+        .inbox
+        .search
+        .values()
+        .all(|s| s.text == "Open the original message"));
     assert!(app.inbox.unread[&31].kind == Kind::Mention);
     assert!(app.inbox.unread[&32].kind == Kind::Reply);
     let mut m = msg(33);

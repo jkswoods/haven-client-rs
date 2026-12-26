@@ -3,6 +3,12 @@
 //! Neither a failed restore nor a timeout authorises replacing an identity.
 use crate::widgets::EditMenu as _;
 mod group;
+mod membership;
+mod panel;
+pub(crate) use panel::Floating;
+mod recovery;
+pub(crate) use membership::Groups as GroupMenus;
+pub(crate) use recovery::Rewrap;
 mod signed;
 use crate::{
     configuration, eg, flag, s,
@@ -205,6 +211,13 @@ impl Cipher {
                 .to_string(),
         )
     }
+    pub(crate) fn bot_form(&self, raw: &str) -> Option<Value> {
+        if raw.len() > 128 * 1024 {
+            return None;
+        }
+        let clear = self.decrypt(&envelope(raw)?).ok()?;
+        serde_json::from_str(&clear).ok()
+    }
     fn decrypt(&self, v: &Value) -> Result<String> {
         if !matches!(v["v"].as_i64(), Some(1 | 2)) {
             return Err(INTEGRITY);
@@ -289,7 +302,9 @@ fn envelope(input: &str) -> Option<Value> {
 pub fn incoming(m: &mut Value, group: bool) {
     let Some(row) = m.as_object_mut() else { return };
     for name in [
+        "_unchecked_preview",
         "_opened",
+        "_bot_parts",
         "_epoch",
         "_signed_required",
         "_unverified",
@@ -348,6 +363,7 @@ fn reveal(m: &mut Value, key: &Cipher) {
         if let Ok(text) = key.decrypt(&v) {
             m["content"] = Value::String(text);
             m["_opened"] = json!(true);
+            crate::bots::unpack(m);
         }
     }
     if let Some(reply) = m.get_mut("replyContext").filter(|r| r.is_object()) {
@@ -389,6 +405,15 @@ impl Drop for Identity {
     }
 }
 impl Identity {
+    #[cfg(test)]
+    pub(crate) fn install_test_pair(&mut self, id: i64) -> Cipher {
+        use tests::generate;
+        let peer = generate().public_key();
+        self.pins.insert(id, fingerprint(&peer));
+        self.ready(generate());
+        self.peer(id, peer, false);
+        self.pairs[&id].clone()
+    }
     pub fn working(&self) -> bool {
         self.receiving.is_some()
     }
@@ -591,6 +616,9 @@ impl App {
         }
     }
     pub fn crypt_packet(&mut self, event: &str, v: &Value) {
+        if self.guest() && event != "session-info" {
+            return;
+        }
         self.group_packet(event, v);
         match event {
             "session-info" => {
@@ -698,23 +726,26 @@ impl App {
         }
     }
     pub fn protect(&self, body: &mut Value) -> Result<()> {
-        if !flag(&self.active, "is_dm") {
-            return if flag(&self.active, "is_group") {
+        self.protect_in(&self.active, body)
+    }
+    fn protect_in(&self, ch: &Value, body: &mut Value) -> Result<()> {
+        if !flag(ch, "is_dm") {
+            return if flag(ch, "is_group") {
                 Err(INTEGRITY)
             } else {
                 Ok(())
             };
         }
-        if body.get("code").or_else(|| body.get("channelCode")) != Some(&self.active["code"]) {
+        if body.get("code").or_else(|| body.get("channelCode")) != Some(&ch["code"]) {
             return Err("The conversation changed.");
         }
         let k = self
             .dm
-            .cipher(&self.active)
+            .cipher(ch)
             .ok_or("The direct message needs an encryption key.")?;
         let text = s(body, "content");
-        body["content"] = Value::String(if flag(&self.active, "is_group") {
-            self.dm.groups.encrypt(&self.active, self.dm.own, text)?
+        body["content"] = Value::String(if flag(ch, "is_group") {
+            self.dm.groups.encrypt(ch, self.dm.own, text)?
         } else {
             k.encrypt(text)?
         });
@@ -805,7 +836,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn generate() -> SecretKey {
+    pub(super) fn generate() -> SecretKey {
         SecretKey::from_slice(&random::<32>().unwrap()).unwrap()
     }
     #[test]

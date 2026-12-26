@@ -159,6 +159,7 @@ impl Desktop {
 struct Item {
     desktop: Desktop,
     pixmaps: Pixmaps,
+    badge: Pixmaps,
 }
 
 #[interface(name = "org.kde.StatusNotifierItem")]
@@ -189,7 +190,11 @@ impl Item {
     }
     #[zbus(property)]
     fn icon_pixmap(&self) -> Pixmaps {
-        self.pixmaps.clone()
+        if self.desktop.current().0.unread > 0 {
+            self.badge.clone()
+        } else {
+            self.pixmaps.clone()
+        }
     }
     #[zbus(property)]
     fn tool_tip(&self) -> (String, Pixmaps, String, String) {
@@ -261,7 +266,7 @@ async fn notify(bus: &Connection, revision: u32) -> zbus::Result<()> {
         &(revision, 0i32),
     )
     .await?;
-    for signal in ["NewTitle", "NewToolTip"] {
+    for signal in ["NewTitle", "NewToolTip", "NewIcon"] {
         bus.emit_signal(None::<&str>, ITEM, SNI, signal, &())
             .await?;
     }
@@ -278,6 +283,10 @@ impl TrayIcon {
         let ready = Arc::<AtomicBool>::default();
         let live = ready.clone();
         let (width, height) = pixels.dimensions();
+        let mut badge = super::marked(pixels.clone()).into_raw();
+        for pixel in badge.as_chunks_mut::<4>().0 {
+            pixel.rotate_right(1);
+        }
         let mut bytes = pixels.into_raw();
         // The StatusNotifierItem protocol carries pixels in network-order ARGB.
         for pixel in bytes.as_chunks_mut::<4>().0 {
@@ -286,6 +295,7 @@ impl TrayIcon {
         let item = Item {
             desktop: Desktop { ctx, events, state },
             pixmaps: vec![(width as i32, height as i32, bytes)],
+            badge: vec![(width as i32, height as i32, badge)],
         };
         std::thread::Builder::new()
             .name("haven-tray".into())
@@ -359,8 +369,10 @@ mod tests {
                 deaf: false,
                 private: false,
                 sharing: true,
+                camera: false,
             }),
             installing: false,
+            unread: 0,
         };
         icon.update(state, 1);
         let menu = Proxy::new(&bus, name.as_str(), MENU, DBUS_MENU).await?;

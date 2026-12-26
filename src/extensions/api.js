@@ -4,6 +4,7 @@
   "use strict";
   let app = {}, data = Object.create(null), plugin, timers = new Map(), nextTimer = 1;
   const actions = new Map(), listeners = new Map(), styles = new Map(), patches = new Map();
+  let pending = null, invoking = false, scope = null;
   let messages = [], notice = "", draft = "", changed = false;
   const shorten = (v, n) => String(v ?? "").slice(0, n);
   const storeKey = (ns, k) => JSON.stringify([ns, k]);
@@ -21,19 +22,23 @@
   };
   function makeMessage(m) {
     const children = [];
-    const wrap = {insertBefore: insert, appendChild: insert, append: insert};
+    const wrap = {insertBefore: insert, appendChild: insert, append: insert, prepend: insert};
     function insert(item) {
       item.remove = () => { const i = children.indexOf(item); if (i >= 0) children.splice(i, 1); };
       if (children.length < 8) children.push(item);
     }
     const stamp = {textContent:m.created_at, parentNode:wrap, getAttribute:name => name === "title" ? m.created_at : null};
-    const body = {textContent:m.content};
+    const body = {textContent:m.content, parentNode:wrap};
+    const author = {textContent:m.username, parentNode:wrap};
+    const parts = new Map([
+      [".msg-time", stamp], [".msg-content", body], [".message-content", body], [".msg-body", body],
+      [".msg-author", author], [".msg-username", author], [".message-author", author]
+    ]);
     return {id:m.id, dataset:{messageId:String(m.id)}, children,
       querySelector(sel) {
-        if (sel === ".msg-time") return stamp;
-        if (sel === ".msg-content" || sel === ".message-content") return body;
-        return children.find(c => "." + c.className === sel) || null;
-      }
+        return parts.get(sel) || children.find(c => "." + c.className === sel) || null;
+      },
+      querySelectorAll(sel) { const child = this.querySelector(sel); return child ? [child] : []; }
     };
   }
   const records = {
@@ -43,15 +48,28 @@
     },
     querySelectorAll(sel) {
       if (sel === ".message") return messages;
-      if (sel === ".msg-relative-time") return messages.map(m=>m.querySelector(sel)).filter(Boolean);
-      throw Error("Unsupported selector");
+      if (typeof sel !== "string") return [];
+      if (/^\.message \.[\w-]+$/.test(sel)) sel = sel.slice(9);
+      if (/^\.[\w-]+$/.test(sel)) return messages.map(m=>m.querySelector(sel)).filter(Boolean);
+      const match = /^(?:\.message)?\[data-message-id=["']?(\d+)["']?\]$/.exec(sel);
+      return match ? messages.filter(m=>String(m.id)===match[1]) : [];
     },
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   };
   const api = {
     get currentUser(){return app.user;},get channels(){return app.channels||[];},
     get currentChannel(){return app.channel;},socket,
-    UI: {showToast:msg=>{notice=shorten(msg,240);},confirm:async()=>false},
+    UI: {
+      showToast:msg=>{notice=shorten(msg,240);},
+      // Only explicit user actions may ask a question. No startup or
+      // background popups, and never a password or arbitrary input field.
+      confirm(title, message) {
+        if (!invoking || pending || !app.channel) return Promise.resolve(false);
+        return new Promise(resolve => {
+          pending = {title:shorten(title,80), message:shorten(message,360), resolve};
+        });
+      }
+    },
     Data:{
       load:(ns,k,fallback=null)=>data[storeKey(ns,k)]??fallback,
       save(ns,k,v){data[storeKey(ns,k)]=v;changed=true;},
@@ -97,6 +115,11 @@
     clearTimeout:id=>timers.delete(id),clearInterval:id=>timers.delete(id)});
   globalThis.__run = function(input) {
     if(input.snapshot){
+      if (scope !== input.scope && pending) {
+        pending.resolve(false);
+        pending = null;
+      }
+      scope = input.scope;
       app=input.snapshot;
       messages=app.messages.map(makeMessage);
       globalThis.app={socket,channels:app.channels,user:app.user,currentChannel:app.channel};
@@ -115,7 +138,14 @@
       if(typeof plugin?.onMessages==="function")plugin.onMessages(app.messages);
     }
     if(input.event) for(const f of listeners.get(input.event)||[])f(input.payload);
-    if(input.action) actions.get(input.action)?.();
+    if(input.action) {
+      invoking = true;
+      try { actions.get(input.action)?.(); } finally { invoking = false; }
+    }
+    if (typeof input.answer === "boolean" && pending) {
+      pending.resolve(input.answer);
+      pending = null;
+    }
     for(const [id,t] of timers)if(Date.now()>=t.at){
       if(t.repeat)t.at=Date.now()+t.delay;else timers.delete(id);
       t.fn();
@@ -129,7 +159,8 @@
       if(label)badges[row.id]=shorten(label,60);
     }
     const next=timers.size?Math.max(0,Math.min(...Array.from(timers.values(),t=>t.at))-Date.now()):null;
-    const out=JSON.stringify({badges,notice,draft,actions:[...actions.keys()],data:changed?data:null,next});
+    const question=pending ? {title:pending.title,message:pending.message} : null;
+    const out=JSON.stringify({badges,notice,draft,question,actions:[...actions.keys()],data:changed?data:null,next});
     notice=""; draft=""; changed=false;
     return out;
   };

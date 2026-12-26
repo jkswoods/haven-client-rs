@@ -71,7 +71,14 @@ pub(crate) fn check_game_frame(image: &crate::eg::ColorImage) {
     assert!(green * 4 > count * 3, "Chrome showed the wrong picture");
 }
 
-fn join_browser() -> (Chrome, i64) {
+fn join_browser(relay: bool) -> (Chrome, i64) {
+    if relay {
+        assert_eq!(
+            std::env::var("HAVEN_TEST_EPHEMERAL_SERVER").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(std::env::var("HAVEN_TEST_RELAY").as_deref(), Ok("1"));
+    }
     let port = std::env::var("HAVEN_TEST_PORT")
         .unwrap()
         .parse::<u16>()
@@ -85,7 +92,7 @@ fn join_browser() -> (Chrome, i64) {
         json!([])
     );
     let mut browser = Chrome::start("haven");
-    browser.send(json!(["login", {"token":token, "id":author}]));
+    browser.send(json!(["login", {"token":token, "id":author, "relay":relay}]));
     let (event, body) = browser
         .events
         .recv_timeout(Duration::from_secs(30))
@@ -98,7 +105,7 @@ fn join_browser() -> (Chrome, i64) {
 #[ignore = "needs a disposable local Haven server, Chrome, Node and three synthetic accounts"]
 fn mixed_call_recovers_a_missing_browser_answer() {
     reserve_sockets(3);
-    let (mut browser, author) = join_browser();
+    let (mut browser, author) = join_browser(false);
     let mut first = Endpoint::join("HAVEN_TEST_LOGIN");
     let start = Instant::now();
     while first.voice.snapshot().audible < 8 {
@@ -152,11 +159,21 @@ fn mixed_call_recovers_a_missing_browser_answer() {
 #[test]
 #[ignore = "needs a disposable local Haven server, Chrome, Node and two synthetic accounts"]
 fn haven_browser_shares_after_native_joins() {
+    browser_publisher(false);
+}
+
+#[test]
+#[ignore = "requires dev.py fixture browser-relay and the matching local Haven media engine"]
+fn relay_browser_shares_to_native() {
+    browser_publisher(true);
+}
+
+fn browser_publisher(relay: bool) {
     reserve_sockets(2);
-    let (mut browser, author) = join_browser();
+    let (mut browser, author) = join_browser(relay);
 
     let ctx = crate::eg::Context::default();
-    let mut guest = Endpoint::join("HAVEN_TEST_LOGIN");
+    let mut guest = Endpoint::join_with_relay("HAVEN_TEST_LOGIN", relay);
     let started = Instant::now();
     let wait = |browser: &mut Chrome,
                 step: &str,
@@ -180,6 +197,11 @@ fn haven_browser_shares_after_native_joins() {
     wait(&mut browser, "voice", &mut guest, &mut |g| {
         g.voice.snapshot().audible >= 8
     });
+    check_transport(&guest, relay);
+    guest
+        .voice
+        .audio
+        .check_browser_audio("before watching", false);
     let before = guest.voice.snapshot().audible;
     browser.send(json!(["share", {}]));
     wait(&mut browser, "announcement", &mut guest, &mut |g| {
@@ -214,6 +236,10 @@ fn haven_browser_shares_after_native_joins() {
     let (count, picture) = guest.voice.screen.latest().unwrap();
     check_game_frame(&picture);
     assert!(guest.voice.snapshot().audible > before + 4);
+    guest
+        .voice
+        .audio
+        .check_browser_audio("while watching", true);
     println!(
         "Haven browser delivered {count} frames at {:?} with continuous audio",
         picture.size
@@ -224,4 +250,124 @@ fn haven_browser_shares_after_native_joins() {
         g.voice.screen.remote.is_empty()
     });
     assert!(guest.voice.screen.watching().is_none() && guest.voice.screen.latest().is_none());
+    guest
+        .voice
+        .audio
+        .check_browser_audio("after watching", false);
+}
+
+#[test]
+#[ignore = "needs a disposable local Haven server, Chrome, Node and two synthetic accounts"]
+fn haven_browser_watches_native_game_and_camera() {
+    native_publisher(false, false);
+}
+
+#[test]
+#[ignore = "needs a disposable local Haven server, Chrome, Node and two synthetic accounts"]
+fn haven_browser_joins_two_live_native_feeds() {
+    native_publisher(true, false);
+}
+
+#[test]
+#[ignore = "requires dev.py fixture browser-relay and the matching local Haven media engine"]
+fn relay_browser_watches_native_game_and_camera() {
+    native_publisher(false, true);
+}
+
+#[test]
+#[ignore = "requires dev.py fixture browser-relay and the matching local Haven media engine"]
+fn relay_browser_joins_live_native_feeds() {
+    native_publisher(true, true);
+}
+
+fn check_transport(endpoint: &Endpoint, relay: bool) {
+    let state = endpoint.voice.snapshot();
+    assert_eq!(state.server_relay, relay);
+    if relay {
+        assert_eq!(state.forwarded.len(), 1, "Expected one relayed participant");
+        assert!(
+            state.links.keys().all(|id| state.forwarded.contains(id)),
+            "Unexpected direct caller"
+        );
+    }
+}
+
+fn native_publisher(late: bool, relay: bool) {
+    reserve_sockets(2);
+    let mut early = (!late).then(|| join_browser(relay).0);
+    let ctx = crate::eg::Context::default();
+    let mut host = Endpoint::join_with_relay("HAVEN_TEST_LOGIN", relay);
+    let mut tick = |host: &mut Endpoint, phase: &str| {
+        host.poll();
+        host.voice.screen.poll(&ctx, true);
+        assert!(
+            host.voice.screen.message.is_none(),
+            "{phase}: {:?}",
+            host.voice.screen.message
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    fn wait_for(
+        browser: &mut Chrome,
+        host: &mut Endpoint,
+        phase: &str,
+        tick: &mut dyn FnMut(&mut Endpoint, &str),
+    ) {
+        let before = host.voice.snapshot().audible;
+        browser.send(json!([phase, {}]));
+        let start = Instant::now();
+        loop {
+            tick(host, phase);
+            if let Ok((event, body)) = browser.events.try_recv() {
+                assert_eq!(event, phase, "Chrome {phase}: {body}");
+                break;
+            }
+            assert!(
+                browser.running() && start.elapsed() < Duration::from_secs(16),
+                "Chrome did not confirm {phase}"
+            );
+        }
+        assert!(
+            host.voice.snapshot().audible > before,
+            "Native lost the browser mic during {phase}"
+        );
+    }
+    let start = Instant::now();
+    while !host.voice.joined() || (!late && host.voice.snapshot().audible < 10) {
+        tick(&mut host, "voice");
+        assert!(start.elapsed() < Duration::from_secs(15));
+    }
+    // Send both game tracks over the existing mic connection and check that
+    // Haven's stock web client classifies them as a single share.
+    host.voice.screen.synthetic_with_sound();
+    while host.voice.screen.preview().is_none() {
+        tick(&mut host, "screen preview");
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+    host.voice.screen.confirm();
+    while !host.voice.screen.live() {
+        tick(&mut host, "game confirmed");
+        assert!(start.elapsed() < Duration::from_secs(24));
+    }
+    if let Some(browser) = early.as_mut() {
+        wait_for(browser, &mut host, "check-game", &mut tick);
+    }
+    let start = Instant::now();
+    while !host.voice.screen.synthetic_camera() {
+        tick(&mut host, "camera preview");
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+    let mut browser = early.unwrap_or_else(|| join_browser(relay).0);
+    wait_for(&mut browser, &mut host, "check-both", &mut tick);
+    check_transport(&host, relay);
+    if late {
+        host.voice.screen.stop_camera();
+        wait_for(&mut browser, &mut host, "check-game", &mut tick);
+        host.voice.screen.stop();
+    } else {
+        host.voice.screen.stop();
+        wait_for(&mut browser, &mut host, "check-camera", &mut tick);
+        host.voice.screen.stop_camera();
+    }
+    wait_for(&mut browser, &mut host, "check-voice", &mut tick);
 }

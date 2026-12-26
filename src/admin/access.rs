@@ -64,12 +64,26 @@ impl Access {
         use Section::*;
         match section {
             Branding | Community | Uploads | Automatic | Storage | Allowlist => self.server(),
-            Registration | Network | Logging => self.owner,
+            Registration | Network | Logging | Extensions | Import | Bridge => self.owner,
             Invites => self.server() || self.has("invite_users"),
+            Layout => [
+                "create_channel",
+                "manage_sub_channels",
+                "manage_channel_settings",
+                "create_temp_channel",
+                "manage_roles",
+                "promote_user",
+                "manage_server",
+            ]
+            .iter()
+            .any(|k| self.has(k)),
             Roles => self.has("manage_roles"),
             Members => ["view_all_members", "kick_user", "ban_user"]
                 .iter()
                 .any(|p| self.has(p)),
+            Cases => ["view_audit_log", "mute_user", "ban_user", "kick_user"]
+                .iter()
+                .any(|k| self.has(k)),
             Audit => self.has("view_audit_log"),
             Sounds => self.has("manage_soundboard"),
             Emoji => self.has("manage_emojis"),

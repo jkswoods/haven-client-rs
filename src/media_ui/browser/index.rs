@@ -6,16 +6,18 @@ use super::*;
 pub(super) enum Section {
     #[default]
     Photos,
+    Videos,
     Audio,
     Files,
 }
 
 impl Section {
-    pub(super) const ALL: [Self; 3] = [Self::Photos, Self::Audio, Self::Files];
+    pub(super) const ALL: [Self; 4] = [Self::Photos, Self::Videos, Self::Audio, Self::Files];
 
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Photos => "Photos",
+            Self::Videos => "Videos",
             Self::Audio => "Audio",
             Self::Files => "Files",
         }
@@ -23,6 +25,8 @@ impl Section {
 
     pub(super) fn count(self, n: usize) -> String {
         let label = match (self, n) {
+            (Self::Videos, 1) => "video",
+            (Self::Videos, _) => "videos",
             (Self::Photos, 1) => "photo",
             (Self::Photos, _) => "photos",
             (Self::Audio, 1) => "recording",
@@ -38,6 +42,7 @@ impl Section {
 pub(super) struct Index {
     pub(super) photos: Vec<Item>,
     audio: Vec<Item>,
+    videos: Vec<Item>,
     files: Vec<Item>,
 }
 
@@ -106,6 +111,7 @@ impl Index {
     pub(super) fn items(&self, section: Section) -> &[Item] {
         match section {
             Section::Photos => &self.photos,
+            Section::Videos => &self.videos,
             Section::Audio => &self.audio,
             Section::Files => &self.files,
         }
@@ -122,6 +128,7 @@ impl Index {
             return;
         };
         if messages::temporary(m)
+            || crate::messages::sensitive(m)
             || dm::protected(m)
             || flag(m, "_unverified")
             || flag(m, "deleted")
@@ -150,6 +157,8 @@ impl Index {
             }
             let group = if file.image {
                 &mut self.photos
+            } else if file.video() {
+                &mut self.videos
             } else if file.audio() {
                 &mut self.audio
             } else {

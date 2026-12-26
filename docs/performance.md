@@ -19,6 +19,12 @@ Across eight seconds at 15 input frames per second, an unchanged desktop sent **
 
 The [share benchmark](../src/voice/screen/capture/bench.rs) resizes 1920 × 1080 to 720p or 2560 × 1440 to 1080p. A 32-pixel strip moves horizontally or vertically over a simple background. The measurements include comparison, scaling, colour conversion and VP8 encoding. They exclude the operating system's capture cost and network delivery. A game with complex motion may take longer.
 
+#### Narrow changes on tall screens
+
+The sender now [compares the sides of changed rows](../src/voice/screen/frame/patch.rs) too. When only a narrow area changes, it converts that rectangle and keeps the rest of the picture. It combines changes across skipped frames. Wide motion, awkward scale ratios or a change of source still use the full width.
+
+In a separate **debug-build** run of the share benchmark on macOS, the median for a moving 32-pixel vertical strip fell from 325 to 36 ms at 720p and from 707 to 72 ms at 1080p. Both runs sent 120 moving frames per scene and 8 still frames. These timings compare the same test build settings before and after the change. The synthetic test advances its own clock and measures CPU work per input frame. It does not measure live game frame rates.
+
 ### Voice and soundboard
 
 | Operation | Before | After | Change |

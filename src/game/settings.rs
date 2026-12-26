@@ -78,7 +78,12 @@ impl Overlay {
             extra = select(&mut rows, *prefs);
         }
         let inset = rect.shrink(10.);
-        let size = prefs.size(rows.len());
+        let messages = if prefs.messages && prefs.names {
+            std::collections::VecDeque::from([chat::Line::sample()])
+        } else {
+            Default::default()
+        };
+        let size = prefs.size(rows.len() + 2 * messages.len());
         let scale = (prefs.scale as f32 / 110.)
             .min(inset.width() * 0.68 / size.x)
             .min(inset.height() / size.y);
@@ -86,7 +91,7 @@ impl Overlay {
             .corner
             .align()
             .align_size_within_rect(size * scale, inset);
-        paint::list(ui, sample, app, *prefs, &rows, extra);
+        paint::list(ui, sample, app, *prefs, &rows, extra, &messages);
         if prefs.mode == Mode::Off {
             ui.painter()
                 .rect_filled(rect, p.radius, C::from_black_alpha(140));
@@ -166,6 +171,15 @@ impl Overlay {
         );
         w::dialog::switch(ui, p, &mut prefs.names, "Show names beside avatars");
         w::dialog::switch(ui, p, &mut prefs.show_me, "Include me");
+        ui.add_enabled_ui(prefs.names && prefs.mode != Mode::Off, |ui| {
+            w::dialog::switch(
+                ui,
+                p,
+                &mut prefs.messages,
+                "Show messages from the call channel",
+            );
+        });
+        ui.label(R::new(if !prefs.names{"Turn on names to show messages."}else{"Shows up to two new public messages for seven seconds. Respects your notification settings."}).size(12.).color(p.muted));
         ui.add_space(3.);
         ui.horizontal_top(|ui|{
             ui.label(w::glyph(i::EYE_OFF,16.,p.muted));

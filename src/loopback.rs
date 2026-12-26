@@ -3,6 +3,7 @@
 use super::protocol::*;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod browser;
+mod relay;
 use serde_json::{json, Value};
 use std::{
     sync::mpsc::{self, Receiver},
@@ -31,7 +32,7 @@ pub(crate) fn reserve_sockets(count: usize) {
     window.1 += count;
 }
 
-fn wait(rx: &Receiver<Event>, event: &str, matches: impl Fn(&Value) -> bool) -> Value {
+pub(crate) fn wait(rx: &Receiver<Event>, event: &str, matches: impl Fn(&Value) -> bool) -> Value {
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         match rx
@@ -103,6 +104,9 @@ struct Endpoint {
 }
 impl Endpoint {
     fn join(login_file: &str) -> Self {
+        Self::join_with_relay(login_file, false)
+    }
+    fn join_with_relay(login_file: &str, server_relay: bool) -> Self {
         let port = std::env::var("HAVEN_TEST_PORT")
             .unwrap()
             .parse::<u16>()
@@ -137,6 +141,7 @@ impl Endpoint {
             cmd,
             Devices {
                 test_tone: true,
+                server_relay,
                 ..Default::default()
             },
             100,
@@ -163,6 +168,9 @@ impl Endpoint {
                     panic!("Voice rejected by fixture: {}", v[1])
                 }
                 Event::ScreenAck(ack) => self.voice.screen.acknowledge(ack),
+                Event::Reply(id, value) => {
+                    self.voice.relay_reply(id, &value);
+                }
                 Event::Packet(v) => {
                     let event = v[0].as_str().unwrap_or_default();
                     if deliver(event, &v[1]) {
@@ -735,7 +743,11 @@ pub(crate) fn desktop_fixture(account_var: &str) -> super::App {
     std::thread::spawn(move || session(&host, token, tx, commands));
     app
 }
-pub(crate) fn until(a: &mut super::App, label: &str, condition: impl Fn(&mut super::App) -> bool) {
+pub(crate) fn until(
+    a: &mut super::App,
+    label: &str,
+    mut condition: impl FnMut(&mut super::App) -> bool,
+) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         for _ in 0..60 {
@@ -1552,4 +1564,87 @@ fn alpha5_composer_round_trip() {
         b.expire_messages(&ctx);
         !b.messages.iter().any(|m| m["id"] == msg["id"])
     });
+}
+
+// The feature fixtures write to disposable rooms. Require an explicit
+// opt-in in addition to loopback, and never pick a room by position.
+pub(crate) fn feature_room(login: &str, name: &str) -> crate::App {
+    assert_eq!(std::env::var("HAVEN_TEST_FEATURES").as_deref(), Ok("1"));
+    reserve_sockets(1);
+    let mut app = desktop_fixture(login);
+    until(&mut app, "feature fixture channels", |a| {
+        a.connected
+            && a.channels
+                .iter()
+                .any(|c| c["name"] == name && !crate::flag(c, "is_dm"))
+    });
+    let ch = app
+        .channels
+        .iter()
+        .find(|c| c["name"] == name && !crate::flag(c, "is_dm"))
+        .unwrap()
+        .clone();
+    let is_calendar = crate::flag(&ch, "is_calendar");
+    app.select(ch);
+    until(&mut app, "feature room", |a| {
+        a.active["name"] == name && (is_calendar || !a.nav.loading)
+    });
+    app
+}
+
+// Prepare or inspect synthetic server state through the regular, authenticated
+// request path. Do not log response bodies, which can contain credentials.
+pub(crate) fn feature_request(app: &mut crate::App, event: &'static str, body: Value) -> Value {
+    assert_eq!(std::env::var("HAVEN_TEST_FEATURES").as_deref(), Ok("1"));
+    assert!(app.host.starts_with("http://127.0.0.1:"));
+    let id = app.request(event, body);
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        let msg = app
+            .rx
+            .as_ref()
+            .unwrap()
+            .recv_timeout(end.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|_| panic!("No confirmation for {event}"));
+        match msg {
+            Event::Reply(key, value) if key == id => {
+                assert!(
+                    value["error"].is_null() && value["ok"] != false && value["success"] != false,
+                    "Haven refused {event}"
+                );
+                return value;
+            }
+            other => app.receive(other),
+        }
+    }
+}
+
+pub(crate) fn scratch_room(label: &str) -> String {
+    assert_eq!(
+        std::env::var("HAVEN_TEST_EPHEMERAL_SERVER").as_deref(),
+        Ok("1")
+    );
+    assert_eq!(std::env::var("HAVEN_TEST_ADMIN").as_deref(), Ok("1"));
+    format!("qa-{label}-{}", std::process::id())
+}
+/// Only operate on rooms created by this process on an explicitly
+/// disposable server. Do not reuse an existing room by name.
+pub(crate) fn create_scratch_room(app: &mut crate::App, label: &str, invite: bool) -> i64 {
+    let name = scratch_room(label);
+    assert!(app.host.starts_with("http://127.0.0.1:") && app.access_rights.owner);
+    assert!(!app.channels.iter().any(|c| c["name"] == name));
+    app.emit(
+        "create-channel",
+        json!({"name":name,"addAllMembers":invite}),
+    );
+    until(app, "created a fresh room", |a| {
+        a.active["name"] == name
+            && !a.nav.loading
+            && a.channels
+                .iter()
+                .any(|c| c["name"] == name && c["id"] == a.active["id"])
+    });
+    let id = app.active["id"].as_i64().unwrap();
+    assert!(id > 0);
+    id
 }

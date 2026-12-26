@@ -5,6 +5,9 @@ mod control;
 pub(crate) use control::Surface;
 mod deck;
 mod decoder;
+pub(crate) fn listen_file(bytes: Vec<u8>, extension: &str) -> Result<Vec<f32>, &'static str> {
+    decoder::decode_limit(bytes, &format!("local.{extension}"), 300).map_err(|e| e.message())
+}
 #[cfg(test)]
 pub use decoder::audio_file;
 use decoder::{decode, decode_limit, Problem};
@@ -17,6 +20,7 @@ mod panel;
 pub(crate) mod platform;
 mod radial;
 mod talk;
+mod toggles;
 mod triggers;
 mod upload;
 use crate::{

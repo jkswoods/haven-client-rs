@@ -1,5 +1,6 @@
 //! Haven Theme API v1 maps colour and size tokens to egui. No stylesheets are
-//! executed. Images, scripts, selectors and external font URLs are never loaded.
+//! executed. Images, scripts and external font URLs are never loaded.
+mod variables;
 use eframe::egui::{self as eg, Color32 as C, FontFamily, RichText, Stroke};
 use std::collections::HashMap;
 pub fn fonts(ctx: &eg::Context) {
@@ -54,6 +55,12 @@ pub struct Palette {
     pub line: C,
     pub success: C,
     pub danger: C,
+    pub accent_hover: C,
+    pub line_light: C,
+    pub online: C,
+    pub offline: C,
+    pub warning: C,
+    pub small_radius: u8,
     pub radius: u8,
     pub avatar: f32,
     pub gap: f32,
@@ -83,6 +90,12 @@ impl Default for Palette {
             line: hex(0x2b313d),
             success: hex(0x60d7a2),
             danger: hex(0xff8896),
+            accent_hover: hex(0x79e5bf),
+            line_light: hex(0x2b313d),
+            online: hex(0x60d7a2),
+            offline: hex(0x979fb1),
+            warning: hex(0xf4bb57),
+            small_radius: 9,
             radius: 9,
             avatar: 39.,
             gap: 12.,
@@ -233,43 +246,115 @@ impl Palette {
             ("--success", &mut p.success),
             ("--danger", &mut p.danger),
         ] {
-            let Some(&mut_value) = vars.get(key) else {
-                continue;
-            };
-            let mut value = mut_value;
-            for _ in 0..6 {
-                let Some(reference) = value.strip_prefix("var(").and_then(|v| v.strip_suffix(')'))
-                else {
-                    break;
-                };
-                let (name, alternative) = reference.split_once(',').unwrap_or((reference, ""));
-                value = vars.get(name.trim()).copied().unwrap_or(alternative.trim());
-            }
-            if let Some(c) = color(value) {
+            if let Some(c) = variables::get(&vars, key).and_then(color) {
                 *field = c;
                 found += 1;
+            }
+        }
+        found += variables::regions(&mut p, &vars, &clean);
+        for (key, field, fallback) in [
+            ("--led-on", &mut p.online, p.success),
+            ("--led-off", &mut p.offline, p.muted),
+            (
+                "--warning",
+                &mut p.warning,
+                if light(p.bg) {
+                    hex(0x94560a)
+                } else {
+                    hex(0xf4bb57)
+                },
+            ),
+            ("--accent-hover", &mut p.accent_hover, p.accent),
+            ("--border-light", &mut p.line_light, p.line),
+        ] {
+            if let Some(c) = variables::get(&vars, key).and_then(color) {
+                *field = c;
+                found += 1;
+            } else {
+                *field = fallback;
             }
         }
         if found == 0 {
             return Err("No supported Haven palette tokens were found in :root.".into());
         }
-        if !vars.contains_key("--accent-text") {
+        if variables::get(&vars, "--accent-text")
+            .and_then(color)
+            .is_none()
+        {
             p.on_accent = if light(p.accent) {
                 hex(0x121821)
             } else {
                 C::WHITE
             }
         }
-        if let Some(n) = vars.get("--radius").and_then(|x| pixels(x)) {
+        if let Some(n) = variables::get(&vars, "--radius").and_then(pixels) {
             p.radius = n.clamp(0., 20.) as u8
         }
-        if let Some(n) = vars.get("--msg-avatar").and_then(|x| pixels(x)) {
+        p.small_radius = variables::get(&vars, "--radius-sm")
+            .and_then(pixels)
+            .map_or(p.radius, |n| n.clamp(0., 20.) as u8);
+        if let Some(n) = variables::get(&vars, "--msg-avatar").and_then(pixels) {
             p.avatar = n.clamp(24., 54.)
         }
-        if let Some(n) = vars.get("--msg-gap").and_then(|x| pixels(x)) {
+        if let Some(n) = variables::get(&vars, "--msg-gap").and_then(pixels) {
             p.gap = n.clamp(3., 28.)
         }
         Ok(p)
+    }
+    pub(crate) fn high_contrast(self) -> Self {
+        let white = C::WHITE;
+        let black = C::BLACK;
+        if light(self.bg) {
+            Self {
+                bg: white,
+                nav: hex(0xf5f6f8),
+                rail: hex(0xfafafa),
+                card: white,
+                input: white,
+                hover: hex(0xe0ebfa),
+                active: hex(0xcbdffc),
+                text: black,
+                secondary: hex(0x111827),
+                muted: hex(0x343944),
+                line: hex(0x555e6f),
+                accent: hex(0x003c98),
+                link: hex(0x003586),
+                on_accent: white,
+                success: hex(0x006020),
+                danger: hex(0xa40015),
+                accent_hover: hex(0x003c98),
+                online: hex(0x006020),
+                offline: hex(0x343944),
+                line_light: hex(0x555e6f),
+                warning: hex(0x6a3a00),
+                ..self
+            }
+        } else {
+            Self {
+                bg: black,
+                nav: black,
+                rail: black,
+                card: hex(0x101116),
+                input: hex(0x101116),
+                hover: hex(0x202431),
+                active: hex(0x243452),
+                text: white,
+                secondary: hex(0xf4f6ff),
+                muted: hex(0xd6dbee),
+                line: hex(0x9199ad),
+                accent: hex(0x86ffdc),
+                link: hex(0x9ce4ff),
+                on_accent: black,
+                success: hex(0x86ff97),
+                danger: hex(0xffa6b2),
+                accent_hover: hex(0x86ffdc),
+                online: hex(0x86ff97),
+                offline: hex(0xd6dbee),
+                line_light: hex(0x9199ad),
+                warning: hex(0xffda79),
+                ..self
+            }
+        }
     }
     pub fn apply(self, ctx: &eg::Context) {
         ctx.global_style_mut(|style| {
@@ -284,6 +369,7 @@ impl Palette {
             v.faint_bg_color = self.nav;
             v.extreme_bg_color = self.input;
             v.hyperlink_color = self.link;
+            v.warn_fg_color = self.warning;
             v.selection.bg_fill = self.active;
             v.selection.stroke = Stroke::new(1.4_f32, self.accent);
             v.window_stroke = Stroke::new(1.0_f32, self.line);
@@ -294,10 +380,15 @@ impl Palette {
                     &mut v.widgets.inactive,
                     self.card,
                     self.secondary,
-                    self.line,
+                    self.line_light,
                 ),
                 (&mut v.widgets.noninteractive, self.bg, self.text, self.line),
-                (&mut v.widgets.hovered, self.hover, self.text, self.accent),
+                (
+                    &mut v.widgets.hovered,
+                    self.hover,
+                    self.text,
+                    self.accent_hover,
+                ),
                 (&mut v.widgets.active, self.active, self.text, self.accent),
                 (&mut v.widgets.open, self.active, self.accent, self.line),
             ] {
@@ -305,7 +396,7 @@ impl Palette {
                 w.bg_fill = fill;
                 w.fg_stroke = Stroke::new(1.4_f32, fg);
                 w.bg_stroke = Stroke::new(1.0_f32, line);
-                w.corner_radius = self.radius.into();
+                w.corner_radius = self.small_radius.into();
                 w.expansion = 0.;
             }
             style.visuals = v;

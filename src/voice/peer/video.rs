@@ -29,29 +29,41 @@ pub(super) fn codec() -> RTCRtpCodec {
 }
 
 pub(super) fn read(remote: Arc<dyn TrackRemote>, author: i64, sink: Sink, controls: Arc<Controls>) {
-    tokio::spawn(async move {
-        let stream = remote.stream_id().await;
-        while !controls.stop.load(Relaxed) {
-            let packet = match remote.poll().await {
-                Some(TrackRemoteEvent::OnRtpPacket(packet)) => packet,
-                None | Some(TrackRemoteEvent::OnEnded) => break,
-                _ => continue,
+    tokio::spawn(read_track(remote, author, sink, controls, None));
+}
+
+pub(super) async fn read_track(
+    remote: Arc<dyn TrackRemote>,
+    author: i64,
+    sink: Sink,
+    controls: Arc<Controls>,
+    relay_stream: Option<String>,
+) {
+    let stream = match relay_stream {
+        Some(id) => id,
+        None => remote.stream_id().await,
+    };
+    while !controls.stop.load(Relaxed) {
+        let packet = match remote.poll().await {
+            Some(TrackRemoteEvent::OnRtpPacket(packet)) => packet,
+            None | Some(TrackRemoteEvent::OnEnded) => break,
+            _ => continue,
+        };
+        let media_ssrc = packet.header.ssrc;
+        if sink.receive(author, &stream, packet) {
+            let pli = PictureLossIndication {
+                sender_ssrc: 0,
+                media_ssrc,
             };
-            let media_ssrc = packet.header.ssrc;
-            if sink.receive(author, &stream, packet) {
-                let pli = PictureLossIndication {
-                    sender_ssrc: 0,
-                    media_ssrc,
-                };
-                let _ = remote.write_rtcp(vec![Box::new(pli)]).await;
-            }
+            let _ = remote.write_rtcp(vec![Box::new(pli)]).await;
         }
-    });
+    }
 }
 pub(super) struct Outgoing {
-    source: Arc<Source>,
-    track: Samples,
-    senders: HashMap<i64, Transmission>,
+    pub(super) source: Arc<Source>,
+    pub(super) track: Samples,
+    relayed: bool,
+    senders: HashMap<i64, Vec<Transmission>>,
     task: tokio::task::JoinHandle<()>,
 }
 impl Drop for Outgoing {
@@ -78,6 +90,7 @@ impl Outgoing {
             source,
             track,
             senders: HashMap::new(),
+            relayed: false,
             task,
         })
     }
@@ -86,21 +99,42 @@ impl Outgoing {
         if self.senders.contains_key(&id) || !self.source.live() {
             return Ok(());
         }
-        let sender =
-            Transmission::attach(pc, self.track.subscribe(), Some(self.source.clone())).await?;
-        self.senders.insert(id, sender);
-        self.source.peers(self.senders.len());
+        let video = Transmission::attach(
+            pc,
+            self.track.subscribe(),
+            Some((self.source.clone(), false)),
+        )
+        .await?;
+        let mut streams = vec![video];
+        if let Some(audio) = self.source.sound.samples() {
+            match Transmission::attach(pc, audio.subscribe(), Some((self.source.clone(), true)))
+                .await
+            {
+                Ok(track) => streams.push(track),
+                Err(e) => {
+                    let _ = pc.remove_track(&streams[0].sender).await;
+                    self.source.close();
+                    return Err(e);
+                }
+            }
+        }
+        self.senders.insert(id, streams);
+        self.source
+            .peers(self.senders.len() + usize::from(self.relayed));
         Ok(())
     }
     pub(super) async fn negotiated(&self, id: i64) -> Result<(), String> {
-        if let Some(stream) = self.senders.get(&id) {
-            stream.negotiated().await?;
+        if let Some(streams) = self.senders.get(&id) {
+            for stream in streams {
+                stream.negotiated().await?;
+            }
         }
         Ok(())
     }
     pub(super) fn remove(&mut self, id: i64) {
         self.senders.remove(&id);
-        self.source.peers(self.senders.len());
+        self.source
+            .peers(self.senders.len() + usize::from(self.relayed));
     }
     pub(super) fn joined(&self, id: i64) -> bool {
         self.senders.contains_key(&id)
@@ -112,24 +146,43 @@ impl Outgoing {
 
 impl Room {
     pub async fn set_share(&mut self, source: Option<Arc<Source>>) -> Result<(), String> {
+        self.set_video(source, false).await
+    }
+    pub async fn set_camera(&mut self, source: Option<Arc<Source>>) -> Result<(), String> {
+        self.set_video(source, true).await
+    }
+    async fn set_video(&mut self, source: Option<Arc<Source>>, camera: bool) -> Result<(), String> {
+        let slot = if camera {
+            &mut self.camera
+        } else {
+            &mut self.sharing
+        };
         // Coalesce a stop followed immediately by a new selection.
-        if let Some(mut prior) = self.sharing.take() {
+        if let Some(mut prior) = slot.take() {
             prior.source.close();
             for (id, old) in prior.senders.drain() {
                 if let Some(link) = self.peers.get(&id) {
-                    let _ = link.pc.remove_track(&old.sender).await;
+                    for stream in old {
+                        let _ = link.pc.remove_track(&stream.sender).await;
+                    }
                 }
             }
         }
-        self.sharing = source
+        *slot = source
             .filter(|s| s.live())
             .and_then(|s| Outgoing::new(s, self.audio.clone()));
         if let Ok(mut target) = self.feedback.lock() {
-            *target = self
-                .sharing
+            target[usize::from(camera)] = slot
                 .as_ref()
                 .map(|out| Arc::downgrade(&out.source))
                 .unwrap_or_default();
+        }
+        if let Some(relay) = &self.relay {
+            if let Some(out) = slot.as_mut() {
+                out.relayed = true;
+                out.source.peers(1);
+            }
+            relay.video(slot.as_ref(), camera)?;
         }
         let mut result = Ok(());
         for id in self.peers.keys().copied().collect::<Vec<_>>() {
@@ -141,8 +194,10 @@ impl Room {
     }
 
     pub async fn reoffer_share(&mut self, id: i64) -> Result<(), String> {
-        if let Some(out) = &self.sharing {
-            out.keyframe();
+        if self.sharing.is_some() || self.camera.is_some() {
+            for out in [&self.sharing, &self.camera].into_iter().flatten() {
+                out.keyframe();
+            }
             self.renegotiate(id).await?;
         }
         Ok(())
@@ -155,7 +210,7 @@ impl Room {
             self.retry.insert(id);
             return Ok(());
         }
-        if let Some(out) = &mut self.sharing {
+        for out in [&mut self.sharing, &mut self.camera].into_iter().flatten() {
             out.attach(id, &pc).await?;
         }
         self.send_offer(id, pc, false).await

@@ -240,7 +240,7 @@ fn a_live_profile_updates_other_members_and_sparse_deltas_preserve_their_portrai
 fn an_unconfirmed_change_returns_to_the_saved_shape() {
     let mut app = example();
     app.profiles.pending_shape = Some((Shape::Hex, Instant::now() - TIMEOUT));
-    app.poll_avatar();
+    app.poll_avatar(&eg::Context::default());
     assert_eq!(app.avatar_shape(&app.identity), Shape::Rounded);
     assert!(!app.profiles.note.is_empty());
     assert_eq!(

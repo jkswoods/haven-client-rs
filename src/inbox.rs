@@ -113,12 +113,12 @@ fn collection(input: &str) -> String {
     }
 }
 use crate::chat::restricted;
-fn valid(m: &Value) -> bool {
+pub(crate) fn valid(m: &Value) -> bool {
     m["id"].as_i64().is_some_and(|v| v > 0)
         && !messages::temporary(m)
         && !dm::protected(m)
         && !flag(m, "_unverified")
-        && !flag(m, "nsfw")
+        && !crate::messages::sensitive(m)
 }
 impl Snippet {
     fn new(ch: &Value, m: &Value) -> Option<Self> {
@@ -522,7 +522,15 @@ impl App {
                         Kind::Reply
                     };
                 }
-                if let Some(snippet) = Snippet::new(ch, m) {
+                if let Some(mut snippet) = Snippet::new(ch, m) {
+                    if !crate::messages::sensitivity::verified_excerpt(
+                        &self.active,
+                        &self.messages,
+                        s(m, "channel_code"),
+                        m,
+                    ) {
+                        snippet.text = "Open the original message".into();
+                    }
                     self.inbox.search.insert(item, snippet);
                 }
             }
@@ -564,12 +572,12 @@ impl App {
                     );
                 }
             }
-            "message-deleted" | "message-burned" | "message-edited" => {
+            "message-deleted" | "message-burned" | "message-edited" | "message-nsfw" => {
                 if let Some(item) = self
                     .inbox
                     .target(code, data["messageId"].as_i64().unwrap_or_default())
                 {
-                    if event == "message-edited" {
+                    if matches!(event, "message-edited" | "message-nsfw") {
                         self.inbox.snippets.remove(&item);
                         self.inbox.search.remove(&item);
                     } else {

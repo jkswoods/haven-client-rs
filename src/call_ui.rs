@@ -2,7 +2,9 @@ mod effects;
 mod health;
 #[cfg(feature = "preview-examples")]
 pub(crate) use health::example as example_health;
+pub(crate) mod listen;
 mod more;
+mod push_mute;
 mod soundcheck;
 use crate::{
     configuration, eg, flag, icons as i, s,
@@ -45,6 +47,10 @@ impl Saved {
             .unwrap_or_default();
         value.volume = value.volume.min(200);
         value.devices.input.clamp();
+        value.devices.mute_key = value
+            .devices
+            .mute_key
+            .filter(|k| crate::voice::push_mute::valid(k));
         let mix = &mut value.devices.playback;
         mix.reduction_percent = mix.reduction_percent.clamp(10, 90);
         value.global_key = value.global_key.filter(|v| (1..=11).contains(v));
@@ -69,6 +75,7 @@ pub struct CallSettings {
     take: Option<test_audio::Take>,
     note: String,
     binding: bool,
+    record_mute: bool,
     tab: u8,
     dirty: bool,
     meter: f32,
@@ -93,6 +100,7 @@ impl Default for CallSettings {
             take: None,
             note: String::new(),
             binding: false,
+            record_mute: false,
             tab: 0,
             dirty: false,
             meter: -90.,
@@ -130,6 +138,7 @@ impl CallSettings {
                 let previous = self.devices.input;
                 self.devices.input = v.devices.input;
                 self.devices.warn_muted = false;
+                self.devices.mute_key = None;
                 self.devices.input.push = previous.push;
                 self.devices.input.gain = previous.gain;
                 self.devices.input.effect = previous.effect;
@@ -144,6 +153,7 @@ impl CallSettings {
             _ => {}
         }
         self.binding = false;
+        self.record_mute = false;
     }
     pub fn global_talk(&self) -> bool {
         self.devices.input.push && self.global_key.is_some()
@@ -295,6 +305,7 @@ impl CallSettings {
     }
     pub fn close(&mut self) {
         self.open = false;
+        self.record_mute = false;
         self.health = Default::default();
         self.clear_test();
         self.binding = false;
@@ -729,10 +740,12 @@ impl CallSettings {
             });
             if self.devices.input.push {
                 ui.add_space(6.);
+                self.record_mute = false;
                 self.talk_options(ui, p);
             } else {
                 ui.add_space(4.);
                 self.meter(ui, p, call);
+                self.mute_options(ui, p, call);
                 w::dialog::switch(
                     ui,
                     p,
@@ -815,6 +828,15 @@ impl CallSettings {
             };
             ui.label(R::new(hint).size(13.).color(p.muted));
             ui.add_space(4.);
+            w::dialog::switch(
+                ui,
+                p,
+                &mut self.devices.input.echo_cancel,
+                "Cancel echo from call speakers",
+            );
+            if self.devices.input.echo_cancel {
+                w::dialog::hint(ui,p,"Uses the call’s own playback to reduce echo picked up by your microphone. Headphones usually work best with this off.");
+            }
             w::dialog::switch(
                 ui,
                 p,
@@ -926,7 +948,9 @@ fn participants(
                 .values()
                 .filter(|s| s.as_str() == "connected")
                 .count(),
-            if snap.relay {
+            if snap.server_relay {
+                "Haven server relay"
+            } else if snap.relay {
                 "Relay required"
             } else {
                 "Direct connections allowed"
@@ -1017,6 +1041,12 @@ impl App {
     }
     pub fn voice_keys(&mut self, ctx: &eg::Context, foreground: bool) {
         let Some(c) = &mut self.call else { return };
+        let mute_key = if self.devices.devices.input.push {
+            None
+        } else {
+            self.devices.devices.mute_key.as_deref()
+        };
+        c.push_mute.sync(mute_key, &c.audio, ctx);
         if !ctx.input(|i| i.pointer.primary_down()) && c.save_levels().is_err() {
             self.status = "Couldn’t save your personal call volumes.".into();
         }
@@ -1099,8 +1129,15 @@ impl App {
             .enumerate()
             .take(if participants { 5 } else { 4 })
         {
-            if w::dialog::tab(ui, p, &mut prefs.tab, idx as u8, label) {
+            if w::dialog::tab(
+                ui,
+                p,
+                &mut prefs.tab,
+                idx as u8,
+                self.prefs.language.tr(label),
+            ) {
                 prefs.binding = false;
+                prefs.record_mute = false;
                 prefs.clear_test();
                 prefs.note.clear();
             }
@@ -1112,7 +1149,7 @@ impl App {
                         ui,
                         p,
                         i::REFRESH_CW,
-                        "Refresh and retry audio devices",
+                        self.prefs.language.tr("Refresh and retry audio devices"),
                         false,
                     )
                     .clicked()
@@ -1262,14 +1299,22 @@ impl App {
         self.open_audio_devices();
         self.devices.begin_soundcheck();
     }
+    pub(crate) fn voice_enabled(&self) -> bool {
+        self.retry.is_none()
+            && self.active["code"].is_string()
+            && self.active["voice_enabled"] != 0
+            && self.active["voice_enabled"] != false
+            && (!self.guest() || self.entry.guest_voice)
+    }
     pub fn join_voice(&mut self) {
+        self.join_call(false);
+    }
+    pub(crate) fn join_call(&mut self, server_relay: bool) {
         if self.call.is_some()
             || self.board.recording()
             || self.note.is_some()
             || self.nav.other_voice
-            || self.active["voice_enabled"] == 0
-            || self.active["voice_enabled"] == false
-            || !self.active["code"].is_string()
+            || !self.voice_enabled()
         {
             return;
         }
@@ -1283,7 +1328,10 @@ impl App {
                 &self.active,
                 self.identity["id"].as_i64().unwrap_or_default(),
                 tx,
-                self.devices.devices.clone(),
+                Devices {
+                    server_relay,
+                    ..self.devices.devices.clone()
+                },
                 self.devices.volume,
             ));
             if let Some(call) = &mut self.call {

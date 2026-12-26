@@ -4,6 +4,7 @@ use tungstenite::Message;
 pub type Command = (&'static str, Value);
 pub type CommandSender = tokio::sync::mpsc::UnboundedSender<Command>;
 pub type CommandReceiver = tokio::sync::mpsc::UnboundedReceiver<Command>;
+pub(crate) mod api;
 #[cfg(test)]
 mod bench;
 mod socket;
@@ -180,9 +181,16 @@ pub fn get_json(host: &str, path: &str, token: Option<&str>) -> Result<Value, St
         .read_json()
         .map_err(|_| "Invalid server response.".to_owned())
 }
+#[cfg(test)]
 pub fn login(host: &str, totp: bool, body: Value) -> Result<Value, String> {
+    authenticate(host, if totp { "totp/validate" } else { "login" }, body)
+}
+pub(crate) fn authenticate(
+    host: &str,
+    endpoint: &'static str,
+    body: Value,
+) -> Result<Value, String> {
     let agent = http();
-    let endpoint = if totp { "totp/validate" } else { "login" };
     let mut res = agent
         .post(format!("{host}/api/auth/{endpoint}"))
         .send_json(body)
@@ -199,6 +207,9 @@ pub fn login(host: &str, totp: bool, body: Value) -> Result<Value, String> {
     }
     if v["mustChangePassword"] == true || v["requirePasswordChange"] == true {
         return Err("Change your password in Haven before signing in here.".into());
+    }
+    if endpoint == "guest-login" && v["user"]["isGuest"] != true {
+        return Err("Guest sign-in wasn’t confirmed.".into());
     }
     if v["token"].is_string() || v["challengeToken"].is_string() {
         Ok(v)

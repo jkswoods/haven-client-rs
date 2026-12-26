@@ -10,9 +10,11 @@ pub(super) fn list(
     prefs: Prefs,
     rows: &[Row<'_>],
     extra: usize,
+    messages: &std::collections::VecDeque<chat::Line>,
 ) {
     let p = Palette::default();
-    let size = prefs.size(rows.len() + usize::from(extra > 0));
+    let count = rows.len() + usize::from(extra > 0);
+    let size = prefs.size(count + 2 * messages.len());
     let unit = (area.width() / size.x).min(area.height() / size.y);
     let painter = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
     let alpha = (prefs.opacity * 255 / 100) as u8;
@@ -20,7 +22,12 @@ pub(super) fn list(
     let lit = C::from_rgba_unmultiplied(8, 46, 40, alpha.saturating_add(16));
     let font = eg::FontId::new(13.5 * unit, eg::FontFamily::Name("Semibold".into()));
     let at = |n: usize| {
-        let y = n as f32 * ROW + ROW * 0.5;
+        let start = if prefs.corner.bottom() {
+            2 * messages.len()
+        } else {
+            0
+        };
+        let y = (n + start) as f32 * ROW + ROW * 0.5;
         area.left_top() + eg::vec2(19.5, y) * unit
     };
     let mint = C::from_rgb(107, 243, 187);
@@ -119,6 +126,32 @@ pub(super) fn list(
             Status::LocalMute => mark(i::VOLUME_X, p.secondary),
             Status::Talking => mark(i::AUDIO_LINES, mint),
             Status::Quiet => {}
+        }
+    }
+    for (n, line) in messages.iter().enumerate() {
+        let start = if prefs.corner.bottom() { 0 } else { count };
+        let pos = area.left_top() + eg::vec2(2.5, (start + 2 * n) as f32 * ROW + 3.) * unit;
+        let rect = eg::Rect::from_min_size(pos, eg::vec2(WIDTH - 5., ROW * 2. - 6.) * unit);
+        painter.rect_filled(rect, (11. * unit) as u8, base);
+        for (text, font, color, offset, lines) in [
+            (&line.author, font.clone(), mint, 7., 1),
+            (
+                &line.body,
+                eg::FontId::proportional(13. * unit),
+                C::WHITE,
+                26.,
+                2,
+            ),
+        ] {
+            let mut job = eg::text::LayoutJob::simple_singleline(text.clone(), font, color);
+            job.wrap.max_width = (WIDTH - 27.) * unit;
+            job.wrap.max_rows = lines;
+            job.wrap.overflow_character = Some('…');
+            painter.galley(
+                pos + eg::vec2(11., offset) * unit,
+                painter.layout_job(job),
+                color,
+            );
         }
     }
     if extra > 0 {

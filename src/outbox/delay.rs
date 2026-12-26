@@ -116,6 +116,10 @@ impl Delayed {
     fn allowed(&self, app: &App) -> bool {
         self.here(app)
             && app.connected
+            && self
+                .file
+                .as_ref()
+                .is_none_or(|f| app.files.limits.check(f, self.direct).is_ok())
             && app.retry.is_none()
             && app.tx.is_some()
             && self.key == app.dm.cipher(&app.active).map(dm::Cipher::id)
@@ -150,6 +154,21 @@ impl Outbox {
             self.delayed[index].state = State::Held("Upload interrupted");
         }
         true
+    }
+    pub(crate) fn rotate_draft(&mut self, id: i64, old: &str, new: &str) {
+        for p in &mut self.pending {
+            if p.code == old && p.room == Some(id) && p.partner.is_none() {
+                p.uncertain = true;
+                p.code.clear();
+                p.code.push_str(new);
+            }
+        }
+        for p in &mut self.delayed {
+            if p.body["code"] == old && p.room == Some(id) && !p.direct {
+                p.state = State::Held("Channel code changed");
+                p.body["code"] = serde_json::json!(new);
+            }
+        }
     }
     pub fn pause_sends(&mut self) {
         for entry in &mut self.delayed {
@@ -456,6 +475,28 @@ mod tests {
         assert!(rx.try_recv().is_err() && app.outbox.has_work() && !app.outbox.waiting());
         assert_eq!(app.draft, "Continue");
         app.draft.clear();
+        app.restore_delayed(0);
+        assert_eq!(app.draft, "Hello");
+    }
+    #[test]
+    fn changed_join_codes_hold_the_undo_queue_until_a_fresh_decision() {
+        let (mut app, mut rx) = ready();
+        app.active["code"] = json!("a0000001");
+        app.channels.push(app.active.clone());
+        app.submit();
+        assert!(app.outbox.waiting());
+        assert_eq!(app.outbox.delayed.len(), 1);
+        app.packet("channels-list", &json!([{"id":5,"code":"b0000002"}]));
+        app.send_due(
+            &eg::Context::default(),
+            Instant::now() + Duration::from_secs(12),
+        );
+        let delayed = &app.outbox.delayed[0];
+        assert!(delayed.here(&app));
+        assert!(matches!(delayed.state, State::Held(_)));
+        while let Ok((key, _)) = rx.try_recv() {
+            assert_ne!(key, "send-message");
+        }
         app.restore_delayed(0);
         assert_eq!(app.draft, "Hello");
     }

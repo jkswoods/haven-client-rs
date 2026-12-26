@@ -2,6 +2,7 @@ mod feedback;
 pub(super) mod latency;
 mod output;
 mod recovery;
+pub(super) mod relay;
 mod video;
 use super::{
     audio::{Controls, RATE},
@@ -40,6 +41,7 @@ type Peer = Arc<dyn PeerConnection>;
 pub(super) type Samples = broadcast::Sender<Arc<Sample>>;
 // Leave space for JSON escaping under Haven's 48 KiB signalling limit.
 const MAX_OFFER: usize = 46_000;
+const MAX_DIRECT: usize = 48;
 
 // Chrome puts the game's video and sound in one MediaStream alongside
 // a separate microphone stream. Only treat that pairing as a hint when
@@ -221,9 +223,69 @@ pub struct Room {
     retry: HashSet<i64>,
     sink: screen::Sink,
     sharing: Option<video::Outgoing>,
+    camera: Option<video::Outgoing>,
+    relay: Option<relay::Handle>,
 }
 fn fail(_: webrtc::error::Error) -> String {
     "Voice negotiation failed. Try reconnecting to the channel.".into()
+}
+// Both direct and relay paths must honour the server’s TURN requirement
+// and the same codec, interceptor and loopback rules.
+async fn connection(
+    cfg: RTCConfiguration,
+    loopback: bool,
+    feedback: feedback::Target,
+    initiating: bool,
+    handler: impl PeerConnectionEventHandler + 'static,
+) -> Result<Peer, String> {
+    let mut engine = MediaEngine::default();
+    for (rtp_codec, payload_type, kind) in [
+        (opus_codec(), 111, RtpCodecKind::Audio),
+        (video::codec(), 96, RtpCodecKind::Video),
+    ] {
+        engine
+            .register_codec(
+                RTCRtpCodecParameters {
+                    rtp_codec,
+                    payload_type,
+                },
+                kind,
+            )
+            .map_err(fail)?;
+    }
+    let registry = register_default_interceptors(Registry::new(), &mut engine)
+        .map_err(fail)?
+        .with(Slot::from(14_000), feedback::Refresh::new(feedback));
+    // Haven's joiner offers first. Chrome and Native answer that initial
+    // actpass offer as the DTLS client. If the other person then shares,
+    // the offer direction reverses, but the existing transport must not.
+    // The default answer would claim the client role a second time.
+    let mut settings = SettingEngineBuilder::new().with_include_loopback_candidate(loopback);
+    if initiating {
+        settings =
+            settings.with_answering_dtls_role(rtc::peer_connection::transport::RTCDtlsRole::Server);
+    }
+    let settings = settings.build();
+    // Simulated calls must stay on loopback, even on a multi-homed machine.
+    let addrs = if loopback {
+        vec!["127.0.0.1:0"]
+    } else {
+        vec!["0.0.0.0:0", "[::]:0"]
+    };
+    let pc: Peer = Arc::new(
+        PeerConnectionBuilder::new()
+            .with_configuration(cfg)
+            .with_media_engine(engine)
+            .with_interceptor_registry(registry)
+            .with_setting_engine(settings)
+            .with_handler(Arc::new(handler))
+            .with_runtime(Arc::new(webrtc::runtime::TokioRuntime))
+            .with_udp_addrs(addrs)
+            .build()
+            .await
+            .map_err(fail)?,
+    );
+    Ok(pc)
 }
 impl Room {
     pub fn new(
@@ -250,47 +312,17 @@ impl Room {
             retry: HashSet::new(),
             sink,
             sharing: None,
+            camera: None,
+            relay: None,
         }
     }
     async fn connection(&mut self, id: i64, initiating: bool) -> Result<Peer, String> {
         if let Some(link) = self.peers.get(&id) {
             return Ok(link.pc.clone());
         }
-        if self.peers.len() >= 48 {
+        if self.peers.len() >= MAX_DIRECT {
             return Err("The direct voice room is full.".into());
         }
-        let mut engine = MediaEngine::default();
-        for (rtp_codec, payload_type, kind) in [
-            (opus_codec(), 111, RtpCodecKind::Audio),
-            (video::codec(), 96, RtpCodecKind::Video),
-        ] {
-            engine
-                .register_codec(
-                    RTCRtpCodecParameters {
-                        rtp_codec,
-                        payload_type,
-                    },
-                    kind,
-                )
-                .map_err(fail)?;
-        }
-        let registry = register_default_interceptors(Registry::new(), &mut engine)
-            .map_err(fail)?
-            .with(
-                Slot::from(14_000),
-                feedback::Refresh::new(self.feedback.clone()),
-            );
-        // Haven's joiner offers first. Chrome and Native answer that initial
-        // actpass offer as the DTLS client. If the other person then shares,
-        // the offer direction reverses, but the existing transport must not.
-        // The default answer would claim the client role a second time.
-        let mut settings =
-            SettingEngineBuilder::new().with_include_loopback_candidate(self.loopback);
-        if initiating {
-            settings = settings
-                .with_answering_dtls_role(rtc::peer_connection::transport::RTCDtlsRole::Server);
-        }
-        let settings = settings.build();
         let recovery = Arc::new(Mutex::new(Recovery::new(Instant::now())));
         let handler = Events {
             id,
@@ -300,25 +332,14 @@ impl Room {
             state: self.state.clone(),
             sink: self.sink.clone(),
         };
-        // Simulated calls must stay on loopback, even on a multi-homed machine.
-        let addrs = if self.loopback {
-            vec!["127.0.0.1:0"]
-        } else {
-            vec!["0.0.0.0:0", "[::]:0"]
-        };
-        let pc: Peer = Arc::new(
-            PeerConnectionBuilder::new()
-                .with_configuration(self.cfg.clone())
-                .with_media_engine(engine)
-                .with_interceptor_registry(registry)
-                .with_setting_engine(settings)
-                .with_handler(Arc::new(handler))
-                .with_runtime(Arc::new(webrtc::runtime::TokioRuntime))
-                .with_udp_addrs(addrs)
-                .build()
-                .await
-                .map_err(fail)?,
-        );
+        let pc = connection(
+            self.cfg.clone(),
+            self.loopback,
+            self.feedback.clone(),
+            initiating,
+            handler,
+        )
+        .await?;
         let mic = match Transmission::attach(&pc, self.local.subscribe(), None).await {
             Ok(mic) => mic,
             Err(e) => {
@@ -385,6 +406,9 @@ impl Room {
         let Some(id) = data["from"]["id"].as_i64() else {
             return Ok(());
         };
+        if self.relay.as_ref().is_some_and(|relay| !relay.direct(id)) {
+            return Ok(());
+        }
         if event == "voice-ice-candidate" {
             let Ok(ice) = serde_json::from_value::<RTCIceCandidateInit>(data["candidate"].clone())
             else {
@@ -441,7 +465,7 @@ impl Room {
                         .await
                         .map_err(fail)?;
                 }
-                if ours.pending.is_some() || self.sharing.is_some() {
+                if ours.pending.is_some() || self.sharing.is_some() || self.camera.is_some() {
                     self.retry.insert(id);
                 }
                 self.offers.remove(&id);
@@ -468,21 +492,26 @@ impl Room {
             );
         }
         self.peers[&id].mic.negotiated().await?;
-        if let Some(out) = &self.sharing {
+        for out in [&self.sharing, &self.camera].into_iter().flatten() {
             out.negotiated(id).await?;
         }
         // A new participant may have offered audio only. Answer their offer
         // first, then add the current share without replacing the audio peer.
-        if self.retry.remove(&id) || self.sharing.as_ref().is_some_and(|o| !o.joined(id)) {
+        if self.retry.remove(&id)
+            || [&self.sharing, &self.camera]
+                .into_iter()
+                .flatten()
+                .any(|o| !o.joined(id))
+        {
             self.renegotiate(id).await?;
         }
-        if let Some(out) = &self.sharing {
+        for out in [&self.sharing, &self.camera].into_iter().flatten() {
             out.keyframe();
         }
         Ok(())
     }
     pub async fn remove(&mut self, id: i64) {
-        if let Some(out) = &mut self.sharing {
+        for out in [&mut self.sharing, &mut self.camera].into_iter().flatten() {
             out.remove(id);
         }
         self.retry.remove(&id);
@@ -502,10 +531,12 @@ impl Room {
         }
     }
     pub async fn close(&mut self) {
+        self.relay.take();
         self.offers.clear();
         self.queued.clear();
         self.retry.clear();
         self.sharing = None;
+        self.camera = None;
         for (_, link) in self.peers.drain() {
             drop(link.mic);
             let _ = link.pc.close().await;
