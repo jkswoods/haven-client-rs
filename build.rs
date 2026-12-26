@@ -34,6 +34,7 @@ fn main() {
         }
     }
     if target == "windows" {
+        println!("cargo:rerun-if-changed=src/media/windows_rgb32.h");
         let source = "src/voice/screen/game_audio/windows.cpp";
         let alerts = "src/notifications/alerts/windows.cpp";
         println!("cargo:rerun-if-changed={alerts}");
@@ -44,6 +45,7 @@ fn main() {
         println!("cargo:rerun-if-changed={source}");
         cc::Build::new()
             .cpp(true)
+            .include("src/media")
             .file(source)
             .file(movie)
             .file(camera)

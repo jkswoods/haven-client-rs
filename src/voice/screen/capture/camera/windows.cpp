@@ -9,6 +9,7 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <wrl.h>
+#include "windows_rgb32.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -26,11 +27,12 @@ class Ready final : public RuntimeClass<Flags, IMFSourceReaderCallback, FtmBase>
     ComPtr<IMFSample> frame;
     int state = 0;
 public:
+    static constexpr int formatChanged = 2;
     STDMETHODIMP OnReadSample(HRESULT hr, DWORD, DWORD flags, LONGLONG, IMFSample *sample) override {
         std::lock_guard<std::mutex> guard(lock);
         frame=sample;
-        state=FAILED(hr) || (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM |
-            MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED)) ? -1 : 1;
+        state=FAILED(hr) || (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM)) ? -1 :
+            (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) ? formatChanged : 1;
         return S_OK;
     }
     STDMETHODIMP OnEvent(DWORD,IMFMediaEvent*) override {return S_OK;}
@@ -133,16 +135,15 @@ struct Camera {
             FAILED(reader->GetCurrentMediaType(video,&actual)) ||
             FAILED(MFGetAttributeSize(actual.Get(),MF_MT_FRAME_SIZE,&width,&height)) ||
             width<2 || height<2 || width>1280 || height>720) return false;
-        UINT32 raw=0;
-        stride=SUCCEEDED(actual->GetUINT32(MF_MT_DEFAULT_STRIDE,&raw))?
-            static_cast<LONG>(raw):-static_cast<LONG>(width*4);
-        return stride!=LONG_MIN && std::abs(stride)>=static_cast<LONG>(width*4) && request();
+        return haven::refresh_rgb32(reader.Get(), video, width, height, stride) && request();
     }
     int read(uint8_t *dst,size_t cap) {
         if (cap<width*height*4) return -1;
         ComPtr<IMFSample> frame;
         int state=callback->take(frame);
         if (state<=0) return state;
+        if (state==Ready::formatChanged &&
+            !haven::refresh_rgb32(reader.Get(), video, width, height, stride)) return -1;
         if (!request()) return -1;
         if (!frame) return 0;
         ComPtr<IMFMediaBuffer> buffer;

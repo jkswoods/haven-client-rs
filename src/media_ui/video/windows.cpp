@@ -10,6 +10,7 @@
 #include <mfreadwrite.h>
 #include <shlwapi.h>
 #include <wrl/client.h>
+#include "windows_rgb32.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -61,7 +62,7 @@ struct Movie {
         if (SUCCEEDED(hr) && len.vt == VT_UI8) duration = len.uhVal.QuadPart / 10000000.;
         PropVariantClear(&len);
         if (duration <= 0. || duration > 300.) return false;
-        ComPtr<IMFMediaType> input, rgb, actual;
+        ComPtr<IMFMediaType> input, rgb;
         if (FAILED(reader->GetNativeMediaType(video, 0, &input)) ||
             FAILED(MFGetAttributeSize(input.Get(), MF_MT_FRAME_SIZE, &width, &height)) ||
             !width || !height || width>4096 || height>4096 || width*height>4096*2304) return false;
@@ -71,14 +72,8 @@ struct Movie {
             FAILED(rgb->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
             FAILED(rgb->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32)) ||
             FAILED(reader->SetCurrentMediaType(video, nullptr, rgb.Get())) ||
-            FAILED(reader->GetCurrentMediaType(video, &actual))) return false;
-        UINT32 w=0,h=0;
-        if (FAILED(MFGetAttributeSize(actual.Get(), MF_MT_FRAME_SIZE, &w, &h)) ||
-            w != width || h != height) return false;
-        UINT32 stride32=0;
-        stride = SUCCEEDED(actual->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride32)) ?
-            static_cast<LONG>(stride32) : -static_cast<LONG>(width*4);
-        if (stride == 0 || stride == LONG_MIN) return false;
+            !haven::refresh_rgb32(reader.Get(), video, width, height, stride)) return false;
+        UINT32 w=width,h=height;
         if (rotation == 90 || rotation == 270) std::swap(w,h);
         double scale = std::min(1.,std::min(1280. / w,720. / h));
         outWidth = std::max(1u,static_cast<UINT32>(w*scale));
@@ -110,19 +105,23 @@ struct Movie {
         return true;
     }
     int read(uint8_t *out, size_t size, double *at) {
-        if (size != 4u*outWidth*outHeight) return -1;
+        if (size != 4u*outWidth*outHeight) return E_INVALIDARG;
         for (int attempts=0;attempts<2048;++attempts) {
             ComPtr<IMFSample> sample;
             LONGLONG stamp=0;
             DWORD flags=0;
             HRESULT hr=reader->ReadSample(video,0,nullptr,&flags,&stamp,&sample);
-            if (FAILED(hr) || (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED))) return -1;
+            if (FAILED(hr)) return hr;
+            if (flags & MF_SOURCE_READERF_ERROR) return E_FAIL;
             if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return 0;
+            if ((flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) &&
+                !haven::refresh_rgb32(reader.Get(), video, width, height, stride)) return E_UNEXPECTED;
             *at = stamp/10000000.;
             if (!sample || *at + 0.0001 < next) continue;
             next = *at + 1./30.;
             ComPtr<IMFMediaBuffer> buffer;
-            if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) return -1;
+            hr=sample->ConvertToContiguousBuffer(&buffer);
+            if (FAILED(hr)) return hr;
             ComPtr<IMF2DBuffer2> image;
             BYTE *top=nullptr,*base=nullptr;
             DWORD length=0;
@@ -131,13 +130,14 @@ struct Movie {
                 SUCCEEDED(image->Lock2DSize(MF2DBuffer_LockFlags_Read,&top,&pitch,&base,&length))) {
                 bool ok=copy(base,length,top,pitch,out);
                 image->Unlock2D();
-                return ok ? 1 : -1;
+                return ok ? 1 : HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
             }
-            if (FAILED(buffer->Lock(&base,nullptr,&length))) return -1;
+            hr=buffer->Lock(&base,nullptr,&length);
+            if (FAILED(hr)) return hr;
             uint64_t offset = stride < 0 ? uint64_t(-stride)*(height-1) : 0;
             bool ok=base && offset<length && copy(base,length,base+offset,stride,out);
             buffer->Unlock();
-            return ok ? 1 : -1;
+            return ok ? 1 : HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
         }
         return -1;
     }

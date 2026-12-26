@@ -64,7 +64,11 @@ impl Native {
                 Ok(Some(Frame { at, pixels }))
             }
             0 => Ok(None),
-            _ => Err(BAD_FRAME),
+            _ => {
+                #[cfg(test)]
+                eprintln!("System video decoder returned {result:#010x} at {at:.3}s");
+                Err(BAD_FRAME)
+            }
         }
     }
 }

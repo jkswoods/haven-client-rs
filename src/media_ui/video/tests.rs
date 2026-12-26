@@ -150,7 +150,14 @@ fn system_decodes_and_seeks_uploaded_video() {
         prev = frame.at;
     }
     assert!(count >= 20);
-    decoder.seek(0.5).unwrap();
-    let frame = decoder.next().unwrap().unwrap();
-    assert!((0.45..0.65).contains(&frame.at));
+    // Seek after reaching EOF, then backwards and forwards again. A system
+    // reader can announce its output format again at each of these points.
+    for at in [0.5, 0.0, 0.75] {
+        decoder.seek(at).unwrap();
+        let frame = decoder.next().unwrap().unwrap();
+        assert!((at - 0.05..at + 0.15).contains(&frame.at));
+        assert_eq!(frame.pixels.len(), 320 * 180);
+        let c = frame.pixels[25];
+        assert!(c.r() > 240 && c.g() < 10 && c.b() < 10);
+    }
 }
