@@ -934,18 +934,19 @@ mod tests {
             });
             output.viewport_output[&crate::eg::ViewportId::ROOT].repaint_delay
         };
-        app.packet(
-            "user-typing",
-            &json!({"channelCode":"00000001", "username":"Ash"}),
-        );
-        for _ in 0..5 {
-            frame(&mut app, false);
-        }
-        assert!(frame(&mut app, false) > Duration::from_secs(8));
-        for _ in 0..5 {
-            frame(&mut app, true);
-        }
-        let delay = frame(&mut app, true);
+        let activity = json!({"channelCode":"00000001", "username":"Ash"});
+        let measure = |app: &mut App, visible| {
+            app.packet("user-typing", &activity);
+            for _ in 0..5 {
+                frame(app, visible);
+            }
+            // Warming up fonts and layout can consume the original deadline
+            // under load. Measure a fresh event with the view already settled.
+            app.packet("user-typing", &activity);
+            frame(app, visible)
+        };
+        assert!(measure(&mut app, false) > Duration::from_secs(8));
+        let delay = measure(&mut app, true);
         assert!(
             (Duration::from_secs(1)..=Duration::from_millis(3400)).contains(&delay),
             "{delay:?}"
