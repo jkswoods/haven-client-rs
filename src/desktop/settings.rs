@@ -920,31 +920,19 @@ impl Desktop {
     }
 
     pub(super) fn show_release_guide(&mut self, ctx: &eg::Context, p: Palette) {
-        use news::Action;
-        let app = &self.active;
-        let destination = |action| match action {
-            Action::Themes if Page::Account.visible(app) => Some(Destination::Themes("")),
-            Action::Sounds
-                if Page::Account.visible(app) && app.addons.wheel() && !app.board.busy() =>
-            {
-                Some(Destination::Soundboard)
-            }
-            Action::Links if Page::Chat.visible(app) => Some(Destination::Page(Page::Chat)),
-            Action::Profile if Page::Account.visible(app) && app.identity["id"].is_i64() => {
-                Some(Destination::Profile)
-            }
-            Action::Overlays if Page::Game.visible(app) => Some(Destination::Page(Page::Game)),
-            _ => None,
+        // Use the live call menu so a guide shortcut can only open options
+        // available in this call. The action handler rechecks the call on click.
+        let menu = || {
+            crate::call_ui::CallMenu::for_app(&self.active).filter(|_| !self.active.prefs.streamer)
         };
-        let Some(action) = self.news.show(ctx, p, |a| destination(a).is_some()) else {
+        let Some(action) = self
+            .news
+            .show(ctx, p, |a| menu().is_some_and(|m| m.offers(a)))
+        else {
             return;
         };
-        if let Some(dest) = destination(action) {
-            self.options.search.clear();
-            if action == Action::Links {
-                self.options.chat = ChatPanel::Links;
-            }
-            self.destination(ctx, dest, false);
+        if let Some(menu) = menu() {
+            self.active.call_action(ctx, menu, action);
         }
     }
 }
@@ -1121,55 +1109,33 @@ mod tests {
         assert!(!app.devices.in_soundcheck());
     }
     #[test]
-    fn release_shortcut_opens_link_controls_before_sign_in() {
+    fn chat_settings_open_link_controls_before_sign_in() {
         check_shortcut(
-            Destination::News,
-            &["Link previews", "Link settings"],
+            Destination::Page(Page::Chat),
+            &["Link previews"],
             Page::Chat,
             "Public preview images",
         );
     }
 
     #[test]
-    fn release_shortcuts_open_the_matching_dialog_and_respect_streamer_mode() {
+    fn release_guide_never_starts_a_call_to_offer_a_shortcut() {
         for size in [eg::vec2(520., 480.), eg::vec2(1100., 820.)] {
-            let guide = |streamer| {
+            for (connected, streamer) in [(false, false), (true, false), (true, true)] {
                 let mut desktop = account_screen(size).item;
+                desktop.active.connected = connected;
+                if !connected {
+                    desktop.active.identity = Default::default();
+                }
                 desktop.active.prefs.streamer = streamer;
                 desktop.destination(&eg::Context::default(), Destination::News, false);
-                Fixture::new(desktop, size, Desktop::show_release_guide)
-            };
-            for (index, label) in [
-                "Browse themes",
-                "Open soundboard",
-                "Link settings",
-                "Edit profile",
-                "Overlay settings",
-            ]
-            .iter()
-            .enumerate()
-            {
-                let mut ui = guide(false);
-                let mut private = guide(true);
-                for _ in 0..index {
-                    ui.click("Next");
-                    private.click("Next");
-                }
-                assert_eq!(private.visible(label), *label == "Link settings");
-                ui.click(label);
-                let d = ui.item;
-                match *label {
-                    "Browse themes" => assert!(d.active.addons.open && !d.active.addons.plugins),
-                    "Open soundboard" => assert!(d.active.board.open),
-                    "Link settings" => assert!(
-                        d.settings
-                            && d.options.page == Page::Chat
-                            && d.options.chat == ChatPanel::Links
-                    ),
-                    "Edit profile" => assert!(d.active.profiles.card.is_some()),
-                    "Overlay settings" => assert!(d.settings && d.options.page == Page::Game),
-                    _ => unreachable!(),
-                }
+                let mut ui = Fixture::new(desktop, size, Desktop::show_release_guide);
+                assert!(ui.visible("Share your game with sound"));
+                assert!(!ui.visible("Share options"));
+                ui.click("Next");
+                assert!(ui.visible("Listen in sync with friends"));
+                assert!(!ui.visible("Open queue"));
+                assert!(ui.item.active.call.is_none());
             }
         }
     }

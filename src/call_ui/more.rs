@@ -72,6 +72,9 @@ impl CallMenu {
         .into_iter()
         .flatten()
     }
+    pub(crate) fn offers(self, action: CallAction) -> bool {
+        self.items().any(|item| item == action)
+    }
     pub fn available(self) -> bool {
         self.items().next().is_some()
     }
@@ -335,11 +338,11 @@ impl App {
             self.call_action(ui.ctx(), menu, op);
         }
     }
-    fn call_action(&mut self, ctx: &eg::Context, original: CallMenu, op: CallAction) {
+    pub(crate) fn call_action(&mut self, ctx: &eg::Context, original: CallMenu, op: CallAction) {
         let Some(current) = CallMenu::for_app(self) else {
             return;
         };
-        if current.start != original.start || !current.items().any(|v| v == op) {
+        if current.start != original.start || !current.offers(op) {
             return;
         }
         let Some(call) = &mut self.call else { return };
@@ -384,6 +387,7 @@ mod tests {
         };
         assert!(!menu.available());
         menu.queue = true;
+        assert!(menu.offers(Queue));
         assert!(menu.visible(true).next().is_none());
         assert_eq!(menu.visible(false).collect::<Vec<_>>(), [Queue]);
         menu.queue = false;
@@ -394,7 +398,9 @@ mod tests {
         assert_eq!(menu.items().collect::<Vec<_>>(), vec![Share]);
         menu.clips = true;
         assert_eq!(menu.items().collect::<Vec<_>>(), vec![Share, Clip]);
+        assert!(menu.offers(Share));
         menu.sharing = true;
+        assert!(!menu.offers(Share));
         menu.buffering = true;
         assert_eq!(
             menu.items().collect::<Vec<_>>(),

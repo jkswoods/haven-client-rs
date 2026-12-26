@@ -19,11 +19,11 @@ Each server gets a separate session in the system credential store (Windows Cred
 
 ## What’s new
 
-Haven opens **What’s new** once when you launch a newer version. Use **Next** or the left and right arrow keys to browse. Select a screenshot to enlarge it. **Esc** returns to the guide or closes it. Use the shortcuts to browse themes, open the soundboard, adjust link previews, edit your profile or set up call overlays. Available shortcuts depend on your sign-in and privacy settings.
+Haven opens **What’s new** once when you launch a newer version. Use **Next** or the left and right arrow keys to browse. Select a screenshot to enlarge it. **Esc** returns to the guide or closes it. In a call, **Share options** and **Open queue** take you to the relevant controls when available. Both shortcuts are hidden in Streamer Mode. Opening the guide never joins a call or starts capture.
 
 On a fresh install, or to revisit the guide, choose **Settings → Startup & updates → What’s new**. The screenshots and instructions are built into the app and work offline.
 
-<img src="whats-new.png" width="760" alt="The alpha.14 guide showing native theme previews and a shortcut to browse all 18 palettes" />
+<img src="whats-new.png" width="760" alt="The alpha.15 guide showing how to share sound from a single app during a call" />
 
 ## Start at login
 
@@ -39,6 +39,6 @@ Turn on **Settings → Startup & updates → Start at login** to open the normal
 
 Open **Settings → Startup & updates** in alpha.8 and later, **Settings → Updates** in alpha.5 through alpha.7 or **Updates** in alpha.2 through alpha.4. Enable **Include pre-releases** and choose **Check for updates**. If automatic downloads are off, choose **Download update**. Automatic checks contact GitHub at startup and every six hours.
 
-For older versions, [download the build for your system](../README.md#choose-a-build) and install it manually once. The updater skips builds with the same version number. If you have a development build of alpha.14, download the release directly.
+For older versions, [download the build for your system](../README.md#choose-a-build) and install it manually once. The updater skips builds with the same version number. If you have a development build of alpha.15, download the release directly.
 
 **Install and restart** verifies the signed manifest, version, platform, size and SHA-256 digest, then tests the new executable before replacing the old one. Finish any calls and save drafts before restarting. Use a writable app folder on macOS, the per-user installation or portable executable on Windows, or a writable binary on Linux. For managed Linux installations, download and install the new package from Releases.
