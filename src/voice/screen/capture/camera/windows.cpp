@@ -59,7 +59,7 @@ struct Camera {
     ComPtr<IMFSourceReader> reader;
     ComPtr<Ready> callback;
     UINT32 width=0,height=0;
-    LONG stride=0;
+    haven::Rgb32Layout layout;
     ~Camera(){
         if (reader) reader->Flush(video);
         if (device) device->Shutdown();
@@ -135,7 +135,7 @@ struct Camera {
             FAILED(reader->GetCurrentMediaType(video,&actual)) ||
             FAILED(MFGetAttributeSize(actual.Get(),MF_MT_FRAME_SIZE,&width,&height)) ||
             width<2 || height<2 || width>1280 || height>720) return false;
-        return haven::refresh_rgb32(reader.Get(), video, width, height, stride) && request();
+        return SUCCEEDED(layout.refresh(reader.Get(), video, width, height)) && request();
     }
     int read(uint8_t *dst,size_t cap) {
         if (cap<width*height*4) return -1;
@@ -143,7 +143,7 @@ struct Camera {
         int state=callback->take(frame);
         if (state<=0) return state;
         if (state==Ready::formatChanged &&
-            !haven::refresh_rgb32(reader.Get(), video, width, height, stride)) return -1;
+            FAILED(layout.refresh(reader.Get(), video, width, height))) return -1;
         if (!request()) return -1;
         if (!frame) return 0;
         ComPtr<IMFMediaBuffer> buffer;
@@ -151,12 +151,12 @@ struct Camera {
         BYTE *src=nullptr;
         DWORD len=0;
         if (FAILED(buffer->Lock(&src,nullptr,&len))) return -1;
-        const size_t pitch=std::abs(stride);
+        const size_t pitch=std::abs(layout.stride);
         int ok=-1;
-        if (src && uint64_t(pitch)*(height-1)+width*4<=len) {
+        if (src && uint64_t(pitch)*(layout.rows-1)+(layout.left+width)*4<=len) {
             for (UINT32 y=0;y<height;++y) {
-                UINT32 row=stride<0 ? height-1-y : y;
-                memcpy(dst+size_t(width)*4*y,src+row*pitch,width*4);
+                UINT32 row=layout.stride<0 ? layout.rows-1-layout.top-y : layout.top+y;
+                memcpy(dst+size_t(width)*4*y,src+row*pitch+layout.left*4,width*4);
             }
             ok=1;
         }

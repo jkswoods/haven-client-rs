@@ -139,12 +139,20 @@ fn system_decodes_and_seeks_uploaded_video() {
     let info = decoder.info();
     assert_eq!(info.size, [320, 180]);
     assert!((1.0..5.0).contains(&info.duration));
+    let check_picture = |frame: &Frame| {
+        assert_eq!(frame.pixels.len(), 320 * 180);
+        // The decoder may store 192 rows. Padding must never appear along
+        // either edge, including for a bottom-up Windows RGB buffer.
+        for index in [0, 25, 319, 179 * 320, 180 * 320 - 1] {
+            let c = frame.pixels[index];
+            assert!(c.r() > 240 && c.g() < 10 && c.b() < 10, "pixel {index}");
+        }
+    };
     let mut count = 0;
     let mut prev = -1.;
     while let Some(frame) = decoder.next().unwrap() {
         assert!(frame.at >= prev);
-        let c = frame.pixels[25];
-        assert!(c.r() > 240 && c.g() < 10 && c.b() < 10);
+        check_picture(&frame);
         count += 1;
         assert!(count < 200);
         prev = frame.at;
@@ -156,8 +164,6 @@ fn system_decodes_and_seeks_uploaded_video() {
         decoder.seek(at).unwrap();
         let frame = decoder.next().unwrap().unwrap();
         assert!((at - 0.05..at + 0.15).contains(&frame.at));
-        assert_eq!(frame.pixels.len(), 320 * 180);
-        let c = frame.pixels[25];
-        assert!(c.r() > 240 && c.g() < 10 && c.b() < 10);
+        check_picture(&frame);
     }
 }

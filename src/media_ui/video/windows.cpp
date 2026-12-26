@@ -30,7 +30,7 @@ struct Movie {
     ComPtr<IMFByteStream> bytes;
     ComPtr<IStream> memory;
     UINT32 width = 0, height = 0, rotation = 0, outWidth = 0, outHeight = 0;
-    LONG stride = 0;
+    haven::Rgb32Layout layout;
     double duration = 0., next = 0.;
     ~Movie() {
         reader.Reset();
@@ -72,7 +72,7 @@ struct Movie {
             FAILED(rgb->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
             FAILED(rgb->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32)) ||
             FAILED(reader->SetCurrentMediaType(video, nullptr, rgb.Get())) ||
-            !haven::refresh_rgb32(reader.Get(), video, width, height, stride)) return false;
+            FAILED(layout.refresh(reader.Get(), video, width, height))) return false;
         UINT32 w=width,h=height;
         if (rotation == 90 || rotation == 270) std::swap(w,h);
         double scale = std::min(1.,std::min(1280. / w,720. / h));
@@ -81,12 +81,13 @@ struct Movie {
         return true;
     }
     bool copy(const BYTE *base, DWORD length, const BYTE *top, LONG pitch, uint8_t *out) const {
-        if (!base || !top || !out || pitch == LONG_MIN || std::abs(pitch)<static_cast<LONG>(width*4)) return false;
+        if (!base || !top || !out || pitch == LONG_MIN || std::abs(pitch)<static_cast<LONG>((layout.left+width)*4)) return false;
         // Lock2DSize returns the top scan line even for a bottom-up DIB.
         const uintptr_t first = reinterpret_cast<uintptr_t>(top);
         const uintptr_t start = reinterpret_cast<uintptr_t>(base);
         if (first < start || first - start >= length) return false;
-        const int64_t a = static_cast<int64_t>(first-start);
+        const int64_t a = static_cast<int64_t>(first-start)
+            + static_cast<int64_t>(layout.top)*pitch + layout.left*4;
         const int64_t b = a + static_cast<int64_t>(height-1) * pitch;
         if (std::min(a,b)<0 || std::max(a,b)+4*width>length) return false;
         bool turn = rotation==90 || rotation==270;
@@ -114,8 +115,10 @@ struct Movie {
             if (FAILED(hr)) return hr;
             if (flags & MF_SOURCE_READERF_ERROR) return E_FAIL;
             if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return 0;
-            if ((flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) &&
-                !haven::refresh_rgb32(reader.Get(), video, width, height, stride)) return E_UNEXPECTED;
+            if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
+                hr = layout.refresh(reader.Get(), video, width, height);
+                if (FAILED(hr)) return hr;
+            }
             *at = stamp/10000000.;
             if (!sample || *at + 0.0001 < next) continue;
             next = *at + 1./30.;
@@ -134,7 +137,8 @@ struct Movie {
             }
             hr=buffer->Lock(&base,nullptr,&length);
             if (FAILED(hr)) return hr;
-            uint64_t offset = stride < 0 ? uint64_t(-stride)*(height-1) : 0;
+            const LONG stride = layout.stride;
+            uint64_t offset = stride < 0 ? uint64_t(-stride)*(layout.rows-1) : 0;
             bool ok=base && offset<length && copy(base,length,base+offset,stride,out);
             buffer->Unlock();
             return ok ? 1 : HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
