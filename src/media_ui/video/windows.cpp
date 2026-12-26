@@ -19,6 +19,10 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
+constexpr DWORD video = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
+constexpr DWORD allStreams = static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS);
+constexpr DWORD mediaSource = static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE);
+
 struct Movie {
     bool com = false, mf = false;
     ComPtr<IMFSourceReader> reader;
@@ -50,11 +54,10 @@ struct Movie {
         if (FAILED(MFCreateAttributes(&options, 2)) ||
             FAILED(options->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE)) ||
             FAILED(MFCreateSourceReaderFromByteStream(bytes.Get(), options.Get(), &reader))) return false;
-        const DWORD video = MF_SOURCE_READER_FIRST_VIDEO_STREAM;
-        if (FAILED(reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE)) ||
+        if (FAILED(reader->SetStreamSelection(allStreams, FALSE)) ||
             FAILED(reader->SetStreamSelection(video, TRUE))) return false;
         PROPVARIANT len{};
-        HRESULT hr = reader->GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &len);
+        HRESULT hr = reader->GetPresentationAttribute(mediaSource, MF_PD_DURATION, &len);
         if (SUCCEEDED(hr) && len.vt == VT_UI8) duration = len.uhVal.QuadPart / 10000000.;
         PropVariantClear(&len);
         if (duration <= 0. || duration > 300.) return false;
@@ -112,7 +115,7 @@ struct Movie {
             ComPtr<IMFSample> sample;
             LONGLONG stamp=0;
             DWORD flags=0;
-            HRESULT hr=reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM,0,nullptr,&flags,&stamp,&sample);
+            HRESULT hr=reader->ReadSample(video,0,nullptr,&flags,&stamp,&sample);
             if (FAILED(hr) || (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED))) return -1;
             if (flags & MF_SOURCE_READERF_ENDOFSTREAM) return 0;
             *at = stamp/10000000.;

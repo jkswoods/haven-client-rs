@@ -28,7 +28,7 @@ The [native build workflow](.github/workflows/native.yml) shows the platforms we
 | Host | Native tools |
 | --- | --- |
 | macOS, Apple silicon or Intel | Xcode Command Line Tools and CMake. Use Python and Rust for the same CPU architecture. |
-| Windows x64 | Rust's x64 MSVC toolchain, Visual Studio Build Tools with Desktop development with C++ and a current Windows 11 SDK with C++/WinRT headers. Use Developer PowerShell. Inno Setup is only needed to build the installer. |
+| Windows x64 | Rust's x64 MSVC toolchain, Visual Studio Build Tools with Desktop development with C++ (C++20 support) and a current Windows 11 SDK with C++/WinRT headers. Use Developer PowerShell. Inno Setup is only needed to build the installer. |
 | Ubuntu 24.04 x86-64 | Install the build packages below. The [Linux CI job](.github/workflows/checks.yml) lists additional services for integration tests. |
 
 ```sh

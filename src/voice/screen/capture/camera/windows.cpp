@@ -18,7 +18,7 @@
 
 namespace {
 using namespace Microsoft::WRL;
-constexpr DWORD video = MF_SOURCE_READER_FIRST_VIDEO_STREAM;
+constexpr DWORD video = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
 using Flags = RuntimeClassFlags<ClassicCom>;
 
 class Ready final : public RuntimeClass<Flags, IMFSourceReaderCallback, FtmBase> {
@@ -102,8 +102,11 @@ struct Camera {
         if (!find(key,nullptr,nullptr)) return false;
         ComPtr<IMFAttributes> options;
         callback=Make<Ready>();
-        if (!callback || FAILED(MFCreateAttributes(&options,2)) ||
-            FAILED(options->SetUnknown(MF_SOURCE_READER_ASYNC_CALLBACK,callback.Get())) ||
+        // Ready implements both the reader callback and the free-threaded
+        // marshaler. Pass the reader interface to disambiguate IUnknown.
+        IMFSourceReaderCallback *sink = callback.Get();
+        if (!sink || FAILED(MFCreateAttributes(&options,2)) ||
+            FAILED(options->SetUnknown(MF_SOURCE_READER_ASYNC_CALLBACK,sink)) ||
             FAILED(options->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,TRUE)) ||
             FAILED(MFCreateSourceReaderFromMediaSource(device.Get(),options.Get(),&reader))) return false;
         // Choose one supported format near VGA before requesting RGB output.

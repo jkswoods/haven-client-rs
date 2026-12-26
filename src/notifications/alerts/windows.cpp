@@ -20,10 +20,10 @@
 namespace {
 using namespace Microsoft::WRL;
 using namespace winrt::Windows::UI::Notifications;
-using Callback = void (*)(uint8_t, uint64_t);
+using NoticeCallback = void (*)(uint8_t, uint64_t);
 constexpr wchar_t appId[] = L"org.havenclient.native";
 constexpr GUID activatorId = {0x12fd0a2b, 0xb6e5, 0x4b1a, {0xa7, 0x89, 0x27, 0xd8, 0xf5, 0xf3, 0xd6, 0x27}};
-std::atomic<Callback> report{nullptr};
+std::atomic<NoticeCallback> report{nullptr};
 std::atomic<uint64_t> current{0};
 // Only touched by the notification worker, never by the activation callback.
 thread_local DWORD cookie = 0;
@@ -79,7 +79,7 @@ extern "C" void haven_notices_stop() noexcept {
     winrt::uninit_apartment();
 }
 
-extern "C" bool haven_notices_start(Callback callback) noexcept {
+extern "C" bool haven_notices_start(NoticeCallback callback) noexcept {
     try { winrt::init_apartment(winrt::apartment_type::multi_threaded); }
     catch (...) { callback(3, 0); return false; }
     uint8_t status = 3;

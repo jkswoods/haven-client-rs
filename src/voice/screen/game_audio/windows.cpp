@@ -63,9 +63,9 @@ public:
     ~Completion() { if (ready) CloseHandle(ready); }
     STDMETHOD(ActivateCompleted)(IActivateAudioInterfaceAsyncOperation* op) override {
         HRESULT status = E_FAIL;
-        ComPtr<IUnknown> value;
-        if (SUCCEEDED(op->GetActivateResult(&status,&value)) && SUCCEEDED(status) && value)
-            value.As(&client);
+        ComPtr<IUnknown> activated;
+        if (SUCCEEDED(op->GetActivateResult(&status,&activated)) && SUCCEEDED(status) && activated)
+            activated.As(&client);
         SetEvent(ready);
         return S_OK;
     }

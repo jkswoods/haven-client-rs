@@ -48,7 +48,8 @@ fn main() {
             .file(movie)
             .file(camera)
             .file(alerts)
-            .flag_if_supported("/std:c++17")
+            // C++/WinRT needs standard coroutines with current MSVC.
+            .std("c++20")
             .flag_if_supported("/EHsc")
             .compile("haven_app_audio");
         println!("cargo:rustc-link-lib=WindowsApp");
