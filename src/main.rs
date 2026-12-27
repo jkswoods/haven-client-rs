@@ -602,26 +602,31 @@ impl App {
             if !self.connected {
                 return;
             }
-            self.show_floating_dm(ctx, p);
-            self.addons.show(ctx);
-            self.show_board(ctx, p);
-            self.encryption_dialog(ctx, p);
-            self.profile_dialog(ctx, p);
-            self.lightbox(ctx, p);
-            self.show_picker(ctx, p);
-            self.composer_dialog(ctx, p);
-            self.screen_modal(ctx, p);
-            self.listening_dialog(ctx, p);
-            self.picture_dialog(ctx, p);
-            self.note_dialog(ctx, p);
-            self.clip_dialog(ctx, p);
-            self.inbox_dialog(ctx, p);
-            self.security_dialog(ctx, p);
-            self.warning_dialog(ctx, p);
+            self.session_windows(ctx, p);
         } else {
             self.signin(root);
             self.terms_dialog(ctx);
         }
+    }
+    fn session_windows(&mut self, ctx: &eg::Context, p: theme::Palette) -> Option<i64> {
+        self.show_floating_dm(ctx, p);
+        self.addons.show(ctx);
+        self.show_board(ctx, p);
+        self.encryption_dialog(ctx, p);
+        let chosen = self.new_dm_dialog(ctx, p);
+        self.profile_dialog(ctx, p);
+        self.lightbox(ctx, p);
+        self.show_picker(ctx, p);
+        self.composer_dialog(ctx, p);
+        self.screen_modal(ctx, p);
+        self.listening_dialog(ctx, p);
+        self.picture_dialog(ctx, p);
+        self.note_dialog(ctx, p);
+        self.clip_dialog(ctx, p);
+        self.inbox_dialog(ctx, p);
+        self.security_dialog(ctx, p);
+        self.warning_dialog(ctx, p);
+        chosen
     }
 }
 fn main() -> eframe::Result {

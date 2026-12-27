@@ -30,6 +30,7 @@ Use the last column as a filter after `cargo test --locked`. For example, `cargo
 | User action | Start reading here | Test filter |
 | --- | --- | --- |
 | Switch server or restore sign-in | [Desktop](../src/desktop.rs), [saved sessions](../src/access.rs), [reconnect](../src/connection.rs) | `each_server_keeps_its_own_state` |
+| Find a DM across servers | [Direct Messages](../src/desktop/direct.rs), [conversation list](../src/desktop/direct/list.rs), [room membership and unread counts](../src/chat.rs) | `rail_search_pick_and_return_work_on_both_layouts_and_palettes` |
 | Change a device preference | [Chat preferences](../src/preferences.rs), [settings](../src/desktop/settings.rs), [Streamer Mode](../src/streamer.rs) | `preferences::` |
 | Find a setting or open a form | [Settings index](../src/desktop/settings/navigation.rs), [dialog controls](../src/widgets/dialog.rs), [test harness](../src/widgets/dialog/harness.rs) | `desktop::settings::` |
 | Join, register or manage security | [Joining](../src/joining.rs), [account](../src/account/mod.rs), [DM backup](../src/dm/recovery.rs) | `account::` |

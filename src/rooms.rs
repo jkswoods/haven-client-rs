@@ -110,7 +110,7 @@ fn room_icon(c: &Value) -> char {
         i::HASH
     }
 }
-fn room_label(ui: &eg::Ui, rect: eg::Rect, text: &str, size: f32, fg: C, strong: bool) {
+pub(crate) fn room_label(ui: &eg::Ui, rect: eg::Rect, text: &str, size: f32, fg: C, strong: bool) {
     let font = if strong {
         eg::FontId::new(size, eg::FontFamily::Name("Semibold".into()))
     } else {
@@ -879,7 +879,7 @@ impl App {
             self.call = None;
         }
     }
-    fn account(&mut self, ui: &mut eg::Ui, p: Palette) {
+    pub(crate) fn account(&mut self, ui: &mut eg::Ui, p: Palette) {
         if self.call.is_some() {
             self.call_status(ui, p);
             ui.add_space(2.);
@@ -1248,19 +1248,14 @@ impl App {
         let show_find = ui.available_width() > 620. || self.nav.find || !self.filter.is_empty();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
-            if w::tool(
-                ui,
-                p,
-                if narrow { i::MENU } else { i::PANEL_LEFT },
-                if narrow {
-                    self.prefs.language.tr("Browse channels")
-                } else {
-                    self.prefs.language.tr("Toggle sidebar")
-                },
-                false,
-            )
-            .clicked()
-            {
+            let (icon, hint) = if !narrow {
+                (i::PANEL_LEFT, "Toggle sidebar")
+            } else if self.nav.direct.is_some() {
+                (i::ARROW_LEFT, "Direct Messages")
+            } else {
+                (i::MENU, "Browse channels")
+            };
+            if w::tool(ui, p, icon, self.prefs.language.tr(hint), false).clicked() {
                 if narrow {
                     self.nav.narrow = true
                 } else {
@@ -1334,7 +1329,18 @@ impl App {
                 room_label(ui, detail, topic, 13., p.muted, false);
                 label.max.x = left - 3.;
             }
-            room_label(ui, label, name, 16., p.text, true);
+            let r = if let Some(view) = &self.nav.direct {
+                let split = label.top() + 20.;
+                let mut detail = label;
+                label.max.y = split;
+                detail.min.y = split;
+                room_label(ui, label, name, 15., p.text, true);
+                room_label(ui, detail, &view.server, 12., p.secondary, false);
+                r.on_hover_text(format!("{name} · {}\n{}", view.server, self.host))
+            } else {
+                room_label(ui, label, name, 16., p.text, true);
+                r
+            };
             if dm {
                 if let Some(id) = self.active["dm_target"]["id"].as_i64() {
                     if w::hand(r).on_hover_text(self.prefs.language.tr("View profile")).clicked() {
@@ -1508,7 +1514,11 @@ impl App {
         let p = self.colors();
         let layout = self.addons.layout;
         let available = root.available_width();
-        let narrow = available < 722.;
+        let narrow = self
+            .nav
+            .direct
+            .as_ref()
+            .map_or(available < 722., |d| d.compact);
         if !narrow {
             self.nav.narrow = false;
         }
@@ -1520,7 +1530,7 @@ impl App {
         } else {
             241.
         };
-        if !narrow && !self.nav.folded {
+        if self.nav.direct.is_none() && !narrow && !self.nav.folded {
             eg::Panel::left("channels")
                 .exact_size(side)
                 .resizable(false)
@@ -1570,7 +1580,7 @@ impl App {
         } else {
             self.message_area(root, p, layout);
         }
-        if narrow && self.nav.narrow {
+        if narrow && self.nav.narrow && self.nav.direct.is_none() {
             let r = eg::Modal::new("rooms-drawer".into())
                 .frame(
                     eg::Frame::new()

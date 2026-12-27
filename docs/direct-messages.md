@@ -2,7 +2,19 @@
 
 [Haven Native](../README.md) / [Feature guides](../README.md#feature-guides)
 
-Choose **+** beside Direct Messages or open a profile to start a conversation. Signing in normally unlocks your password-protected key backup. If you use a separate passphrase or an older password, open **Encryption** in the conversation and unlock it there. New accounts must opt in to creating a key. No backup is replaced on a failed unlock.
+## Find a conversation
+
+Choose **Direct Messages** above the server icons on the left. Each person has their server listed underneath. If you talk to someone on two servers, you’ll see two separate chats. Pinned chats come first, followed by unread chats. Use **Unread** to filter the list, or search by name, username or server. Use the arrow keys and **Enter** to open a result.
+
+Connected servers appear immediately. Choose **Connect saved servers** to try your other saved sign-ins, or select a server under **Other servers** to sign in there. Those connections stay open just like servers you open yourself. Browsing the list doesn’t fetch each conversation’s messages or mark them as read.
+
+On wide windows the list stays beside your conversation. On smaller windows use the back arrow beside the name to return to your results. The pencil starts a message on the current server. You can still use **+** beside Direct Messages in a server or open a profile.
+
+The list shows the one-to-one conversations each server still provides. Group chats and messages to yourself stay in the server sidebar. [Streamer Mode](chat.md#chat-and-privacy) hides the list.
+
+## Unlock messages
+
+Signing in normally unlocks your password-protected key backup. If you use a separate passphrase or an older password, open **Encryption** in the conversation and unlock it there. New accounts must opt in to creating a key. No backup is replaced on a failed unlock.
 
 Haven Native supports encrypted one-to-one messages, replies, edits, attachments and signed group messages. Open **Encryption** to set up group signing or share a new group key after membership changes. The client remembers key fingerprints per account and server. If a contact’s keys change, verify the displayed information with the person over a trusted channel before accepting it. Messages from before you joined, unavailable backups and messages with unverifiable keys can stay locked.
 

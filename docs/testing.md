@@ -67,7 +67,7 @@ From the Haven Native repository, run `python3 dev.py fixture /path/to/test-chec
 | `admin` | Permission overrides, integrations, history import, moderation, a disconnected Ferry bridge and a temporary theme update and rollback |
 | `accounts` | Guest permissions, signup, invitation confirmation, recovery and deletion of a temporary user |
 | `calls` | Native WebRTC audio, effects, incoming calls, Listen Together and synthetic screens with up to three callers. No microphone, camera or display recording |
-| `interop` | Haven’s JavaScript encryption, DMs, groups, messages, uploads, themes, plugins, session restoration and drafts |
+| `interop` | Haven’s JavaScript encryption, DMs, groups, messages, uploads, themes, plugins, session restoration and drafts. The DM directory check starts a second disposable server with matching account names. |
 | `tools` | Server settings, live admin permissions, emoji, stickers, scheduled posts, composer actions and soundboard uploads |
 | `regression` | Profile shapes between two clients, decoding Haven’s soundboard without a playback device and triggering a clip from the owner’s simulated microphone only |
 

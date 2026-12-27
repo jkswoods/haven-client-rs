@@ -55,7 +55,7 @@ SUITES = {
         "native_text_round_trip", "native_attachment_round_trip",
         "native_member_and_media_round_trip", "native_edited_image_uploads_and_voice_notes",
         "native_haven_extensions", "native_reconnects_with_the_same_session_and_draft",
-        "native_resume_signin",
+        "native_resume_signin", "native_cross_server_directs",
     ),
     "tools": (
         "alpha5_composer_round_trip", "alpha5_server_setting", "alpha5_server_media",
@@ -309,7 +309,10 @@ def run(source, suite):
                     )
                     continue
                 scenario = name.split("::")[-1]
-                with server(source, directory, node, relay=relay, scenario=scenario) as (port, accounts):
+                with contextlib.ExitStack() as stack:
+                    port, accounts = stack.enter_context(
+                        server(source, directory, node, relay=relay, scenario=scenario)
+                    )
                     client = environment(directory)
                     client.update(
                         **accounts, HAVEN_TEST_PORT=port, HAVEN_TEST_FEATURES="1",
@@ -318,6 +321,15 @@ def run(source, suite):
                     )
                     if scenario == "extension_maintenance_round_trip":
                         client["HAVEN_TEST_THEME_FIXTURE"] = "1"
+                    if scenario == "native_cross_server_directs":
+                        other = directory / "second-server"
+                        other.mkdir()
+                        second_port, second = stack.enter_context(server(source, other, node))
+                        client.update(
+                            HAVEN_TEST_OTHER_PORT=second_port,
+                            HAVEN_TEST_OTHER_LOGIN=second["HAVEN_TEST_LOGIN"],
+                            HAVEN_TEST_OTHER_SECOND=second["HAVEN_TEST_SECOND"],
+                        )
                     if browser:
                         client["LANG"] = "en_US.UTF-8"
                     if relay:

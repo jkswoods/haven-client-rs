@@ -3,6 +3,7 @@
 use crate::widgets::EditMenu as _;
 mod backdrop;
 pub(crate) use backdrop::Backdrop;
+mod direct;
 mod history;
 use history::History;
 mod hosting;
@@ -165,6 +166,7 @@ pub struct Desktop {
     saved: Bookmarks,
     images: HashMap<String, eg::TextureHandle>,
     badge: eg::TextureHandle,
+    direct: Option<direct::Directory>,
     history: History,
     jump: Jump,
     join: Join,
@@ -223,6 +225,7 @@ impl Desktop {
             badge,
             images: Default::default(),
             parked: Default::default(),
+            direct: None,
             history: Default::default(),
             jump: Default::default(),
             join: Default::default(),
@@ -251,6 +254,11 @@ impl Desktop {
         }
     }
     fn switch(&mut self, host: String) {
+        self.direct = None;
+        self.switch_session(host);
+        self.active.open_server_rooms();
+    }
+    fn switch_session(&mut self, host: String) {
         if host == self.current {
             return;
         }
@@ -312,6 +320,7 @@ impl Desktop {
         }
     }
     fn remove(&mut self, host: &str) {
+        self.direct = None;
         self.saved.servers.retain(|s| s.origin != host);
         self.saved.clean();
         self.parked.remove(host);
@@ -329,6 +338,7 @@ impl Desktop {
             // drawn in the current pass. Don't present that frame.
             ctx.request_discard("Enable Streamer Mode");
             self.jump = Default::default();
+            self.direct = None;
             self.join = Default::default();
             self.forget = None;
             self.options.private();
@@ -347,7 +357,11 @@ impl Desktop {
             self.prefs_error = self.prefs.save().is_err();
         }
         self.apply_preferences(ctx);
+        if self.direct.is_none() {
+            self.parked.retain(|_, a| !a.nav.defer_room || a.connected);
+        }
         self.active.feedback.focused = ctx.input(|i| i.focused)
+            && !self.browsing_directs()
             && ctx.memory(|m| m.top_modal_layer().is_none())
             && (!self.prefs.streamer || self.active.public_chat());
         self.active.pump(ctx);
@@ -430,6 +444,7 @@ impl Desktop {
                 {
                     self.toggle_jump()
                 }
+                self.direct_button(ui, p);
                 let (line, _) = ui.allocate_exact_size(eg::vec2(68., 6.), eg::Sense::hover());
                 ui.painter().hline(
                     (line.center().x - 15.)..=(line.center().x + 15.),
@@ -447,7 +462,7 @@ impl Desktop {
                             if !ui.is_rect_visible(rect) {
                                 continue;
                             }
-                            let current = self.current == server.origin;
+                            let current = self.direct.is_none() && self.current == server.origin;
                             let session = self.session(&server.origin);
                             let voice = session.is_some_and(|s| s.call.is_some());
                             let connected = session.is_some_and(|s| s.connected);
@@ -623,6 +638,7 @@ impl Desktop {
                 }
             });
             if let Some((forward, unread)) = cycle {
+                self.direct = None;
                 self.active.cycle_room(forward, unread);
             }
         }
@@ -1458,7 +1474,7 @@ impl eframe::App for Desktop {
         {
             self.active.begin_screenshot(ctx);
         }
-        self.active.render(root);
+        self.workspace(root, p);
         self.muted_speech_notice(ctx, p);
         if !self.prefs.streamer {
             self.quick_switch(ctx, p);

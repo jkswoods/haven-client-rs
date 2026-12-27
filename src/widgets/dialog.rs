@@ -60,14 +60,27 @@ pub(crate) fn search(
     width: f32,
     hint: &str,
 ) -> eg::Response {
+    search_field(ui, p, value, width, hint, true)
+}
+
+/// A sidebar can share the window with a conversation that owns Ctrl/Cmd+F.
+pub(crate) fn search_field(
+    ui: &mut eg::Ui,
+    p: Palette,
+    value: &mut String,
+    width: f32,
+    hint: &str,
+    shortcut: bool,
+) -> eg::Response {
     let id = ui.make_persistent_id(("find", hint));
     let focused = ui.memory(|m| m.has_focus(id));
     let escape = ui.is_enabled()
         && focused
         && !value.is_empty()
         && ui.input_mut(|i| i.consume_key(eg::Modifiers::NONE, eg::Key::Escape));
-    let focus =
-        ui.is_enabled() && ui.input_mut(|i| i.consume_key(eg::Modifiers::COMMAND, eg::Key::F));
+    let focus = shortcut
+        && ui.is_enabled()
+        && ui.input_mut(|i| i.consume_key(eg::Modifiers::COMMAND, eg::Key::F));
     let mut input = ui.edit(
         eg::TextEdit::singleline(value)
             .id(id)
