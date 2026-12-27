@@ -35,6 +35,12 @@ struct Shot {
     y: f32,
 }
 impl Shot {
+    fn shows_image(&self, id: eg::TextureId) -> bool {
+        self.output
+            .shapes
+            .iter()
+            .any(|s| s.shape.texture_id() == id)
+    }
     fn find(&self, label: &str) -> Option<eg::Pos2> {
         self.output.shapes.iter().find_map(|s| match &s.shape {
             eg::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
@@ -102,6 +108,24 @@ impl Example {
             Cached::Info(Arc::new(Card::parse(self.url, &v).unwrap())),
         );
     }
+    fn game() -> Data {
+        Data::Game(Game {
+            title: "Example".into(),
+            gallery: (0..6)
+                .map(|n| format!("https://cdn.steamstatic.com/s{n}.jpg"))
+                .collect(),
+            price: "£9.50".into(),
+            metacritic: Some(88),
+            ..Default::default()
+        })
+    }
+    fn reviews() -> Data {
+        Data::GameReviews(api::GameReviews {
+            label: "Very Positive".into(),
+            positive: Some(95),
+            total: 3456,
+        })
+    }
     fn details(&self) {
         let Some(q) = Target::detect(self.url).and_then(|target| target.lookup()) else {
             return;
@@ -114,7 +138,10 @@ impl Example {
             Query::Workshop(id)=>Data::Workshop(api::Workshop::parse(*id,&json!({"response":{"publishedfiledetails":[{"publishedfileid":"42","result":1,"visibility":0,"banned":0,"title":"Example mod","description":"A useful mod."}]}})).unwrap()),
             Query::Spotify(item)=>Data::Spotify(api::Record::parse(item,&json!({"provider_name":"Spotify","title":"An album"})).unwrap()),
             Query::Twitch(_)=>Data::Twitch(api::Broadcast{name:"Example".into(),fans:350,..Default::default()}),
-            Query::Game(_)=>Data::Game(Game{title:"Example".into(),gallery:(0..6).map(|n|format!("https://cdn.steamstatic.com/s{n}.jpg")).collect(),price:"£9.50".into(),reviews:"Very Positive".into(),positive:Some(95),total:3456,..Default::default()}),
+            Query::Game(id)=>{
+                self.put(Key::Lookup(Query::GameReviews(*id)), Cached::Lookup(Arc::new(Self::reviews())));
+                Self::game()
+            },
             Query::Repo(repo) if repo.thread.is_some()=>{
                 let (pull,n)=repo.thread.unwrap();
                 let v=json!({"number":n,"state":"open","draft":pull,"title":"Keep chat in place","body":"Preserve the anchor.","user":{"login":"riley"},"comments":3,
@@ -129,12 +156,13 @@ impl Example {
         };
         self.put(Key::Lookup(q), Cached::Lookup(Arc::new(data)));
     }
-    fn image(&self, src: &str, size: u32) {
+    fn image(&self, src: &str, size: u32) -> eg::TextureId {
         let tex = self.ctx.load_texture(
             "fixture",
             eg::ColorImage::filled([32, 16], C::WHITE),
             Default::default(),
         );
+        let id = tex.id();
         self.put(
             Key::Artwork(src.into(), size),
             Cached::Movie(Movie {
@@ -143,8 +171,12 @@ impl Example {
                 pixels: 512,
             }),
         );
+        id
     }
     fn frame(&self, events: Vec<eg::Event>) -> Shot {
+        self.frame_at(events, None)
+    }
+    fn frame_at(&self, events: Vec<eg::Event>, time: Option<f64>) -> Shot {
         let mut y = 0.;
         let output = self.ctx.run_ui(
             eg::RawInput {
@@ -153,6 +185,7 @@ impl Example {
                     eg::vec2(self.width, 790.),
                 )),
                 events,
+                time,
                 ..Default::default()
             },
             |root| {
@@ -452,6 +485,10 @@ fn provider_traffic_requires_a_public_allowed_visible_card_and_consent() {
         rx.try_recv().unwrap().key,
         Key::Lookup(Query::Game(9))
     ));
+    assert!(matches!(
+        rx.try_recv().unwrap().key,
+        Key::Lookup(Query::GameReviews(9))
+    ));
     item.show();
     assert!(rx.try_recv().is_err());
     for v in [
@@ -482,6 +519,268 @@ fn youtube_adjustment_changes_copy_and_play_actions_only_for_this_row() {
     item.show().at("0:00");
     item.click("0:00");
     item.show().at("1:18");
+}
+
+#[test]
+fn steam_requests_start_while_all_download_workers_are_busy() {
+    const TIMEOUT: Duration = Duration::from_secs(5);
+    fn deliver(item: &mut Example, key: &Key, reply: mpsc::Sender<Result<Outcome>>, data: Outcome) {
+        let deadline = Instant::now() + TIMEOUT;
+        reply.send(Ok(data)).unwrap();
+        let media = &mut item.app.media;
+        while matches!(media.store.get_mut()[key].value, Cached::Pending(_)) {
+            media.poll(&item.ctx);
+            assert!(Instant::now() < deadline, "Media worker stalled");
+            std::thread::yield_now();
+        }
+    }
+    let mut item = Example::new(STEAM);
+    let (started, jobs) = mpsc::channel();
+    item.app.media.start_workers(move |job| {
+        let (release, wait) = mpsc::channel();
+        let _ = started.send((job.key.clone(), release));
+        wait.recv_timeout(TIMEOUT)
+            .unwrap_or_else(|_| Err("Fixture stopped".into()))
+    });
+    let mut held = Vec::new();
+    for n in 0..3 {
+        let key = Key::Artwork(format!("https://example.org/{n}.jpg"), 768);
+        item.app.media.queue(&key, None);
+        let (seen, hold) = jobs.recv_timeout(TIMEOUT).unwrap();
+        assert!(seen == key);
+        held.push(hold);
+    }
+    let workers = item.app.media.workers.as_ref().unwrap();
+    assert!(workers.previews.get().is_none() && workers.lookups.get().is_none());
+    item.show();
+    let (seen, release) = jobs.recv_timeout(TIMEOUT).unwrap();
+    assert!(seen == Key::Preview(STEAM.into()));
+    assert!(workers.previews.get().is_some() && workers.lookups.get().is_none());
+    let card = Card::parse(STEAM, &json!({"title":"Example title"})).unwrap();
+    deliver(&mut item, &seen, release, Outcome::Preview(card));
+    // Other links can be waiting on Haven while the approved card loads.
+    for url in [GITHUB, WEBSITE] {
+        let _ = item.app.media.preview(url, true);
+        let (seen, hold) = jobs.recv_timeout(TIMEOUT).unwrap();
+        assert!(seen == Key::Preview(url.into()));
+        held.push(hold);
+    }
+    item.show();
+    let mut replies = HashMap::new();
+    for _ in 0..2 {
+        let (key, hold) = jobs.recv_timeout(TIMEOUT).unwrap();
+        replies.insert(key, hold);
+    }
+    assert!(replies.contains_key(&Key::Lookup(Query::GameReviews(9))));
+    let listing = Key::Lookup(Query::Game(9));
+    let reply = replies.remove(&listing).unwrap();
+    deliver(
+        &mut item,
+        &listing,
+        reply,
+        Outcome::Lookup(Arc::new(Example::game())),
+    );
+    let shot = item.show();
+    shot.at("£9.50");
+    shot.at("1 / 6");
+    item.app.media.background(true);
+    item.app.media.budget(Instant::now() + PARK_AFTER);
+    let workers = item.app.media.workers.as_ref().unwrap();
+    assert!(workers.previews.get().is_none() && workers.lookups.get().is_none());
+    item.app.media.suspend();
+    assert!(item.app.media.workers.is_none());
+    // All six other requests were still waiting when the price appeared.
+    for tx in held.into_iter().chain(replies.into_values()) {
+        tx.send(Err("Fixture stopped".into())).unwrap();
+    }
+}
+
+#[test]
+fn steam_links_share_app_details_only_after_each_link_is_approved() {
+    let mut item = Example::new(STEAM);
+    item.info();
+    item.details();
+    let (tx, jobs) = mpsc::sync_channel(16);
+    item.app.media.queued = Some(tx);
+    item.url = "https://store.steampowered.com/app/9/?utm_source=example";
+    item.msg["content"] = item.url.into();
+    let unapproved = item.show();
+    assert!(unapproved.find("£9.50").is_none() && unapproved.find("95%").is_none());
+    assert!(jobs.try_recv().unwrap().key == Key::Preview(item.url.into()));
+    assert!(jobs.try_recv().is_err());
+    item.info();
+    let approved = item.show();
+    approved.at("£9.50");
+    approved.at("95%");
+    item.app.prefs.streamer = true;
+    let private = item.show();
+    assert!(private.find("£9.50").is_none() && private.find("95%").is_none());
+    assert!(!jobs.try_iter().any(|job| job.key.metadata()));
+}
+
+#[test]
+fn a_slow_review_service_cannot_occupy_both_provider_slots() {
+    let (tx, jobs) = mpsc::sync_channel(4);
+    let media = Media {
+        queued: Some(tx),
+        ..Default::default()
+    };
+    for id in 1..=3 {
+        let _ = media.lookup(&Query::GameReviews(id), true);
+    }
+    let _ = media.lookup(&Query::Game(4), true);
+    assert!(matches!(
+        jobs.try_recv().unwrap().key,
+        Key::Lookup(Query::GameReviews(1))
+    ));
+    assert!(matches!(
+        jobs.try_recv().unwrap().key,
+        Key::Lookup(Query::Game(4))
+    ));
+    assert!(jobs.try_recv().is_err());
+}
+
+#[test]
+fn steam_listing_and_reviews_render_independently_without_moving_chat() {
+    for reviews_first in [true, false] {
+        let mut item = Example::new(STEAM);
+        let (tx, jobs) = mpsc::sync_channel(16);
+        let (results, rx) = mpsc::sync_channel(4);
+        item.app.media.queued = Some(tx);
+        item.app.media.rx = Some(rx);
+        item.info();
+        let first = item.show();
+        first.at("Example title");
+        first.at("A description");
+        let listing = jobs.try_recv().unwrap();
+        let rating = jobs.try_recv().unwrap();
+        assert!(matches!(listing.key, Key::Lookup(Query::Game(9))));
+        assert!(matches!(rating.key, Key::Lookup(Query::GameReviews(9))));
+        let mut responses = [
+            (listing.key, Example::game()),
+            (rating.key, Example::reviews()),
+        ];
+        if reviews_first {
+            responses.reverse();
+        }
+        for (i, (key, data)) in responses.into_iter().enumerate() {
+            results
+                .send((key, Ok(Outcome::Lookup(Arc::new(data)))))
+                .unwrap();
+            item.app.media.poll(&item.ctx);
+            let shot = item.show();
+            assert_eq!(shot.y, first.y);
+            assert_eq!(shot.find("£9.50").is_some(), i == 1 || !reviews_first);
+            let page = if i == 1 && !reviews_first {
+                "2 / 6"
+            } else {
+                "1 / 6"
+            };
+            assert_eq!(shot.find(page).is_some(), i == 1 || !reviews_first);
+            assert_eq!(shot.find("95%").is_some(), i == 1 || reviews_first);
+            if i == 0 && !reviews_first {
+                shot.at("Metacritic  88/100");
+                assert!(jobs.try_iter().any(|job| matches!(job.key, Key::Artwork(ref src, GALLERY_PREVIEW) if src.ends_with("/s0.jpg"))));
+                item.click(&crate::icons::CHEVRON_RIGHT.to_string());
+                item.show().at("2 / 6");
+            }
+        }
+        if !reviews_first {
+            item.show().at("2 / 6");
+        }
+        assert!(!jobs.try_iter().any(|job| job.key.metadata()));
+    }
+}
+
+#[test]
+fn steam_reuses_the_cover_until_the_first_screenshot_is_ready() {
+    let mut item = Example::new(STEAM);
+    let (tx, jobs) = mpsc::sync_channel(16);
+    item.app.media.queued = Some(tx);
+    item.info();
+    let src = "https://example.org/photo.jpg";
+    let frame = |time| item.frame_at(vec![], Some(time));
+    let before = frame(1.).y;
+    assert_eq!(jobs.try_iter().count(), 2);
+    frame(1.1);
+    let waiting = frame(1.2);
+    let delay = waiting.output.viewport_output[&eg::ViewportId::ROOT].repaint_delay;
+    assert!(delay > Duration::ZERO && delay <= Duration::from_millis(550));
+    frame(1.7);
+    assert!(jobs.try_recv().is_err());
+    frame(1.8);
+    assert!(
+        matches!(jobs.try_recv().unwrap().key, Key::Artwork(ref s, GALLERY_PREVIEW) if s == src)
+    );
+    let idle = frame(2.);
+    assert_eq!(
+        idle.output.viewport_output[&eg::ViewportId::ROOT].repaint_delay,
+        Duration::MAX
+    );
+    assert!(jobs.try_recv().is_err());
+    let poster = item.image(src, GALLERY_PREVIEW);
+    assert!(frame(3.).shows_image(poster));
+    item.details();
+    let loading = frame(4.);
+    assert!(loading.shows_image(poster));
+    loading.at("£9.50");
+    let photo = item.image("https://cdn.steamstatic.com/s0.jpg", GALLERY_PREVIEW);
+    let ready = frame(5.);
+    assert!(ready.shows_image(photo) && !ready.shows_image(poster));
+    assert_eq!(before, ready.y);
+}
+
+#[test]
+fn retrying_a_failed_steam_listing_keeps_the_score_and_only_reloads_the_listing() {
+    let mut item = Example::new(STEAM);
+    let (tx, jobs) = mpsc::sync_channel(16);
+    item.app.media.queued = Some(tx);
+    item.info();
+    item.details();
+    let listing = Key::Lookup(Query::Game(9));
+    item.put(listing.clone(), Cached::Error("Offline".into()));
+    let first = item.show();
+    first.at("95%");
+    first.at("Retry details");
+    assert!(!jobs.try_iter().any(|job| job.key.metadata()));
+    item.click("Retry details");
+    let retry = item.show();
+    retry.at("95%");
+    assert_eq!(retry.y, first.y);
+    assert!(jobs.try_recv().unwrap().key == listing);
+    assert!(jobs.try_recv().is_err());
+    item.put(listing, Cached::Lookup(Arc::new(Example::game())));
+    let ready = item.show();
+    ready.at("£9.50");
+    ready.at("95%");
+    assert_eq!(ready.y, first.y);
+}
+
+#[test]
+fn failed_steam_reviews_leave_a_working_listing_until_explicit_refresh() {
+    let mut item = Example::new(STEAM);
+    let (tx, jobs) = mpsc::sync_channel(16);
+    item.app.media.queued = Some(tx);
+    item.info();
+    item.details();
+    let rating = Key::Lookup(Query::GameReviews(9));
+    item.put(rating.clone(), Cached::Error("Offline".into()));
+    for _ in 0..3 {
+        item.show().at("£9.50");
+    }
+    assert!(!jobs.try_iter().any(|job| job.key.metadata()));
+    item.app.media.refresh_preview(STEAM);
+    assert!(!item.app.media.store.borrow().contains_key(&rating));
+    item.show();
+    assert!(matches!(jobs.try_recv().unwrap().key, Key::Preview(_)));
+    assert!(jobs.try_recv().is_err());
+    item.info();
+    item.show();
+    assert!(matches!(
+        jobs.try_recv().unwrap().key,
+        Key::Lookup(Query::Game(9))
+    ));
+    assert!(jobs.try_recv().unwrap().key == rating);
 }
 
 #[test]
@@ -521,10 +820,11 @@ fn galleries_only_queue_visible_artwork_and_reuse_previously_opened_slides() {
     let first = rx.try_iter().collect::<Vec<_>>();
     assert_eq!(
         first.len(),
-        1,
+        2,
         "avoid a second poster while fetching game details"
     );
     assert!(matches!(first[0].key, Key::Lookup(Query::Game(_))));
+    assert!(matches!(first[1].key, Key::Lookup(Query::GameReviews(_))));
     item.details();
     item.image("https://cdn.steamstatic.com/s2.jpg", GALLERY_PREVIEW);
     item.show();

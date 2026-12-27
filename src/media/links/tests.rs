@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::json;
+use serde_json::{json, Value};
 
 #[test]
 fn parse_only_known_public_provider_paths() {
@@ -101,23 +101,36 @@ fn maps_keep_the_real_pin_separate_from_the_camera_and_validate_shortcuts() {
 fn game_metadata_matches_the_requested_app_and_keeps_only_provider_artwork() {
     let app = json!({"7":{"success":true,"data":{"steam_appid":7,"name":"Example","price_overview":{"currency":"GBP","discount_percent":25,"final_formatted":"£7.50","initial_formatted":"£10.00"},"screenshots":[{"path_thumbnail":"https://cdn.steamstatic.com/shot.jpg"},{"path_thumbnail":"https://notsteamstatic.com/shot.jpg"},{"path_thumbnail":"http://cdn.steamstatic.com/shot.jpg"}]}}});
     let rating = json!({"response":{"query_summary":{"total_positive":987,"total_reviews":1000,"review_score_desc":"Overwhelmingly Positive"}}});
-    let game = Game::parse(7, &app, &rating).unwrap();
+    let game = Game::parse(7, &app).unwrap();
     assert_eq!(game.price, "£7.50");
-    assert_eq!(game.positive, Some(99));
+    assert_eq!(GameReviews::parse(&rating).unwrap().positive, Some(99));
     assert_eq!(game.discount, 25);
     assert_eq!(game.gallery, ["https://cdn.steamstatic.com/shot.jpg"]);
-    assert!(Game::parse(8, &app, &rating).is_none());
-    assert!(Game::parse(7, &app, &json!({})).unwrap().positive.is_none());
+    assert!(Game::parse(8, &app).is_none());
+    assert!(GameReviews::parse(&json!({})).is_none());
     assert_eq!(
         Game::parse(
             3,
             &json!({"3":{"success":true,"data":{"name":"Free","is_free":true}}}),
-            &json!(null)
         )
         .unwrap()
         .price,
         "Free to play"
     );
+}
+
+#[test]
+fn empty_or_inconsistent_review_counts_do_not_invent_a_rating() {
+    let summary = |total: Value, positive: Value| {
+        GameReviews::parse(&json!({"response":{"query_summary":{
+            "total_reviews":total, "total_positive":positive
+        }}}))
+    };
+    assert!(summary(json!(0), json!(0)).is_none());
+    for bad in [json!(null), json!("oops"), json!(11)] {
+        assert_eq!(summary(json!(10), bad).unwrap().positive, None);
+    }
+    assert_eq!(summary(json!("10"), json!("0")).unwrap().positive, Some(0));
 }
 
 #[test]

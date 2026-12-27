@@ -30,12 +30,16 @@ pub(crate) struct Game {
     pub currency: String,
     pub discount: u32,
     pub original: String,
-    pub reviews: String,
-    pub positive: Option<u32>,
-    pub total: u64,
+    pub metacritic: Option<u32>,
     pub developer: String,
     pub gallery: Vec<String>,
     pub originals: std::collections::HashMap<String, String>,
+}
+#[derive(Debug)]
+pub(crate) struct GameReviews {
+    pub label: String,
+    pub positive: Option<u32>,
+    pub total: u64,
 }
 #[derive(Default, Debug)]
 pub(crate) struct Repository {
@@ -83,6 +87,7 @@ pub(crate) struct Definition {
 #[derive(Debug)]
 pub(crate) enum Data {
     Game(Game),
+    GameReviews(GameReviews),
     SteamTag(TagGames),
     Workshop(Workshop),
     Twitch(Broadcast),
@@ -156,8 +161,28 @@ fn plain(text: &str, n: usize) -> String {
     clean(&text, n)
 }
 
+impl GameReviews {
+    pub(in crate::media) fn parse(ratings: &Value) -> Option<Self> {
+        let score = &ratings["response"]["query_summary"];
+        let total = count(&score["total_reviews"]);
+        if total == 0 {
+            return None;
+        }
+        let positive = score["total_positive"]
+            .as_u64()
+            .or_else(|| score["total_positive"].as_str()?.parse().ok())
+            .filter(|n| *n <= total)
+            .map(|n| (n as f64 * 100. / total as f64).round() as u32);
+        Some(Self {
+            label: clean(s(score, "review_score_desc"), 54),
+            positive,
+            total,
+        })
+    }
+}
+
 impl Game {
-    pub(in crate::media) fn parse(id: u32, listing: &Value, ratings: &Value) -> Option<Self> {
+    pub(in crate::media) fn parse(id: u32, listing: &Value) -> Option<Self> {
         let result = &listing[id.to_string()];
         let game = &result["data"];
         if result["success"] != true
@@ -171,6 +196,9 @@ impl Game {
             title: plain(s(game, "name"), 112),
             blurb: plain(s(game, "short_description"), 340),
             developer: clean(game["developers"][0].as_str().unwrap_or_default(), 64),
+            metacritic: u32::try_from(count(&game["metacritic"]["score"]))
+                .ok()
+                .filter(|n| (1..=100).contains(n)),
             ..Default::default()
         };
         let price = &game["price_overview"];
@@ -183,21 +211,6 @@ impl Game {
             out.discount = count(&price["discount_percent"]).min(100) as u32;
         } else if game["release_date"]["coming_soon"] == true {
             out.price = clean(s(&game["release_date"], "date"), 28);
-        }
-        let score = &ratings["response"]["query_summary"];
-        out.total = count(&score["total_reviews"]);
-        if out.total > 0 {
-            out.reviews = clean(s(score, "review_score_desc"), 54);
-            let positive = count(&score["total_positive"]);
-            if positive <= out.total && !score["total_positive"].is_null() {
-                out.positive = Some((positive as f64 * 100. / out.total as f64).round() as u32);
-            }
-        }
-        if out.reviews.is_empty() && count(&game["metacritic"]["score"]) > 0 {
-            out.reviews = format!(
-                "Metacritic  {}/100",
-                count(&game["metacritic"]["score"]).min(100)
-            );
         }
         let pictures = game["screenshots"]
             .as_array()
@@ -509,12 +522,17 @@ impl Query {
             Query::Tracks(id) => return Album::get(id).map(Data::Tracks),
             Query::Game(id) => {
                 let listing = json_body(&format!(
-                    "https://store.steampowered.com/api/appdetails?appids={id}&l=english"
+                    "https://store.steampowered.com/api/appdetails?appids={id}&l=english&filters=basic,price_overview,developers,metacritic,screenshots,release_date"
                 ))?;
+                Game::parse(*id, &listing).map(Data::Game)
+            }
+            Query::GameReviews(id) => {
                 let input =
                     param(&json!({"appid":id,"languages":["all"],"num_per_page":1}).to_string());
-                let ratings=json_body(&format!("https://api.steampowered.com/IUserReviewsService/GetAppReviews/v1/?input_json={input}")).unwrap_or_default();
-                Game::parse(*id, &listing, &ratings).map(Data::Game)
+                let ratings = json_body(&format!(
+                    "https://api.steampowered.com/IUserReviewsService/GetAppReviews/v1/?input_json={input}"
+                ))?;
+                GameReviews::parse(&ratings).map(Data::GameReviews)
             }
             Query::Repo(repo) => {
                 let base = format!("https://api.github.com/repos/{}", repo.slug);

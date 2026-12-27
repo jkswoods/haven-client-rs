@@ -157,8 +157,8 @@ impl Gallery {
                         Data::Workshop(data)
                     })
                 }
-                Target::Steam(id) => {
-                    Game::parse(*id, &json("details"), &json("ratings")).map(Data::Game)
+                Target::Steam(id) if case["details"].is_string() => {
+                    Game::parse(*id, &json("details")).map(Data::Game)
                 }
                 Target::SteamTag(_) => {
                     api::TagGames::parse(s(&case, "tag").into(), &json("details"))
@@ -178,7 +178,20 @@ impl Gallery {
                 .map(Data::TikTok),
                 _ => None,
             };
-            if let Target::Spotify(item) = &target {
+            if let Target::Steam(id) = &target {
+                // Omit either fixture to render an in-flight store card.
+                if case["ratings"].is_string() {
+                    if let Some(rating) = api::GameReviews::parse(&json("ratings")) {
+                        self.insert(
+                            Key::Lookup(Query::GameReviews(*id)),
+                            Cached::Lookup(Arc::new(Data::GameReviews(rating))),
+                        );
+                    }
+                }
+                if !case["details"].is_string() {
+                    return self.artwork(ctx, &case);
+                }
+            } else if let Target::Spotify(item) = &target {
                 if case["tracks"].is_string() {
                     let ids = json("lookup");
                     let id = api::Album::resolve(&item.url(), &ids).expect("Album ID");
@@ -564,6 +577,7 @@ pub(crate) fn check_sources() {
     };
     let cases = [
         ("Steam", Query::Game(413150)),
+        ("Steam", Query::GameReviews(413150)),
         (
             "Steam Tags",
             Query::SteamTag(links::SteamTag::Name("english", "City Builder".into())),
@@ -602,14 +616,15 @@ pub(crate) fn check_sources() {
         if !only.is_empty() && !only.iter().any(|wanted| wanted.eq_ignore_ascii_case(name)) {
             continue;
         }
+        let started = Instant::now();
         let summary = match query.fetch() {
             Ok(Data::Game(g)) => format!(
-                "price={} score={} images={} originals={}",
+                "price={} images={} originals={}",
                 !g.price.is_empty(),
-                g.positive.is_some(),
                 g.gallery.len(),
                 g.originals.len()
             ),
+            Ok(Data::GameReviews(rating)) => format!("score={}", rating.positive.is_some()),
             Ok(Data::SteamTag(tag)) => format!(
                 "games={} covers={}",
                 tag.games.len(),
@@ -643,6 +658,9 @@ pub(crate) fn check_sources() {
             Ok(Data::Resolved(_)) => unreachable!(),
             Err(_) => "unavailable".into(),
         };
-        println!("{name} {summary}");
+        println!(
+            "{name} {summary} elapsed_ms={}",
+            started.elapsed().as_millis()
+        );
     }
 }

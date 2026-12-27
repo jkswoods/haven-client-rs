@@ -83,7 +83,7 @@ impl Panel<'_> {
         state: &mut State,
         b: eg::Rect,
         images: &[String],
-        game: Option<&Game>,
+        steam: Option<(&Game, &media::Card)>,
     ) -> Option<Action> {
         if images.is_empty() {
             self.draw.rect_filled(b, 9, self.p.input);
@@ -104,8 +104,22 @@ impl Panel<'_> {
         let main = rect(b.left(), b.top(), width, b.height());
         state.slide = state.slide.min(n - 1);
         let index = state.slide;
-        let image = self.artwork(main, &images[index], media::GALLERY_PREVIEW, 8, true);
-        if image.is_none() {
+        let src = &images[index];
+        let size = media::GALLERY_PREVIEW;
+        let selected = self
+            .app
+            .media
+            .artwork(self.ui, main, src, size, self.visible);
+        // Keep the introduction in place until the first screenshot arrives.
+        // Never put the poster in the viewer or over a failed photo's retry.
+        let intro = steam.filter(|_| index == 0 && matches!(selected, Load::Waiting));
+        let image = if let Some((_, info)) = intro {
+            self.steam_intro(main, info, None, n > 1);
+            None
+        } else {
+            self.paint_artwork(main, src, size, 8, true, selected)
+        };
+        if image.is_none() && intro.is_none() {
             self.draw
                 .with_clip_rect(main.intersect(self.draw.clip_rect()))
                 .text(
@@ -200,7 +214,7 @@ impl Panel<'_> {
                     .iter()
                     .map(|url| media::Slide::Gallery {
                         preview: url.clone(),
-                        original: game.and_then(|g| g.originals.get(url).cloned()),
+                        original: steam.and_then(|(g, _)| g.originals.get(url).cloned()),
                     })
                     .collect();
                 return Some(Action::View(Viewer {
@@ -215,6 +229,46 @@ impl Panel<'_> {
         None
     }
 
+    fn steam_intro(
+        &self,
+        area: eg::Rect,
+        info: &media::Card,
+        delay: Option<Duration>,
+        arrows: bool,
+    ) {
+        self.draw.rect_filled(area, 8, self.p.input);
+        if let Some(src) = info.images.first() {
+            match self.app.media.artwork(
+                self.ui,
+                area,
+                src,
+                media::GALLERY_PREVIEW,
+                delay == Some(Duration::ZERO) && self.visible,
+            ) {
+                Load::Ready(tex) => {
+                    w::picture(&self.draw, gallery_frame(area, tex.size_vec2()), &tex, 8);
+                    return;
+                }
+                Load::Waiting => {
+                    if let Some(wait) = delay.filter(|wait| !wait.is_zero()) {
+                        self.ui.ctx().request_repaint_after(wait);
+                    }
+                }
+                Load::Failed(_) => {}
+            }
+        }
+        if info.detail.is_empty() {
+            w::icon(&self.draw, area.center(), i::GAMEPAD_2, 36., self.ink);
+            return;
+        }
+        let inner = area.shrink2(eg::vec2(if arrows { 44. } else { 16. }, 14.));
+        let label = inner.with_max_y(inner.top() + 20.);
+        self.text(label, "About this game", 13., self.ink, true, 1);
+        let body = inner.with_min_y(label.bottom() + 6.);
+        let rows = ((body.height() - if arrows { 19. } else { 0. }) / 18.).clamp(1., 6.) as usize;
+        self.text(body, &info.detail, 14., self.p.secondary, false, rows);
+    }
+
     pub(super) fn steam(
         &self,
         state: &mut State,
@@ -226,6 +280,17 @@ impl Panel<'_> {
         let game = match data {
             Some(Data::Game(game)) => Some(game),
             _ => None,
+        };
+        // A failed listing shouldn't erase an already available score.
+        // Only start new review requests for visible, approved listings.
+        let rating = if matches!(access, Access::Ask | Access::Paused) {
+            None
+        } else {
+            let request = self.visible && matches!(access, Access::Allowed | Access::Loading);
+            match self.app.media.lookup(&Query::GameReviews(id), request) {
+                Load::Ready(data) => Some(data),
+                _ => None,
+            }
         };
         let b = self.area();
         let narrow = b.width() < 340.;
@@ -269,6 +334,12 @@ impl Panel<'_> {
                 self.centred(sale, &format!("−{}%", game.discount), 13., p.bg);
                 title_width -= 54.;
             }
+        } else if rating.is_some() && matches!(access, Access::Unavailable(..)) {
+            // Leave the footer available for the working reviews link.
+            let width = if narrow { 33. } else { 120. };
+            let retry = rect(b.right() - width, top, width, 33.);
+            self.extra(retry, state, access, "Retry details");
+            title_width -= width + 9.;
         }
         let headline = rect(left, top, title_width, 25.);
         self.text(
@@ -282,7 +353,8 @@ impl Panel<'_> {
         if self.hit("title", headline, &title).clicked() {
             open(self.ui, self.url)
         }
-        let subtitle = game.map_or(info.detail.as_str(), |g| {
+        let waiting = matches!(access, Access::Loading);
+        let subtitle = game.map_or(if waiting { "" } else { info.detail.as_str() }, |g| {
             if g.developer.is_empty() {
                 &g.blurb
             } else {
@@ -301,10 +373,19 @@ impl Panel<'_> {
         let images = game
             .filter(|g| !g.gallery.is_empty())
             .map_or(&info.images, |g| &g.gallery);
-        let action = if game.is_none() && matches!(access, Access::Loading) {
-            self.gallery(state, media, &[], None)
+        let action = if waiting {
+            // A warm cover is instant. Give a quick listing a chance to skip
+            // a redundant poster download, then wake once for a slower one.
+            if self.visible && self.ui.is_rect_visible(media) {
+                let now = self.ui.input(|input| input.time);
+                let due = *state.steam_cover_due.get_or_insert(now + 0.75);
+                let delay = Duration::from_secs_f64((due - now).max(0.));
+                self.steam_intro(media, info, Some(delay), false);
+            }
+            None
         } else {
-            self.gallery(state, media, images, game)
+            state.steam_cover_due = None;
+            self.gallery(state, media, images, game.map(|g| (g, info)))
         };
         let store_w = if narrow { 33. } else { 108. };
         let y = b.bottom() - 33.;
@@ -320,8 +401,27 @@ impl Panel<'_> {
             open(self.ui, self.url)
         }
         let reviews = rect(left, y, w - store_w - 8., 33.);
-        if let Some(game) = game {
-            self.rating(game, reviews, id)
+        if let Some(Data::GameReviews(summary)) = rating.as_deref() {
+            self.rating(summary, reviews, id)
+        } else if let Some(game) = game {
+            let label = game.metacritic.map(|n| format!("Metacritic  {n}/100"));
+            self.text(
+                reviews,
+                label.as_deref().unwrap_or(&game.blurb),
+                13.,
+                p.secondary,
+                true,
+                1,
+            );
+            if self
+                .hit("reviews", reviews, "Read reviews on Steam")
+                .clicked()
+            {
+                open(
+                    self.ui,
+                    &format!("https://store.steampowered.com/app/{id}/#app_reviews_hash"),
+                )
+            }
         } else {
             self.extra(
                 rect(left, y, reviews.width().min(216.), 33.),
@@ -333,16 +433,16 @@ impl Panel<'_> {
         action
     }
 
-    fn rating(&self, g: &Game, b: eg::Rect, id: u32) {
-        let reviews = if g.total == 0 {
-            g.blurb.clone()
+    fn rating(&self, g: &GameReviews, b: eg::Rect, id: u32) {
+        let reviews = if b.width() >= 320. && !g.label.is_empty() {
+            format!("{}   ·   {} reviews", g.label, count(g.total))
         } else {
             let score = g
                 .positive
                 .map(|p| format!("{p}% positive"))
-                .unwrap_or_else(|| g.reviews.clone());
-            if b.width() >= 320. && !g.reviews.is_empty() {
-                format!("{}   ·   {} reviews", g.reviews, count(g.total))
+                .unwrap_or_else(|| g.label.clone());
+            if score.is_empty() {
+                format!("{} reviews", count(g.total))
             } else {
                 format!("{score}   ·   {}", count(g.total))
             }
@@ -356,19 +456,15 @@ impl Panel<'_> {
                 x += 60.;
             }
         }
-        let tip = if g.total > 0 {
-            format!("{}   ·   {} user reviews", g.reviews, g.total)
+        let tip = if g.label.is_empty() {
+            format!("{} user reviews", g.total)
         } else {
-            g.blurb.clone()
+            format!("{}   ·   {} user reviews", g.label, g.total)
         };
         let r = self.hit("reviews", b, &tip);
         self.text(
             rect(x, b.top(), b.right() - x, b.height()),
-            if g.total == 0 && !g.reviews.is_empty() {
-                &g.reviews
-            } else {
-                &reviews
-            },
+            &reviews,
             13.,
             if r.hovered() {
                 self.ink

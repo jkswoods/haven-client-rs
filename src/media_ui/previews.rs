@@ -5,8 +5,8 @@ use super::*;
 use media::links::{
     self,
     maps::{Place, Tile, MODES},
-    Album, Data, Definition, Game, Music, Post, Query, Repo, Repository, Target, ThreadLink,
-    Twitch, Video, Workshop,
+    Album, Data, Definition, Game, GameReviews, Music, Post, Query, Repo, Repository, Target,
+    ThreadLink, Twitch, Video, Workshop,
 };
 use std::{
     hash::Hash,
@@ -31,6 +31,7 @@ struct State {
     granted: bool,
     slide: usize,
     initial_photo: bool,
+    steam_cover_due: Option<f64>,
     article: bool,
     definition: Option<usize>,
     example: bool,
@@ -581,8 +582,20 @@ impl Panel<'_> {
         round: u8,
         gallery: bool,
     ) -> Option<eg::TextureHandle> {
+        let image = self.app.media.artwork(self.ui, b, src, size, self.visible);
+        self.paint_artwork(b, src, size, round, gallery, image)
+    }
+    fn paint_artwork(
+        &self,
+        b: eg::Rect,
+        src: &str,
+        size: u32,
+        round: u8,
+        gallery: bool,
+        image: Load<eg::TextureHandle>,
+    ) -> Option<eg::TextureHandle> {
         self.draw.rect_filled(b, round, self.p.input);
-        match self.app.media.artwork(self.ui, b, src, size, self.visible) {
+        match image {
             Load::Ready(t) => {
                 let frame = if gallery {
                     gallery_frame(b, t.size_vec2())
