@@ -1,13 +1,16 @@
-//! Shared native window setup for the three overlays. Only the floating
-//! controls take input. Never give a game overlay focus when it opens.
+//! Create every overlay without activation. The Windows wheel can explicitly
+//! request focus for the duration of a shortcut after its window is ready.
 use crate::eg;
 
+#[cfg(any(target_os = "windows", test))]
+mod focus;
 #[cfg(target_os = "windows")]
-mod windows;
+pub(super) mod windows;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OverlayWindow {
     Wheel,
+    GameWheel,
     Callers,
     Controls,
 }
@@ -16,6 +19,7 @@ impl OverlayWindow {
     fn title(self) -> &'static str {
         match self {
             Self::Wheel => "Haven · Soundboard",
+            Self::GameWheel => "Haven · Soundboard in game",
             Self::Callers => "Haven · In call",
             Self::Controls => "Haven · Call controls",
         }
@@ -24,13 +28,14 @@ impl OverlayWindow {
     fn id(self) -> eg::ViewportId {
         eg::ViewportId::from_hash_of(match self {
             Self::Wheel => "haven-game-wheel",
+            Self::GameWheel => "haven-game-wheel-input",
             Self::Callers => "haven-call-overlay",
             Self::Controls => "haven-call-controls",
         })
     }
 
     fn passive(self) -> bool {
-        self != Self::Controls
+        matches!(self, Self::Wheel | Self::Callers)
     }
 
     fn builder(self) -> eg::ViewportBuilder {
@@ -77,14 +82,61 @@ impl OverlayWindow {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mouse {
+    Waiting,
+    Absolute,
+    Relative,
+    Cancel,
+}
+
+/// A normal wheel and the confirmation after playback stay click-through.
+/// Only the held Windows game wheel can borrow focus.
+#[derive(Default)]
+pub(crate) struct WheelFocus {
+    #[cfg(target_os = "windows")]
+    hold: Option<focus::Hold<windows::Windows>>,
+}
+
+impl WheelFocus {
+    pub(crate) fn window(&self) -> OverlayWindow {
+        #[cfg(target_os = "windows")]
+        if self.hold.is_some() {
+            return OverlayWindow::GameWheel;
+        }
+        OverlayWindow::Wheel
+    }
+
+    pub(crate) fn show(&mut self) {
+        #[cfg(target_os = "windows")]
+        if let Some(hold) = &mut self.hold {
+            hold.show();
+        }
+    }
+
+    pub(crate) fn poll(&mut self) -> Mouse {
+        #[cfg(target_os = "windows")]
+        if let Some(hold) = &mut self.hold {
+            return hold.poll();
+        }
+        Mouse::Absolute
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn only_the_controls_receive_pointer_input() {
+    fn only_the_held_game_wheel_and_controls_receive_pointer_input() {
         use OverlayWindow::*;
-        for (window, passive) in [(Wheel, true), (Callers, true), (Controls, false)] {
+        assert_ne!(Wheel.id(), GameWheel.id());
+        for (window, passive) in [
+            (Wheel, true),
+            (GameWheel, false),
+            (Callers, true),
+            (Controls, false),
+        ] {
             let builder = window.builder();
             assert_eq!(builder.title.as_deref(), Some(window.title()));
             assert_eq!(builder.transparent, Some(true));
@@ -114,6 +166,7 @@ mod tests {
                 if visible {
                     for window in [
                         OverlayWindow::Wheel,
+                        OverlayWindow::GameWheel,
                         OverlayWindow::Callers,
                         OverlayWindow::Controls,
                     ] {
@@ -126,6 +179,7 @@ mod tests {
             let output = render(true);
             for window in [
                 OverlayWindow::Wheel,
+                OverlayWindow::GameWheel,
                 OverlayWindow::Callers,
                 OverlayWindow::Controls,
             ] {

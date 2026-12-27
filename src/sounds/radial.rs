@@ -383,6 +383,8 @@ impl Wheel<'_> {
             );
             let hint = if self.hover.is_some() {
                 "Empty slot"
+            } else if self.live && self.pointer.is_none() {
+                "Soundboard"
             } else if self.live {
                 "Aim to play"
             } else {

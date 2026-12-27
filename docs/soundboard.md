@@ -36,7 +36,13 @@ For a file, choose **Add sound → Choose audio**. The file can be up to 5 minut
 
 <img src="my-wheel.png" width="720" alt="My wheel with a searchable sound library, pinned folders and numbered slots" />
 
-Enable the optional overlay under **In game**. The wheel opens in the centre of the display under your pointer with a transparent background. Hold **Alt+Q** (**Option+Q** on macOS), point towards a sound and release. Return to the centre to cancel. If the game captures the pointer, press **1–8** while holding the shortcut, repeat a number to cancel or press **0** to stop. Keep the **In game** tab open to practise privately. Close the soundboard and join voice to share while unmuted. You can change the shortcut and wheel size.
+### Use the wheel in a game
+
+Open **Soundboard → In game** and turn on **Enable in-game wheel**. Leave that tab open to practise privately. Hold **Alt+Q** (**Option+Q** on macOS), point towards a sound and release. Return to the centre to cancel. Close the soundboard and join voice to share while unmuted.
+
+On Windows, **Give the wheel focus in games** is on by default. When the foreground window covers its whole display, as in a borderless fullscreen game, the wheel opens there and asks Windows for focus while you hold the shortcut. If the cursor stays pinned, the focused wheel can still use mouse movement it receives. Release to return control to the game. Switching to another app cancels the selection. In a regular window, the wheel opens on the display under your pointer and leaves focus alone.
+
+If the wheel says **Game has the mouse**, keep the shortcut held and press **1–8** to choose a slot. Repeat a number to cancel or press **0** to stop. If your game minimises or continues to move the camera in the background, turn off **Give the wheel focus in games** and keep **Use number keys on the wheel** enabled. Try a keyboard shortcut if the game uses your mouse button.
 
 Open **Settings → Shortcuts → Set wheel shortcut** or **Soundboard → In game**. Choose **Record shortcut**, hold any modifiers, press a key or mouse button, then choose **Use**. **Esc** cancels and **Reset** restores the default. The recorder accepts a single held combination, including [Ctrl + Mouse 4](wheel-shortcut.png), either side button or modifiers alone. Operating systems reserve some keys. Mouse clicks also go to the game. Primary and secondary click bindings only activate outside Haven.
 

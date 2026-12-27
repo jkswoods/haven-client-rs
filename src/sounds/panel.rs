@@ -98,6 +98,10 @@ impl Board {
             });
             ui.add_space(5.);
             group(ui,p,|ui|{
+                if cfg!(target_os = "windows") {
+                    switch(ui,p,&mut self.prefs.game_focus,"Give the wheel focus in games");
+                    hint(ui,p,"In borderless fullscreen, hold to aim the wheel and release to return to the game. Turn off if the game minimises.");
+                }
                 ui.horizontal(|ui|{
                     ui.label(bold("Wheel size",15.));
                     ui.visuals_mut().widgets.inactive.bg_fill=p.line;
@@ -461,6 +465,7 @@ impl App {
                 prefs.size,
                 prefs.level,
                 prefs.numbers,
+                prefs.game_focus,
                 prefs.shortcut.clone(),
             )
         };

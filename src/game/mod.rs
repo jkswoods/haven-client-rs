@@ -20,7 +20,7 @@ use std::{
     sync::atomic::Ordering::Relaxed,
     time::{Duration, Instant},
 };
-pub(crate) use window::OverlayWindow;
+pub(crate) use window::{Mouse as WheelMouse, OverlayWindow, WheelFocus};
 
 const LIMIT: usize = 8;
 const ROW: f32 = 39.;
