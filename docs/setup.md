@@ -15,15 +15,17 @@ Use **Ctrl** on Windows and Linux or **⌘** on macOS with **K** to jump, **F** 
 
 ## Saved sign-in
 
+Haven Native starts reconnecting to the last selected server as the window opens. The three steps show when it reads your saved sign-in, connects to Haven and loads your channels. Choose **Cancel** or press **Esc** to stop without forgetting the sign-in. If the connection stalls, choose **Reconnect** to try again.
+
 Each server gets a separate session in the system credential store (Windows Credential Manager, macOS Keychain or Linux Secret Service). Sign out or remove the server to forget the session. If the session expires or the credential store is unavailable, sign in manually. Haven Native saves neither your password nor an unlocked encryption key. After reopening, you may need to unlock **Encryption** in a private conversation.
 
 ## What’s new
 
-Haven opens **What’s new** once when you launch a newer version. Use **Next** or the left and right arrow keys to browse. Select a screenshot to enlarge it. **Esc** returns to the guide or closes it. In a call, **Share options** and **Open queue** take you to the relevant controls when available. Both shortcuts are hidden in Streamer Mode. Opening the guide never joins a call or starts capture.
+Haven opens **What’s new** once when you launch a newer version. Use **Next** or the left and right arrow keys to browse. Select a screenshot to enlarge it. **Esc** returns to the guide or closes it. **Game settings** takes you to [Haven Game Mode](calls.md#haven-game-mode). After you sign in, look for **Open DMs** and **Wheel settings** when available. Streamer Mode hides these shortcuts. Opening the guide never joins a call or starts capture.
 
 On a fresh install, or to revisit the guide, choose **Settings → Startup & updates → What’s new**. The screenshots and instructions are built into the app and work offline.
 
-<img src="whats-new.png" width="760" alt="The alpha.15 guide showing how to share sound from a single app during a call" />
+<img src="whats-new.png" width="760" alt="The alpha.16 guide showing where to find Haven Game Mode" />
 
 ## Start at login
 
@@ -39,6 +41,6 @@ Turn on **Settings → Startup & updates → Start at login** to open the normal
 
 Open **Settings → Startup & updates** in alpha.8 and later, **Settings → Updates** in alpha.5 through alpha.7 or **Updates** in alpha.2 through alpha.4. Enable **Include pre-releases** and choose **Check for updates**. If automatic downloads are off, choose **Download update**. Automatic checks contact GitHub at startup and every six hours.
 
-For older versions, [download the build for your system](../README.md#choose-a-build) and install it manually once. The updater skips builds with the same version number. If you have a development build of alpha.15, download the release directly.
+For older versions, [download the build for your system](../README.md#choose-a-build) and install it manually once. The updater skips builds with the same version number. If you have a development build of alpha.16, download the release directly.
 
 **Install and restart** verifies the signed manifest, version, platform, size and SHA-256 digest, then tests the new executable before replacing the old one. Finish any calls and save drafts before restarting. Use a writable app folder on macOS, the per-user installation or portable executable on Windows, or a writable binary on Linux. For managed Linux installations, download and install the new package from Releases.

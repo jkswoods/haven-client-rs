@@ -26,6 +26,16 @@ Use the pop-out button beside **Leave call** to pin the floating controls. Drag 
 
 The buffer holds at most 30 seconds of incoming call audio in memory on this device. It respects local participant volumes and mutes. It excludes your microphone, desktop audio and local sound previews.
 
+## Haven Game Mode
+
+Turn on **Settings → Call overlays → Haven Game Mode**. It’s off by default. During a call, switch to a game or any other window, minimise Haven or send it to the tray. The main window stops drawing chat and loading previews as soon as it loses focus. You can still see your microphone, camera and screen sharing status if the window is visible.
+
+![Game Mode with the microphone muted and a Return to Haven button](game-mode.png)
+
+Your call, microphone effects, push-to-talk, [soundboard wheel](soundboard.md), selected overlays and tray controls keep working. Active screen sharing and camera capture continue. Messages still arrive and your existing notification settings apply. Game Mode uses window focus and call state, so it works without checking which games are running.
+
+After two seconds away, Haven releases chat images from memory, stops the chat video player and closes client plugin workers. Caller photos in the overlay can switch to initials. Switch back to Haven or leave the call to resume. Your draft stays in place. Approved scripts start again and may lose temporary state. You may need to reopen a video. The [preview cache on disk](links.md#interactive-link-previews) stays intact.
+
 ## Join a large call
 
 Right-click **Join voice** and choose **Join with server relay** for this call. A supported Haven server can forward your mic and any video or game sound you share. This saves upstream bandwidth when several people are watching. Use a server you trust with these streams.

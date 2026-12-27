@@ -60,7 +60,7 @@ impl Personal {
             _ => "recent",
         }
     }
-    pub(super) fn pinned(&self, ch: &Value) -> bool {
+    pub(crate) fn pinned(&self, ch: &Value) -> bool {
         flag(ch, "is_dm") && self.pins.iter().any(|c| c == s(ch, "code"))
     }
     pub(super) fn apply(&self, channels: &[Value], groups: &mut [RoomGroup]) {

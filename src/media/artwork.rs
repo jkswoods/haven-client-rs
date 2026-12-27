@@ -156,6 +156,12 @@ impl Pool {
 }
 
 impl Cache {
+    pub(super) fn release(&self) {
+        if let Ok(mut pool) = self.0.lock() {
+            pool.items.clear();
+        }
+    }
+
     pub(super) fn park(&self, parked: bool) {
         if let Ok(mut pool) = self.0.lock() {
             pool.parked = parked;

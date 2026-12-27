@@ -28,6 +28,8 @@ Haven Native recognises links from eleven services. The title bar lets you refre
 
 **Freshness and storage**
 
+After Haven approves a Steam store link, you can open the store from the card straight away. When extra details are enabled, the price and screenshot gallery load separately from the review score. You can browse photos while reviews are still loading. On slower connections the card can show Haven’s description or cover first. A missing review score won’t hide a price or gallery that has already loaded.
+
 Cards keep their results in a bounded session cache across scrolling and reconnects. There is no periodic refresh. Hover over **Refresh preview** to see when Haven loaded a card. Click it to update that link, for example to check a price or PR status. After using the arrows on a gallery or Steam tag page, use **←** and **→** to keep browsing while the controls have focus.
 
 [Settings → Chat & privacy → Link previews](link-settings.png) shows how much space public preview images use. **Clear cache** removes saved images for all servers on this device. Open cards stay visible. The disk cache holds up to 64 MiB and 512 images, split by server and account. Images can be reused for up to seven days. A new sign-in checks Haven’s permissions again. This cache excludes message text, provider responses, attachments and private conversations.

@@ -133,10 +133,10 @@ jobs:
       - uses: ./.github/actions/check-setup
       - name: Check platform-specific builds
         run: cargo check --locked --all-targets --all-features
-      - name: Link native adapters and exercise call, alert and viewer controls
+      - name: Link native adapters and exercise call, alert, wheel and viewer controls
         run: >-
           cargo test --locked -- voice::screen:: notifications::alerts:: media_ui::video::
-          camera_and_screen_have_distinct game_track_follows
+          camera_and_screen_have_distinct game_track_follows game::window:: game::display:: sounds::overlay::
       - name: Decode and seek a silent MP4 with the platform media framework
         env:
           HAVEN_TEST_MOVIE: tests/fixtures/solid-red.mp4

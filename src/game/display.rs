@@ -1,5 +1,5 @@
-//! Geometry only. No game hooks, capture, accessibility permission, title
-//! matching or process history. The window must cover its monitor, including
+//! Detect games by geometry. No game hooks, capture, title matching or
+//! process history. The window must cover its monitor, including
 //! the taskbar, for full-screen mode. A maximised editor doesn't qualify.
 use crate::{
     eg,
@@ -34,17 +34,38 @@ pub(super) fn detect(pointer: &Pointer, focused: bool) -> Option<(Display, bool)
 
 /// Anchor the wheel to a full-screen game even if its cursor is on a
 /// different monitor. For windowed use, centre on the pointer's display.
-pub(crate) fn wheel_screen(pointer: &Pointer) -> Option<Screen> {
+pub(crate) fn wheel_screen(
+    pointer: &Pointer,
+    focus_game: bool,
+) -> Option<(Screen, super::WheelFocus)> {
     let mut screen = pointer.screen(true)?;
-    if let Some((display, true)) = front(pointer) {
+    #[cfg(target_os = "windows")]
+    let foreground = front_window();
+    #[cfg(target_os = "windows")]
+    let full = foreground.map(|(display, full, _)| (display, full));
+    #[cfg(not(target_os = "windows"))]
+    let full = front(pointer);
+    if let Some((display, true)) = full {
         screen.bounds = display.bounds;
         screen.scale = display.scale;
     }
-    Some(screen)
+    #[cfg(target_os = "windows")]
+    if let Some((_, true, window)) = foreground.filter(|_| focus_game) {
+        // Use the very same HWND whose geometry was checked above.
+        return Some((screen, super::window::windows::game_focus(window)));
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = focus_game;
+    Some((screen, super::WheelFocus::default()))
 }
 
 #[cfg(target_os = "windows")]
 fn front(_: &Pointer) -> Option<(Display, bool)> {
+    front_window().map(|(display, full, _)| (display, full))
+}
+
+#[cfg(target_os = "windows")]
+fn front_window() -> Option<(Display, bool, windows_sys::Win32::Foundation::HWND)> {
     use windows_sys::Win32::{
         Foundation::{POINT, RECT},
         Graphics::Gdi::{
@@ -68,7 +89,13 @@ fn front(_: &Pointer) -> Option<(Display, bool)> {
             return None;
         }
         let mut pid = 0;
-        if GetWindowThreadProcessId(window, &mut pid) == 0 || pid == std::process::id() {
+        if GetWindowThreadProcessId(window, &mut pid) == 0 {
+            return None;
+        }
+        // The held wheel covers a fullscreen game. Keep the caller list
+        // anchored and don't pop up the floating controls over the game.
+        let ours = pid == std::process::id();
+        if ours && !super::window::windows::is_game_wheel(window) {
             return None;
         }
         let mut class = [0u16; 64];
@@ -103,13 +130,14 @@ fn front(_: &Pointer) -> Option<(Display, bool)> {
             )
         };
         let content = bounds(rect).translate(eg::vec2(origin.x as f32, origin.y as f32));
-        let full = covers(content, bounds(info.rcMonitor));
+        let full = ours || covers(content, bounds(info.rcMonitor));
         Some((
             Display {
                 bounds: bounds(if full { info.rcMonitor } else { info.rcWork }),
                 scale: dpi as f32 / 96.,
             },
             full,
+            window,
         ))
     }
 }

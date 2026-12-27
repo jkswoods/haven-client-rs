@@ -825,9 +825,6 @@ impl App {
         chosen
     }
     pub fn profile_dialog(&mut self, ctx: &eg::Context, p: Palette) {
-        if self.profiles.new_dm && !self.guest() {
-            self.new_dm_dialog(ctx, p)
-        }
         let Some(u) = self.profiles.card.clone() else {
             return;
         };
@@ -1291,7 +1288,10 @@ impl App {
             }
         }
     }
-    fn new_dm_dialog(&mut self, ctx: &eg::Context, p: Palette) {
+    pub(crate) fn new_dm_dialog(&mut self, ctx: &eg::Context, p: Palette) -> Option<i64> {
+        if !self.profiles.new_dm || self.guest() {
+            return None;
+        }
         let mut chosen = None;
         let modal = eg::Modal::new("new-dm".into())
             .frame(w::panel(p))
@@ -1390,6 +1390,7 @@ impl App {
         if let Some(id) = chosen {
             self.start_dm(id)
         }
+        chosen
     }
 }
 #[cfg(test)]

@@ -61,6 +61,15 @@ impl Gallery {
         self.viewer = None;
         let case = self.cases[self.page].clone();
         match s(&case, "screen") {
+            "directs" => {
+                self.settings = Some(crate::desktop::Desktop::example_directs(ctx, p));
+                return;
+            }
+            "game-mode" => return,
+            "restore" => {
+                self.app.access = crate::access::Access::example_connecting();
+                return;
+            }
             "community" => {
                 if case["name"] == "viewer" {
                     self.viewer = Some(crate::voice::screen::Screens::example_viewer(ctx));
@@ -157,8 +166,8 @@ impl Gallery {
                         Data::Workshop(data)
                     })
                 }
-                Target::Steam(id) => {
-                    Game::parse(*id, &json("details"), &json("ratings")).map(Data::Game)
+                Target::Steam(id) if case["details"].is_string() => {
+                    Game::parse(*id, &json("details")).map(Data::Game)
                 }
                 Target::SteamTag(_) => {
                     api::TagGames::parse(s(&case, "tag").into(), &json("details"))
@@ -178,7 +187,20 @@ impl Gallery {
                 .map(Data::TikTok),
                 _ => None,
             };
-            if let Target::Spotify(item) = &target {
+            if let Target::Steam(id) = &target {
+                // Omit either fixture to render an in-flight store card.
+                if case["ratings"].is_string() {
+                    if let Some(rating) = api::GameReviews::parse(&json("ratings")) {
+                        self.insert(
+                            Key::Lookup(Query::GameReviews(*id)),
+                            Cached::Lookup(Arc::new(Data::GameReviews(rating))),
+                        );
+                    }
+                }
+                if !case["details"].is_string() {
+                    return self.artwork(ctx, &case);
+                }
+            } else if let Target::Spotify(item) = &target {
                 if case["tracks"].is_string() {
                     let ids = json("lookup");
                     let id = api::Album::resolve(&item.url(), &ids).expect("Album ID");
@@ -340,9 +362,24 @@ impl eframe::App for Gallery {
         let m = json!({"id":100+self.page,"user_id":12+self.page,"username":case["author"],"created_at":"2026-01-01 19:45:00",
             "content":format!("{}\n{}",s(case,"text"),s(case,"url"))});
         let width = case["width"].as_f64().unwrap_or(650.) as f32;
+        let margin = if matches!(s(case, "screen"), "directs" | "game-mode" | "restore") {
+            0
+        } else {
+            20
+        };
         eg::CentralPanel::default()
-            .frame(eg::Frame::new().fill(p.bg).inner_margin(20))
+            .frame(eg::Frame::new().fill(p.bg).inner_margin(margin))
             .show_inside(root, |ui| {
+                if case["screen"] == "restore" {
+                    self.app.signin(ui);
+                    self.bounds = ctx.content_rect().size();
+                    return;
+                }
+                if case["screen"] == "game-mode" {
+                    crate::desktop::example_game_mode(ui, p);
+                    self.bounds = ctx.content_rect().size();
+                    return;
+                }
                 if case["screen"] == "community" {
                     match s(case, "name") {
                         "listen" => crate::call_ui::listen::example(&ctx, p, self.started_at),
@@ -354,7 +391,11 @@ impl eframe::App for Gallery {
                     return;
                 }
                 if let Some(settings) = self.settings.as_mut() {
-                    settings.show_options(&ctx, p);
+                    if case["screen"] == "directs" {
+                        settings.draw_example_directs(ui, p);
+                    } else {
+                        settings.show_options(&ctx, p);
+                    }
                     self.bounds = ctx.content_rect().size();
                     return;
                 }
@@ -564,6 +605,7 @@ pub(crate) fn check_sources() {
     };
     let cases = [
         ("Steam", Query::Game(413150)),
+        ("Steam", Query::GameReviews(413150)),
         (
             "Steam Tags",
             Query::SteamTag(links::SteamTag::Name("english", "City Builder".into())),
@@ -602,14 +644,15 @@ pub(crate) fn check_sources() {
         if !only.is_empty() && !only.iter().any(|wanted| wanted.eq_ignore_ascii_case(name)) {
             continue;
         }
+        let started = Instant::now();
         let summary = match query.fetch() {
             Ok(Data::Game(g)) => format!(
-                "price={} score={} images={} originals={}",
+                "price={} images={} originals={}",
                 !g.price.is_empty(),
-                g.positive.is_some(),
                 g.gallery.len(),
                 g.originals.len()
             ),
+            Ok(Data::GameReviews(rating)) => format!("score={}", rating.positive.is_some()),
             Ok(Data::SteamTag(tag)) => format!(
                 "games={} covers={}",
                 tag.games.len(),
@@ -643,6 +686,9 @@ pub(crate) fn check_sources() {
             Ok(Data::Resolved(_)) => unreachable!(),
             Err(_) => "unavailable".into(),
         };
-        println!("{name} {summary}");
+        println!(
+            "{name} {summary} elapsed_ms={}",
+            started.elapsed().as_millis()
+        );
     }
 }

@@ -3,6 +3,11 @@
 use crate::widgets::EditMenu as _;
 mod backdrop;
 pub(crate) use backdrop::Backdrop;
+mod direct;
+mod game_mode;
+#[cfg(feature = "preview-examples")]
+pub(crate) use game_mode::example as example_game_mode;
+pub(crate) use game_mode::GameMode;
 mod history;
 use history::History;
 mod hosting;
@@ -165,6 +170,8 @@ pub struct Desktop {
     saved: Bookmarks,
     images: HashMap<String, eg::TextureHandle>,
     badge: eg::TextureHandle,
+    direct: Option<direct::Directory>,
+    game_since: Option<std::time::Instant>,
     history: History,
     jump: Jump,
     join: Join,
@@ -180,28 +187,51 @@ pub struct Desktop {
     hosting: hosting::Host,
 }
 impl Desktop {
-    pub fn new(badge: eg::TextureHandle) -> Self {
-        let news = news::Guide::on_launch(&configuration());
-        Self::with_bookmarks(badge, Bookmarks::load(), news)
+    /// Start only the selected server while the native window and graphics
+    /// context are being created. The first frame drains any early events.
+    pub fn prepare() -> impl FnOnce(eg::TextureHandle) -> Self {
+        let saved = Bookmarks::load();
+        let active = Self::open_selected(&saved);
+        move |badge| {
+            Self::build(
+                badge,
+                saved,
+                active,
+                news::Guide::on_launch(&configuration()),
+            )
+        }
     }
-    fn with_bookmarks(badge: eg::TextureHandle, saved: Bookmarks, news: news::Guide) -> Self {
-        let current = saved.current.clone();
+    fn open_selected(saved: &Bookmarks) -> App {
         let mut active = App {
-            host: current.clone(),
-            host_fixed: !current.is_empty(),
+            host: saved.current.clone(),
+            host_fixed: !saved.current.is_empty(),
             ..Default::default()
         };
         active.resume();
+        active
+    }
+    #[cfg(test)]
+    fn new(badge: eg::TextureHandle) -> Self {
+        Self::prepare()(badge)
+    }
+    #[cfg(any(test, feature = "preview-examples"))]
+    fn with_bookmarks(badge: eg::TextureHandle, saved: Bookmarks, news: news::Guide) -> Self {
+        let active = Self::open_selected(&saved);
+        Self::build(badge, saved, active, news)
+    }
+    fn build(badge: eg::TextureHandle, saved: Bookmarks, active: App, news: news::Guide) -> Self {
         Self {
             prefs: crate::preferences::Preferences::load(),
             prefs_error: false,
             preview_cache: Default::default(),
             active,
-            current,
+            current: saved.current.clone(),
             saved,
             badge,
             images: Default::default(),
             parked: Default::default(),
+            direct: None,
+            game_since: None,
             history: Default::default(),
             jump: Default::default(),
             join: Default::default(),
@@ -230,6 +260,11 @@ impl Desktop {
         }
     }
     fn switch(&mut self, host: String) {
+        self.direct = None;
+        self.switch_session(host);
+        self.active.open_server_rooms();
+    }
+    fn switch_session(&mut self, host: String) {
         if host == self.current {
             return;
         }
@@ -291,6 +326,7 @@ impl Desktop {
         }
     }
     fn remove(&mut self, host: &str) {
+        self.direct = None;
         self.saved.servers.retain(|s| s.origin != host);
         self.saved.clean();
         self.parked.remove(host);
@@ -308,6 +344,7 @@ impl Desktop {
             // drawn in the current pass. Don't present that frame.
             ctx.request_discard("Enable Streamer Mode");
             self.jump = Default::default();
+            self.direct = None;
             self.join = Default::default();
             self.forget = None;
             self.options.private();
@@ -326,7 +363,13 @@ impl Desktop {
             self.prefs_error = self.prefs.save().is_err();
         }
         self.apply_preferences(ctx);
+        self.sync_game_mode(ctx);
+        if self.direct.is_none() {
+            self.parked.retain(|_, a| !a.nav.defer_room || a.connected);
+        }
         self.active.feedback.focused = ctx.input(|i| i.focused)
+            && !self.active.game_mode.active()
+            && !self.browsing_directs()
             && ctx.memory(|m| m.top_modal_layer().is_none())
             && (!self.prefs.streamer || self.active.public_chat());
         self.active.pump(ctx);
@@ -409,6 +452,7 @@ impl Desktop {
                 {
                     self.toggle_jump()
                 }
+                self.direct_button(ui, p);
                 let (line, _) = ui.allocate_exact_size(eg::vec2(68., 6.), eg::Sense::hover());
                 ui.painter().hline(
                     (line.center().x - 15.)..=(line.center().x + 15.),
@@ -426,7 +470,7 @@ impl Desktop {
                             if !ui.is_rect_visible(rect) {
                                 continue;
                             }
-                            let current = self.current == server.origin;
+                            let current = self.direct.is_none() && self.current == server.origin;
                             let session = self.session(&server.origin);
                             let voice = session.is_some_and(|s| s.call.is_some());
                             let connected = session.is_some_and(|s| s.connected);
@@ -602,6 +646,7 @@ impl Desktop {
                 }
             });
             if let Some((forward, unread)) = cycle {
+                self.direct = None;
                 self.active.cycle_room(forward, unread);
             }
         }
@@ -1413,12 +1458,18 @@ impl eframe::App for Desktop {
             .update(ctx, call_owner, self.updates.installing(), unread);
         let p = self.active.colors();
         self.active.apply_colors(ctx, p);
-        self.bar(root, p);
-        self.audio_notice(root, p);
-        self.reminder_notice(root, p);
-        if !self.prefs.streamer {
-            self.incoming_call(root, p);
-            self.rail(root, p);
+        // A tray action or socket event can end the call during this frame.
+        let gaming = self.sync_game_mode(ctx);
+        if gaming {
+            self.game_mode_window(root, p);
+        } else {
+            self.bar(root, p);
+            self.audio_notice(root, p);
+            self.reminder_notice(root, p);
+            if !self.prefs.streamer {
+                self.incoming_call(root, p);
+                self.rail(root, p);
+            }
         }
         self.active.nav.other_voice = self.parked.values().any(|app| app.call.is_some());
         self.active.window_handle = crate::voice::screen::ui::parent(frame);
@@ -1437,15 +1488,17 @@ impl eframe::App for Desktop {
         {
             self.active.begin_screenshot(ctx);
         }
-        self.active.render(root);
-        self.muted_speech_notice(ctx, p);
-        if !self.prefs.streamer {
-            self.quick_switch(ctx, p);
-            self.server_dialog(ctx, p);
+        if !gaming {
+            self.workspace(root, p);
+            if !self.prefs.streamer {
+                self.quick_switch(ctx, p);
+                self.server_dialog(ctx, p);
+            }
+            self.settings(ctx, p);
+            self.show_release_guide(ctx, p);
         }
-        self.settings(ctx, p);
         self.active.art.end_frame();
-        self.show_release_guide(ctx, p);
+        self.muted_speech_notice(ctx, p);
         if self.prefs != self.active.prefs {
             self.apply_preferences(ctx);
             ctx.request_repaint();

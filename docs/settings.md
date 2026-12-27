@@ -9,6 +9,7 @@ Open the gear beside your name or press **Ctrl+,** (**⌘+,** on macOS). The lef
 <img src="settings.png" width="760" alt="Settings with a searchable left column, profile, current theme and account controls" />
 
 - **Personal** contains My account, Chat & privacy and Notifications. **Calls** covers Voice & audio and Call overlays. **This device** contains Shortcuts, Startup & updates and [Local hosting](hosting.md).
+- Search for **Game Mode** or open **Call overlays** to enable [Haven Game Mode](calls.md#haven-game-mode). It pauses chat rendering and previews while you’re in a call and using another window.
 - The group named after your server follows your current permissions. Someone who can only invite people sees **Invite links**. Moderators and administrators may also see [members](server-members.png), roles, media, AutoMod, integrations, audit logs and other server controls. Access and security, connectivity and server policies require the server’s administrator flag. Haven checks requests on the server.
 - Review pending settings before saving. If your permissions change, the client clears the affected controls and reloads your access. See [server administration](administration.md) for roles, channel management, moderation and integrations.
 

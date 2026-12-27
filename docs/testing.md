@@ -17,6 +17,14 @@ For direct Cargo commands, [prepare your shell](../CONTRIBUTING.md#prepare-the-s
 
 Use [`$haven-dialogs`](../.agents/skills/haven-dialogs/SKILL.md) in Codex for menus and modal forms. [Preview the dialogs](../CONTRIBUTING.md#preview-dialogs) with fictional data at two window sizes. For new interactions, [`$haven-animations`](../.agents/skills/haven-animations/SKILL.md) covers the shared native timings, accessibility and checks for stable message positions and idle rendering.
 
+## Check the Windows soundboard wheel
+
+Run `cargo test --locked -- game::window:: game::display:: sounds::overlay::` for simulated focus changes and mouse input. For a live check, leave [Soundboard → In game](soundboard.md#use-the-wheel-in-a-game) open for private practice. Use a borderless game's training area with a fixed point in view.
+
+1. Hold **Alt+Q** without moving, then release. Expect no sound. Repeat and point at a loaded slot. The highlight should follow your hand while the camera stays still. Release to hear the clip once and check that moving the mouse immediately turns the camera again.
+2. Return to the centre before releasing to cancel. Try a folder and a spare mouse button too. Switch apps while holding a selection. Release should neither play a clip nor pull you back to the game.
+3. If Windows leaves the game in focus, check that moving the camera selects nothing and **1–8** works with number keys enabled. Turn off **Give the wheel focus in games** and verify the game keeps focus. Restore your settings afterwards.
+
 ## Dependency checks
 
 The [dependency workflow](../.github/workflows/osv.yml) runs [Google’s official OSV-Scanner action](https://github.com/google/osv-scanner-action) on every pull request to `main`, push to `main`, manual build and release. A full scan catches existing and newly introduced advisories. Results on `main` also go to GitHub code scanning.
@@ -58,8 +66,8 @@ From the Haven Native repository, run `python3 dev.py fixture /path/to/test-chec
 | `channels` | Channel types, organisation and channel roles |
 | `admin` | Permission overrides, integrations, history import, moderation, a disconnected Ferry bridge and a temporary theme update and rollback |
 | `accounts` | Guest permissions, signup, invitation confirmation, recovery and deletion of a temporary user |
-| `calls` | Native WebRTC audio, effects, incoming calls, Listen Together and synthetic screens with up to three callers. No microphone, camera or display recording |
-| `interop` | Haven’s JavaScript encryption, DMs, groups, messages, uploads, themes, plugins, session restoration and drafts |
+| `calls` | Native WebRTC audio, two-way audio through Game Mode and back, effects, incoming calls, Listen Together and synthetic screens with up to three callers. No microphone, camera or display recording |
+| `interop` | Haven’s JavaScript encryption, DMs, groups, messages, uploads, themes, plugins, session restoration and drafts. The DM directory check starts a second disposable server with matching account names. |
 | `tools` | Server settings, live admin permissions, emoji, stickers, scheduled posts, composer actions and soundboard uploads |
 | `regression` | Profile shapes between two clients, decoding Haven’s soundboard without a playback device and triggering a clip from the owner’s simulated microphone only |
 

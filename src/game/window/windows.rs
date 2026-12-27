@@ -1,18 +1,26 @@
 //! Some Windows GL drivers present the transparent clear as opaque black.
 //! Keep the wheel's colour key and apply the same workaround to call windows.
-use super::{eg, OverlayWindow};
+use super::{
+    eg,
+    focus::{Desktop, Hold},
+    OverlayWindow, WheelFocus,
+};
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetWindowLongW, GetWindowThreadProcessId, SetLayeredWindowAttributes,
-    SetWindowLongW, SetWindowPos, GWL_EXSTYLE, LWA_COLORKEY, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_LAYERED,
+use windows_sys::Win32::{
+    Foundation::{HWND, RECT},
+    UI::WindowsAndMessaging::{
+        FindWindowExW, GetClipCursor, GetForegroundWindow, GetWindowLongW,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow,
+        SetLayeredWindowAttributes, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, LWA_COLORKEY,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_LAYERED,
+    },
 };
 
 // The wheel uses navy surfaces over the GL clear. The other two windows
 // can contain black avatars and custom themes, so key a separate backdrop.
 fn key(window: OverlayWindow) -> eg::Color32 {
     match window {
-        OverlayWindow::Wheel => eg::Color32::BLACK,
+        OverlayWindow::Wheel | OverlayWindow::GameWheel => eg::Color32::BLACK,
         OverlayWindow::Callers | OverlayWindow::Controls => eg::Color32::from_rgb(1, 0, 2),
     }
 }
@@ -39,24 +47,32 @@ pub(super) fn prepare(root: &eg::Ui, window: OverlayWindow, first: bool) {
     }
 }
 
-fn install(title: &str, color: eg::Color32) -> bool {
+fn owned_window(title: &str) -> Option<HWND> {
     let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
-    let key = u32::from_le_bytes([color.r(), color.g(), color.b(), 0]);
     let mut hwnd = null_mut();
-    // SAFETY: the title is NUL terminated. Search only top-level windows
-    // with that title. Never change another process's window or retain
-    // Win32's borrowed handle beyond this synchronous UI-thread call.
+    // SAFETY: the title is NUL terminated. Only accept a top-level
+    // window of this process, even if another app uses our title.
     unsafe {
         loop {
             hwnd = FindWindowExW(null_mut(), hwnd, null(), title.as_ptr());
             if hwnd.is_null() {
-                return false;
+                return None;
             }
             let mut pid = 0;
             if GetWindowThreadProcessId(hwnd, &mut pid) != 0 && pid == std::process::id() {
-                break;
+                return Some(hwnd);
             }
         }
+    }
+}
+
+fn install(title: &str, color: eg::Color32) -> bool {
+    let Some(hwnd) = owned_window(title) else {
+        return false;
+    };
+    let key = u32::from_le_bytes([color.r(), color.g(), color.b(), 0]);
+    // SAFETY: operate synchronously on our own UI thread's window only.
+    unsafe {
         // winit sets WS_EX_LAYERED for mouse passthrough. The controls need
         // layering without WS_EX_TRANSPARENT so their hit targets still work.
         let original = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
@@ -87,6 +103,87 @@ fn install(title: &str, color: eg::Color32) -> bool {
     }
 }
 
+pub(super) struct Windows;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Window {
+    id: isize,
+    process: u32,
+    thread: u32,
+}
+
+impl Window {
+    fn identify(hwnd: HWND) -> Option<Self> {
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut process = 0;
+        // SAFETY: the output is a live local. Invalid handles return zero.
+        let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut process) };
+        (thread != 0 && process != 0).then_some(Self {
+            id: hwnd as isize,
+            process,
+            thread,
+        })
+    }
+}
+
+impl Desktop for Windows {
+    type Window = Window;
+
+    fn foreground(&self) -> Option<Window> {
+        // SAFETY: GetForegroundWindow has no arguments or owned result.
+        Window::identify(unsafe { GetForegroundWindow() })
+    }
+
+    fn wheel(&self) -> Option<Window> {
+        Window::identify(owned_window(OverlayWindow::GameWheel.title())?)
+    }
+
+    fn usable(&self, window: Window) -> bool {
+        let hwnd = window.id as HWND;
+        // SAFETY: check the owner each time. Never unminimise a game.
+        Window::identify(hwnd) == Some(window)
+            && unsafe { IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 }
+    }
+
+    fn pointer_pinned(&self) -> bool {
+        // A game can leave a one-pixel clip at its crosshair during the
+        // handoff. Read it without moving the cursor or changing the clip.
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: GetClipCursor writes into the supplied local rectangle.
+        let valid = unsafe { GetClipCursor(&mut rect) != 0 };
+        valid
+            && (rect.right.saturating_sub(rect.left) <= 2
+                || rect.bottom.saturating_sub(rect.top) <= 2)
+    }
+
+    fn activate(&self, window: Window) {
+        // SAFETY: the UI thread has just validated this window. Ask once
+        // and check the actual foreground on the next sample. Do not force
+        // activation with synthetic input or change the game's cursor lock.
+        unsafe {
+            SetForegroundWindow(window.id as HWND);
+        }
+    }
+}
+
+pub(in crate::game) fn game_focus(hwnd: HWND) -> WheelFocus {
+    let hold = Window::identify(hwnd)
+        .filter(|w| w.process != std::process::id())
+        .map(|game| Hold::new(Windows, game));
+    WheelFocus { hold }
+}
+
+pub(in crate::game) fn is_game_wheel(hwnd: HWND) -> bool {
+    owned_window(OverlayWindow::GameWheel.title()) == Some(hwnd)
+}
+
 #[test]
 fn applies_the_key_to_a_hidden_window_and_preserves_hit_testing() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -95,6 +192,7 @@ fn applies_the_key_to_a_hidden_window_and_preserves_hit_testing() {
     };
     for role in [
         OverlayWindow::Wheel,
+        OverlayWindow::GameWheel,
         OverlayWindow::Callers,
         OverlayWindow::Controls,
     ] {
@@ -139,7 +237,7 @@ fn applies_the_key_to_a_hidden_window_and_preserves_hit_testing() {
         assert_eq!(flags, LWA_COLORKEY);
         assert_eq!(
             color,
-            if role == OverlayWindow::Wheel {
+            if matches!(role, OverlayWindow::Wheel | OverlayWindow::GameWheel) {
                 0
             } else {
                 0x020001

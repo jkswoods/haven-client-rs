@@ -22,6 +22,8 @@ fn fresh_installs_skip_the_guide_and_upgrades_show_it_once() {
     assert!(!launch("0.0.2-alpha.14"));
     assert!(launch("0.0.2-alpha.15"));
     assert!(!launch("0.0.2-alpha.15"));
+    assert!(launch("0.0.2-alpha.16"));
+    assert!(!launch("0.0.2-alpha.16"));
     assert!(launch("0.0.2"));
     assert!(!launch("0.0.2"));
 }
@@ -47,7 +49,7 @@ fn upgrades_from_before_the_marker_do_not_read_server_data() {
 #[test]
 fn every_highlight_has_a_valid_local_image_and_instructions() {
     assert_eq!(
-        VERSION, "0.0.2-alpha.15",
+        VERSION, "0.0.2-alpha.16",
         "review the What's new stories for this release"
     );
     for story in STORIES {
@@ -55,7 +57,8 @@ fn every_highlight_has_a_valid_local_image_and_instructions() {
         let [x, y, right, bottom] = story.focus;
         assert!(0. <= x && x < right && right <= 1.);
         assert!(0. <= y && y < bottom && bottom <= 1.);
-        let [top, end] = story.compact_y;
+        let [left, top, edge, end] = story.compact_focus;
+        assert!(x <= left && left < edge && edge <= right);
         assert!(y <= top && top < end && end <= bottom);
         let image = crate::media::decode(story.screenshot, 1400).unwrap();
         assert_eq!(image.len(), 1);
@@ -196,13 +199,13 @@ fn navigate_zoom_and_dismiss_in_both_window_sizes() {
         assert!(!f.guide.visible && f.guide.texture.is_none());
         assert_eq!(f.action, None);
         f.guide.open();
-        f.click("Share options");
-        assert_eq!(f.action, Some(Action::Share));
+        f.click("Game settings");
+        assert_eq!(f.action, Some(Action::Game));
         assert!(!f.guide.visible);
         f.guide.open();
         f.click("Next");
-        f.click("Open queue");
-        assert_eq!(f.action, Some(Action::Queue));
+        f.click("Open DMs");
+        assert_eq!(f.action, Some(Action::Direct));
         assert!(!f.guide.visible);
     }
 }
@@ -214,7 +217,7 @@ fn guide_respects_unavailable_settings_and_escape() {
     assert!(f.label(STORIES[0].heading).is_some());
     f.click(STORIES[1].tab);
     assert!(f.label(STORIES[1].heading).is_some());
-    assert!(f.label("Open queue").is_none());
+    assert!(f.label("Open DMs").is_none());
     f.key(eg::Key::Escape);
     assert!(!f.guide.visible);
 }

@@ -287,6 +287,9 @@ impl Tray {
         }
     }
 
+    pub(crate) fn hidden(&self) -> bool {
+        self.hidden
+    }
     pub fn show(&mut self, ctx: &eg::Context) {
         self.hidden = false;
         ctx.send_viewport_cmd(eg::ViewportCommand::Visible(true));

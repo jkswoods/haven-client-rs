@@ -133,6 +133,8 @@ Offer a short, guided microphone setup for each input device. Aim for about 30 s
 
 ## Haven Game Mode
 
+**First version in alpha.16** — [Haven Game Mode](calls.md#haven-game-mode) pauses the main chat view on focus loss during calls and releases media and plugin resources after a short delay. A separate voice process and hardware performance targets remain open.
+
 Stay in voice while playing a game with a smaller CPU, memory and GPU footprint. Keep call quality, mute, push-to-talk, selected overlays, the soundboard wheel and active voice processing available. Keep controls accessible from the tray or a connected button board.
 
 - Suspend chat rendering, animated media, background rich previews and unused plugins. Release image caches and restore the interface on demand without dropping the call.

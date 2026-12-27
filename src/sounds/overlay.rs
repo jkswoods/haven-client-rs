@@ -1,10 +1,13 @@
-//! A non-activating, click-through native viewport. A press belongs to one
-//! call (or a private rehearsal), one server session and one slot layout.
+//! A press belongs to one call (or a private rehearsal), one server session
+//! and one slot layout. Only a held game wheel can temporarily take focus.
 use super::{
     platform::{Binding, Gesture, Screen, Shortcuts},
     *,
 };
-use crate::{game::OverlayWindow, SessionId};
+use crate::{
+    game::{OverlayWindow, WheelFocus, WheelMouse},
+    SessionId,
+};
 
 #[derive(PartialEq, Eq, Clone)]
 struct Route {
@@ -13,6 +16,7 @@ struct Route {
     binding: Binding,
     revision: u64,
     numbers: bool,
+    game_focus: bool,
     size: u32,
 }
 impl Route {
@@ -46,6 +50,7 @@ impl Route {
             binding: b.prefs.shortcut.clone(),
             revision: b.revision,
             numbers: b.prefs.numbers,
+            game_focus: b.prefs.game_focus,
             size: b.prefs.size,
         })
     }
@@ -110,8 +115,24 @@ impl Aim {
         self.keyed = true;
         self.delta = eg::Vec2::ZERO;
     }
+
+    fn move_by(&mut self, movement: eg::Vec2) {
+        if self.keyed || !movement.is_finite() || movement == eg::Vec2::ZERO {
+            return;
+        }
+        // Cap travel at the rim so one large flick doesn't require a
+        // trip across the desk to get back to the centre to cancel.
+        let mut delta = self.delta + movement;
+        let rim = self.threshold / 0.39;
+        if delta.length() > rim {
+            delta = delta.normalized() * rim;
+        }
+        self.point(self.centre + delta);
+    }
 }
 struct Hud {
+    focus: WheelFocus,
+    mouse: WheelMouse,
     aim: Aim,
     page: Page,
     dwell: Option<(usize, Instant)>,
@@ -136,6 +157,8 @@ impl Hud {
         let top = eg::Pos2::ZERO + centre.to_vec2() / dpi - extent * 0.5;
         let aim = Aim::new(screen.pointer, centre, 214. * 0.39 * factor * dpi);
         Self {
+            focus: WheelFocus::default(),
+            mouse: WheelMouse::Absolute,
             aim,
             page: Page::default(),
             dwell: None,
@@ -150,12 +173,63 @@ impl Hud {
             toast: None,
         }
     }
+    fn sync_mouse(&mut self, state: WheelMouse, point: Option<eg::Pos2>) -> bool {
+        if state == WheelMouse::Cancel {
+            return false;
+        }
+        let changed = self.mouse != state;
+        self.mouse = state;
+        if !self.aim.keyed {
+            let position = if state == WheelMouse::Absolute {
+                let Some(pt) = point else { return false };
+                pt
+            } else {
+                self.aim.centre
+            };
+            // Focus changes and cursor unlocks can both restore a saved
+            // game menu position. Treat it as a new origin, never a choice.
+            if changed {
+                self.aim = Aim::new(position, self.aim.centre, self.aim.threshold);
+                self.dwell = None;
+            } else if state == WheelMouse::Absolute {
+                self.aim.point(position);
+            }
+        }
+        true
+    }
+
+    fn sample(&mut self, pointer: &platform::Pointer) -> bool {
+        let state = self.focus.poll();
+        let point = (!self.aim.keyed && state == WheelMouse::Absolute)
+            .then(|| pointer.location())
+            .flatten();
+        self.sync_mouse(state, point)
+    }
+
+    fn wheel_input(&mut self, ctx: &eg::Context, board: &mut Board) {
+        if self.toast.is_some() || ctx.current_pass_index() != 0 {
+            return;
+        }
+        // Consume the focused wheel's movement before checking the folder
+        // timer. A flick back to centre must cancel, even on the last frame.
+        if self.mouse == WheelMouse::Relative {
+            if let Some(delta) = ctx.input(|i| i.pointer.motion().filter(|_| i.focused)) {
+                self.aim.move_by(delta);
+            }
+        }
+        self.hover(board);
+    }
+
     fn navigate(&mut self, item: &Item, board: &mut Board, keyed: bool) {
         self.page.advance(item, board);
         board.set_game_sounds(self.page.sounds(board));
         // A wedge changes meaning when we enter a folder. Require a fresh
         // selection before release can ever broadcast the sound underneath.
-        let start = self.aim.centre + self.aim.delta;
+        let start = if self.mouse == WheelMouse::Relative {
+            self.aim.centre
+        } else {
+            self.aim.centre + self.aim.delta
+        };
         self.aim = Aim::new(start, self.aim.centre, self.aim.threshold);
         self.aim.keyed = keyed;
         self.dwell = None;
@@ -176,8 +250,7 @@ impl Hud {
             self.aim.key(n);
         }
     }
-    fn point(&mut self, pt: eg::Pos2, board: &mut Board) {
-        self.aim.point(pt);
+    fn hover(&mut self, board: &mut Board) {
         let Some(n) = self.aim.choice.filter(|_| !self.aim.keyed) else {
             self.dwell = None;
             return;
@@ -198,11 +271,15 @@ impl Hud {
     }
 
     fn note(&mut self, text: impl Into<String>, ok: bool) {
+        self.focus = WheelFocus::default();
         self.toast = Some((Instant::now(), text.into(), ok));
     }
-    fn draw(&mut self, ctx: &eg::Context, app: &App, private: bool) {
-        OverlayWindow::Wheel.show(ctx, Some(self.top), self.extent, |root| {
+    fn draw(&mut self, ctx: &eg::Context, app: &mut App, private: bool) {
+        let window = self.focus.window();
+        window.show(ctx, Some(self.top), self.extent, |root| {
             let ctx = &root.ctx().clone();
+            self.focus.show();
+            self.wheel_input(ctx, &mut app.board);
             if !self.drawn {
                 ctx.send_viewport_cmd(eg::ViewportCommand::OuterPosition(self.top));
             }
@@ -311,7 +388,7 @@ impl Hud {
                         live: true,
                         hover: self.aim.choice,
                         selected: None,
-                        pointer: Some(self.aim.delta),
+                        pointer: (self.mouse != WheelMouse::Waiting).then_some(self.aim.delta),
                         theme: p,
                     };
                     let t = crate::motion::progress(ctx, self.began, crate::motion::TAP);
@@ -322,7 +399,13 @@ impl Hud {
                         .and_then(Item::sound)
                         .and_then(|id| app.board.audio(id))
                         .is_some();
-                    let hint = if aim.choice.is_none() {
+                    let hint = if self.mouse == WheelMouse::Waiting && !aim.keyed {
+                        if self.numbers {
+                            "Game has the mouse    ·    Press 1–8 to choose"
+                        } else {
+                            "Game has the mouse    ·    Release to cancel"
+                        }
+                    } else if aim.choice.is_none() {
                         if self.page.nested() && self.numbers {
                             if items[COUNT - 2] == Some(Item::More) {
                                 "7 next page    ·    8 back    ·    Release to cancel"
@@ -359,7 +442,13 @@ impl Hud {
                     } else {
                         "Release to play    ·    Move back to centre to cancel"
                     };
-                    chip(249., i::KEYBOARD, hint, p.secondary);
+                    // Don't flash the keyboard fallback on a normal handoff.
+                    if self.mouse != WheelMouse::Waiting
+                        || aim.keyed
+                        || self.began.elapsed() >= Duration::from_millis(120)
+                    {
+                        chip(249., i::KEYBOARD, hint, p.secondary);
+                    }
                     self.drawn = true;
                 });
         });
@@ -544,8 +633,12 @@ impl Overlay {
         };
         let private = route.call.is_none();
         let blocked = !private && app.call.as_ref().is_none_or(|c| c.audio.silent());
-        if let Some(hud) = &mut self.hud {
+        if let Some(hud) = self.hud.as_mut().filter(|h| h.toast.is_none()) {
             hud.blocked |= blocked;
+            if !hud.sample(&keys.pointer) {
+                keys.release_numbers();
+                self.hud = None;
+            }
         }
         while let Some(action) = keys.next() {
             match action {
@@ -556,7 +649,9 @@ impl Overlay {
                     if !private && ctx.input(|i| i.focused) && ctx.egui_wants_keyboard_input() {
                         continue;
                     }
-                    let Some(screen) = crate::game::wheel_screen(&keys.pointer) else {
+                    let Some((screen, focus)) =
+                        crate::game::wheel_screen(&keys.pointer, route.game_focus)
+                    else {
                         app.board.shortcut_note =
                             "Couldn’t find the display under the pointer.".into();
                         continue;
@@ -572,6 +667,10 @@ impl Overlay {
                     );
                     hud.blocked = blocked;
                     hud.numbers_busy = route.numbers && !numbers;
+                    if focus.window() == OverlayWindow::GameWheel {
+                        hud.mouse = WheelMouse::Waiting;
+                    }
+                    hud.focus = focus;
                     self.hud = Some(hud);
                 }
                 Gesture::Choose(n) => {
@@ -595,10 +694,12 @@ impl Overlay {
                     let Some(h) = self.hud.as_mut().filter(|h| h.toast.is_none()) else {
                         continue;
                     };
-                    if let Some(pt) = keys.pointer.location() {
-                        h.aim.point(pt)
-                    }
-                    if !h.drawn
+                    // Sample before restoring the game, which can immediately
+                    // centre the cursor. Never hold focus into the toast.
+                    let active = h.sample(&keys.pointer);
+                    h.focus = WheelFocus::default();
+                    if !active
+                        || !h.drawn
                         || h.began.elapsed() > Duration::from_secs(9)
                         || h.aim.choice.is_none()
                     {
@@ -655,16 +756,11 @@ impl Overlay {
                     self.hud = None;
                     return;
                 }
-            } else {
-                if h.began.elapsed() > Duration::from_secs(9) {
-                    keys.release_numbers();
-                    self.hud = None;
-                    app.board.set_game_sounds([None; COUNT]);
-                    return;
-                }
-                if let Some(pt) = keys.pointer.location() {
-                    h.point(pt, &mut app.board)
-                }
+            } else if h.began.elapsed() > Duration::from_secs(9) {
+                keys.release_numbers();
+                self.hud = None;
+                app.board.set_game_sounds([None; COUNT]);
+                return;
             }
             h.draw(ctx, app, private);
         }
@@ -673,20 +769,162 @@ impl Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn a_folder_gesture_never_also_selects_the_sound_beneath_it() {
-        let centre = eg::pos2(960., 540.);
-        let mut hud = Hud::new(
+    impl Hud {
+        fn point(&mut self, pt: eg::Pos2, board: &mut Board) {
+            assert!(self.sync_mouse(WheelMouse::Absolute, Some(pt)));
+            self.hover(board);
+        }
+
+        fn motion_frame(
+            &mut self,
+            ctx: &eg::Context,
+            board: &mut Board,
+            focused: bool,
+            movement: eg::Vec2,
+        ) {
+            let input = eg::RawInput {
+                focused,
+                events: vec![eg::Event::MouseMoved(movement)],
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                self.wheel_input(ui.ctx(), board);
+                if ui.ctx().current_pass_index() == 0 {
+                    ui.ctx().request_discard("repeat the viewport pass");
+                }
+            });
+        }
+    }
+
+    fn full_screen_hud() -> Hud {
+        let bounds = eg::Rect::from_min_size(eg::Pos2::ZERO, eg::vec2(1920., 1080.));
+        Hud::new(
             Screen {
-                bounds: eg::Rect::from_center_size(centre, eg::vec2(1920., 1080.)),
-                pointer: centre,
+                bounds,
+                pointer: bounds.center(),
                 scale: 1.,
             },
             1.,
             100,
             true,
             true,
-        );
+        )
+    }
+
+    #[test]
+    fn game_motion_and_cursor_restoration_cannot_pick_a_clip() {
+        let mut hud = full_screen_hud();
+        let centre = hud.aim.centre;
+        let right = centre + eg::vec2(130., 0.);
+        let up = centre - eg::vec2(0., 142.);
+        for pt in [centre, right, centre, up] {
+            assert!(hud.sync_mouse(WheelMouse::Waiting, Some(pt)));
+            assert!(hud.aim.choice.is_none() && hud.dwell.is_none());
+        }
+        assert!(hud.sync_mouse(WheelMouse::Absolute, Some(right)));
+        assert!(hud.sync_mouse(WheelMouse::Absolute, Some(right)));
+        assert_eq!(hud.aim.choice, None);
+        assert!(hud.sync_mouse(WheelMouse::Absolute, Some(up)));
+        assert_eq!(hud.aim.choice, Some(0));
+        assert!(hud.sync_mouse(WheelMouse::Absolute, Some(centre)));
+        assert_eq!(hud.aim.choice, None);
+        assert!(hud.sync_mouse(WheelMouse::Absolute, Some(right)));
+        assert_eq!(hud.aim.choice, Some(2));
+        assert!(!hud.sync_mouse(WheelMouse::Cancel, Some(right)));
+        assert!(!hud.sync_mouse(WheelMouse::Absolute, None));
+    }
+
+    #[test]
+    fn a_pinned_cursor_uses_only_focused_wheel_movement_once_per_frame() {
+        let ctx = eg::Context::default();
+        let mut hud = full_screen_hud();
+        let mut board = Board::default();
+        let right = eg::vec2(118., 0.);
+        let centre = hud.aim.centre;
+        assert!(hud.sync_mouse(WheelMouse::Waiting, None));
+        hud.motion_frame(&ctx, &mut board, true, right);
+        assert_eq!(hud.aim.delta, eg::Vec2::ZERO);
+        assert!(hud.sync_mouse(WheelMouse::Relative, None));
+        hud.motion_frame(&ctx, &mut board, false, right);
+        assert_eq!(hud.aim.delta, eg::Vec2::ZERO);
+        hud.motion_frame(&ctx, &mut board, true, right);
+        assert_eq!(hud.aim.delta, right);
+        assert_eq!(hud.aim.choice, Some(2));
+        // Repeated reports of the locked screen position cannot cancel it.
+        assert!(hud.sync_mouse(WheelMouse::Relative, Some(centre)));
+        assert_eq!(hud.aim.choice, Some(2));
+        hud.motion_frame(&ctx, &mut board, true, -right);
+        assert_eq!(hud.aim.choice, None);
+        hud.motion_frame(&ctx, &mut board, true, eg::vec2(0., -3000.));
+        assert_eq!(hud.aim.choice, Some(0));
+        assert!(hud.aim.delta.length() <= 215.);
+        // The game finally lets go, restoring a cursor above another sound.
+        assert!(hud.sync_mouse(WheelMouse::Absolute, Some(centre + right)));
+        assert_eq!(hud.aim.choice, None);
+        hud.motion_frame(&ctx, &mut board, true, right);
+        assert_eq!(hud.aim.delta, eg::Vec2::ZERO);
+    }
+
+    #[test]
+    fn number_keys_work_without_mouse_focus_and_survive_a_late_handoff() {
+        let mut hud = full_screen_hud();
+        let mut board = Board::default();
+        assert!(hud.sync_mouse(WheelMouse::Waiting, None));
+        hud.choose(4, &mut board);
+        for state in [
+            WheelMouse::Waiting,
+            WheelMouse::Relative,
+            WheelMouse::Absolute,
+        ] {
+            assert!(hud.sync_mouse(state, None));
+            assert_eq!(hud.aim.choice, Some(4));
+        }
+        hud.choose(4, &mut board);
+        assert!(hud.sync_mouse(
+            WheelMouse::Absolute,
+            Some(hud.aim.centre + eg::vec2(130., 0.))
+        ));
+        assert_eq!(hud.aim.choice, None);
+        assert!(!hud.sync_mouse(WheelMouse::Cancel, None));
+    }
+
+    #[test]
+    fn existing_shortcuts_get_the_game_fix_and_opt_out_is_saved() {
+        let mut old: Settings =
+            serde_json::from_str(r#"{"enabled":true,"numbers":false}"#).unwrap();
+        assert!(old.enabled && old.game_focus && !old.numbers);
+        old.game_focus = false;
+        let restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(!restored.game_focus && restored.enabled);
+        assert!(!Settings::default().enabled);
+    }
+
+    #[test]
+    fn game_tab_offers_the_focus_preference_only_on_windows() {
+        use crate::widgets::dialog::harness::Dialog;
+        for size in [eg::vec2(520., 480.), eg::vec2(1024., 768.)] {
+            let mut app = App::default();
+            app.board.open_list();
+            app.board.tab = Tab::Game;
+            app.board.prefs.enabled = true;
+            let mut dialog = Dialog::new(app, size, App::show_board);
+            assert!(dialog.visible("Record shortcut"));
+            let label = "Give the wheel focus in games";
+            assert_eq!(dialog.visible(label), cfg!(target_os = "windows"));
+            if cfg!(target_os = "windows") {
+                dialog.click(label);
+                assert!(!dialog.item.board.prefs.game_focus);
+                assert!(dialog.item.board.dirty && dialog.item.board.prefs.enabled);
+                dialog.click(label);
+                assert!(dialog.item.board.prefs.game_focus);
+            }
+            dialog.click("Done");
+            assert!(!dialog.item.board.open);
+        }
+    }
+
+    fn board_with_folder() -> Board {
         let mut b = Board::default();
         b.list.push(Clip {
             name: "Cheers - Bell".into(),
@@ -694,6 +932,35 @@ mod tests {
             level: 1.,
         });
         b.first_eight();
+        b
+    }
+
+    #[test]
+    fn a_pinned_cursor_can_cancel_a_folder_at_the_dwell_deadline() {
+        let ctx = eg::Context::default();
+        let mut hud = full_screen_hud();
+        let mut b = board_with_folder();
+        let up = eg::vec2(0., -122.);
+        assert!(hud.sync_mouse(WheelMouse::Relative, None));
+        hud.motion_frame(&ctx, &mut b, true, up);
+        hud.dwell.as_mut().unwrap().1 -= Duration::from_secs(1);
+        hud.motion_frame(&ctx, &mut b, true, -up);
+        assert!(!hud.page.nested() && hud.dwell.is_none());
+
+        hud.motion_frame(&ctx, &mut b, true, up);
+        hud.dwell.as_mut().unwrap().1 -= Duration::from_secs(1);
+        hud.motion_frame(&ctx, &mut b, true, eg::Vec2::ZERO);
+        assert!(hud.page.nested());
+        assert_eq!(hud.aim.choice, None);
+        hud.motion_frame(&ctx, &mut b, true, up);
+        assert_eq!(hud.aim.choice, Some(0));
+    }
+
+    #[test]
+    fn a_folder_gesture_never_also_selects_the_sound_beneath_it() {
+        let mut hud = full_screen_hud();
+        let centre = hud.aim.centre;
+        let mut b = board_with_folder();
         let point = centre - eg::vec2(0., 122.);
         hud.point(point, &mut b);
         assert!(hud.dwell.is_some());

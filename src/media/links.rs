@@ -8,7 +8,7 @@ pub(super) mod api;
 pub(crate) mod maps;
 mod services;
 pub(crate) use api::{
-    Album, Data, Definition, Game, Repository, Social, SteamTag, Video, Workshop,
+    Album, Data, Definition, Game, GameReviews, Repository, Social, SteamTag, Video, Workshop,
 };
 pub(crate) use services::{workshop_url, Music, Post, ThreadLink, Twitch};
 
@@ -74,6 +74,7 @@ pub(crate) enum Target {
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum Query {
     Game(u32),
+    GameReviews(u32),
     SteamTag(SteamTag),
     Workshop(u64),
     Twitch(Twitch),

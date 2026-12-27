@@ -53,6 +53,7 @@ pub struct Manager {
     loading: BTreeSet<String>,
     loading_theme: Option<String>,
     scripts: BTreeMap<String, Process>,
+    sleeping: Option<BTreeSet<String>>,
     pub notice: String,
     pub draft: String,
     draft_source: String,
@@ -134,6 +135,23 @@ impl Manager {
     pub fn wheel(&self) -> bool {
         !self.prefs.hidden_wheel && !self.prefs.safe
     }
+    /// Only scripts own worker processes. The current theme, layout and
+    /// native soundboard stay live. Restore through the normal approval path.
+    pub(crate) fn pause_for_game(&mut self, paused: bool) {
+        if paused && self.sleeping.is_none() {
+            self.sleeping = Some(self.scripts.keys().cloned().collect());
+            self.scripts.clear();
+            self.invalidate();
+            self.snapshot = Value::Null;
+            self.dirty = true;
+        } else if !paused {
+            if let Some(keys) = self.sleeping.take() {
+                for key in keys {
+                    self.restore(&key);
+                }
+            }
+        }
+    }
     fn choose(&mut self, key: &str, restoring: bool) {
         let Some(item) = self.items.iter().find(|i| i.key == key) else {
             return;
@@ -207,6 +225,10 @@ impl Manager {
         if self.prefs.safe {
             return;
         }
+        if let Some(sleeping) = &mut self.sleeping {
+            sleeping.insert(key.to_owned());
+            return;
+        }
         if self.scripts.len() >= 8 {
             self.notice = "Disable another plugin first. Up to eight scripts can be active.".into();
             return;
@@ -223,10 +245,12 @@ impl Manager {
         match Process::start(first, self.wake.clone()) {
             Ok(proc) => {
                 self.scripts.insert(key.into(), proc);
-                self.prefs.enabled.insert(key.into(), hash);
+                if self.prefs.enabled.get(key) != Some(&hash) {
+                    self.prefs.enabled.insert(key.into(), hash);
+                    self.save();
+                }
                 self.dirty = true;
                 self.notice.clear();
-                self.save();
             }
             Err(err) => self.notice = err,
         }
@@ -390,6 +414,10 @@ fn shareable(m: &Value) -> bool {
 }
 impl App {
     pub fn extension_event(&mut self, event: &str, data: &Value) {
+        if self.game_mode.active() {
+            self.addons.dirty = true;
+            return;
+        }
         if !self.addons.enabled() {
             return;
         }
@@ -570,4 +598,46 @@ fn permissions_and_room_changes_drop_suggestions_and_hidden_forum_posts() {
     assert!(a.addons.draft.is_empty());
     assert!(a.addons.snapshot["channel"].is_null());
     assert!(a.addons.snapshot["messages"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn game_mode_discards_stale_scope_and_rechecks_script_approval_on_return() {
+    let key = "sample.plugin.js";
+    let mut m = Manager {
+        room: Some((1, "garden".into())),
+        snapshot: json!({"messages":[{"content":"Previous public room"}]}),
+        items: vec![Item {
+            key: key.into(),
+            file: key.into(),
+            name: "Sample".into(),
+            detail: String::new(),
+            author: String::new(),
+            kind: Kind::Script,
+            origin: Origin::Local,
+            source: Some("approved".into()),
+            preview: Palette::default(),
+            blocked: false,
+        }],
+        ..Default::default()
+    };
+    m.prefs.enabled.insert(key.into(), digest("approved"));
+    let old_scope = m.scope;
+    m.pause_for_game(true);
+    m.restore(key);
+    assert!(m.sleeping.as_ref().unwrap().contains(key));
+    assert!(m.scripts.is_empty() && m.room.is_none() && m.snapshot.is_null());
+    assert!(m.wheel() && m.dirty);
+    assert_ne!(m.scope, old_scope);
+    let scope = m.scope;
+    m.pause_for_game(true);
+    assert_eq!(scope, m.scope);
+    m.items[0].source = Some("changed".into());
+    m.pause_for_game(false);
+    assert!(m.sleeping.is_none() && m.scripts.is_empty());
+    assert!(!m.prefs.enabled.contains_key(key));
+    m.prefs.safe = true;
+    m.prefs.enabled.insert(key.into(), digest("changed"));
+    m.sleeping = Some(BTreeSet::from([key.into()]));
+    m.pause_for_game(false);
+    assert!(m.scripts.is_empty() && !m.wheel());
 }

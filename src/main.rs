@@ -126,6 +126,7 @@ struct App {
     applied: Option<theme::Palette>,
     token: String,
     call: Option<voice::Voice>,
+    game_mode: desktop::GameMode,
     devices: call_ui::CallSettings,
     identity: Value,
     host: String,
@@ -214,7 +215,11 @@ impl App {
         id
     }
     fn receive(&mut self, e: Event) {
+        if !self.check_restore(&e) {
+            return;
+        }
         match e {
+            Event::Connecting => self.access.connecting(),
             Event::Failure(reason) => self.failed(reason),
             Event::Rejected => self.auth_ended(),
             Event::Reply(id, value) => {
@@ -254,6 +259,8 @@ impl App {
                     self.status = "Enter your authentication code.".into();
                     self.rx = None;
                     self.tx = None;
+                } else if let Some(tx) = self.access.resume_commands() {
+                    self.tx = Some(tx);
                 } else {
                     let _ = std::fs::create_dir_all(configuration());
                     let _ = std::fs::write(configuration().join("server"), &self.host);
@@ -293,6 +300,31 @@ impl App {
             .frame(eg::Frame::new().fill(p.nav))
             .show_inside(root, |ui| {
                 let size = ui.available_size();
+                if let Some((label, step)) = self.access.progress() {
+                    // A saved sign-in needs neither the form nor its large
+                    // background texture. Keep Cancel stationary at every step.
+                    ui.add_space(((size.y - 136.) * 0.5).max(0.));
+                    ui.vertical_centered(|ui| {
+                        ui.label(theme::bold("H A V E N", 16.).color(p.accent));
+                        ui.add_space(10.);
+                        ui.label(theme::bold(lang.tr(label), 19.).color(p.text));
+                        ui.add_space(5.);
+                        let (bar, _) = ui.allocate_exact_size(eg::vec2(116., 4.), eg::Sense::hover());
+                        for i in 0..3 {
+                            let rect = eg::Rect::from_min_size(
+                                bar.min + eg::vec2(i as f32 * 40., 0.), eg::vec2(36., 4.));
+                            ui.painter().rect_filled(rect, 2, if i < step { p.accent } else { p.line });
+                        }
+                        ui.add_space(13.);
+                        if widgets::hand(ui.link(lang.tr("Cancel"))).clicked()
+                            || (ui.is_enabled() && ui.memory(|m| m.top_modal_layer().is_none())
+                                && ui.input_mut(|i| i.consume_key(eg::Modifiers::NONE, eg::Key::Escape)))
+                        {
+                            self.disconnect();
+                        }
+                    });
+                    return;
+                }
                 let art_width = if size.x > 720. { size.x - 458. } else { 0. };
                 let mut form = ui.max_rect();
                 if art_width > 0. {
@@ -522,7 +554,9 @@ impl App {
         self.check_role_choice(ctx);
         self.expire_messages(ctx);
         self.unlock_messages();
-        self.media.poll(ctx);
+        if !self.game_mode.active() {
+            self.media.poll(ctx);
+        }
         self.poll_listening(ctx);
         self.update_linked_activity();
         self.poll_avatar(ctx);
@@ -533,14 +567,15 @@ impl App {
         // Sockets and media wake the UI. Keep fast polling for calls and
         // local background work only, with a slow safety tick when idle.
         if self.connected || self.rx.is_some() {
-            let busy = self.call.is_some()
-                || self.board.working()
+            let busy = self.board.working()
                 || self.files.busy()
                 || self.dm.working()
                 || self.profiles.working()
                 || self.feedback.incoming().is_some();
             let ms = if busy {
                 90
+            } else if let Some(call) = &self.call {
+                self.game_mode.call_tick_ms(call)
             } else if self.outbox.needs_tick() || !self.connected {
                 1000
             } else {
@@ -550,7 +585,9 @@ impl App {
         }
         if self.connected {
             self.check_reminders(ctx);
-            self.sync_extensions();
+            if !self.game_mode.active() {
+                self.sync_extensions();
+            }
             self.poll_files();
             self.send_due(ctx, std::time::Instant::now());
             self.pump_board(ctx);
@@ -571,26 +608,31 @@ impl App {
             if !self.connected {
                 return;
             }
-            self.show_floating_dm(ctx, p);
-            self.addons.show(ctx);
-            self.show_board(ctx, p);
-            self.encryption_dialog(ctx, p);
-            self.profile_dialog(ctx, p);
-            self.lightbox(ctx, p);
-            self.show_picker(ctx, p);
-            self.composer_dialog(ctx, p);
-            self.screen_modal(ctx, p);
-            self.listening_dialog(ctx, p);
-            self.picture_dialog(ctx, p);
-            self.note_dialog(ctx, p);
-            self.clip_dialog(ctx, p);
-            self.inbox_dialog(ctx, p);
-            self.security_dialog(ctx, p);
-            self.warning_dialog(ctx, p);
+            self.session_windows(ctx, p);
         } else {
             self.signin(root);
             self.terms_dialog(ctx);
         }
+    }
+    fn session_windows(&mut self, ctx: &eg::Context, p: theme::Palette) -> Option<i64> {
+        self.show_floating_dm(ctx, p);
+        self.addons.show(ctx);
+        self.show_board(ctx, p);
+        self.encryption_dialog(ctx, p);
+        let chosen = self.new_dm_dialog(ctx, p);
+        self.profile_dialog(ctx, p);
+        self.lightbox(ctx, p);
+        self.show_picker(ctx, p);
+        self.composer_dialog(ctx, p);
+        self.screen_modal(ctx, p);
+        self.listening_dialog(ctx, p);
+        self.picture_dialog(ctx, p);
+        self.note_dialog(ctx, p);
+        self.clip_dialog(ctx, p);
+        self.inbox_dialog(ctx, p);
+        self.security_dialog(ctx, p);
+        self.warning_dialog(ctx, p);
+        chosen
     }
 }
 fn main() -> eframe::Result {
@@ -621,6 +663,7 @@ fn main() -> eframe::Result {
         // Match the Start menu shortcut before creating any windows.
         unsafe { haven_notices_identity() };
     }
+    let desktop = desktop::Desktop::prepare();
     eframe::run_native(
         "Haven Native",
         eframe::NativeOptions {
@@ -643,7 +686,7 @@ fn main() -> eframe::Result {
                 ),
             ..Default::default()
         },
-        Box::new(|cc| {
+        Box::new(move |cc| {
             theme::fonts(&cc.egui_ctx);
             emoji::preload(&cc.egui_ctx);
             theme::Palette::default().apply(&cc.egui_ctx);
@@ -661,7 +704,7 @@ fn main() -> eframe::Result {
                     .0,
                 Default::default(),
             );
-            Ok(Box::new(desktop::Desktop::new(badge)))
+            Ok(Box::new(desktop(badge)))
         }),
     )
 }

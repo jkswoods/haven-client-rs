@@ -12,7 +12,7 @@ use image::{AnimationDecoder, DynamicImage, ImageFormat, ImageReader};
 use links::{maps::Tile, Data, Query, Target};
 use serde_json::Value;
 use std::{
-    cell::RefCell,
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     io::Cursor,
     sync::{
@@ -282,6 +282,9 @@ impl Key {
     fn metadata(&self) -> bool {
         matches!(self, Self::Preview(_) | Self::Lookup(_))
     }
+    fn reviews(&self) -> bool {
+        matches!(self, Self::Lookup(Query::GameReviews(_)))
+    }
 }
 struct Job {
     key: Key,
@@ -294,6 +297,52 @@ enum Outcome {
     PreviewLimited(Duration),
     Lookup(Arc<Data>),
     Custom(Vec<(String, String)>),
+}
+type Completion = (Key, Result<Outcome>);
+type RunJob = dyn Fn(&Job) -> Result<Outcome> + Send + Sync;
+
+// Don't put a link behind a gallery of slow downloads, or an already
+// approved listing behind other links' Haven checks. Each metadata queue
+// starts on first use and has the same two slots as its in-flight limit.
+struct Workers {
+    lifetime: Arc<()>,
+    run: Arc<RunJob>,
+    wake: crate::connection::Wake,
+    result: SyncSender<Completion>,
+    previews: OnceCell<SyncSender<Job>>,
+    lookups: OnceCell<SyncSender<Job>>,
+}
+
+impl Workers {
+    fn start(&self, threads: usize, capacity: usize) -> SyncSender<Job> {
+        let (tx, rx) = mpsc::sync_channel::<Job>(capacity);
+        let rx = Arc::new(Mutex::new(rx));
+        for _ in 0..threads {
+            let rx = rx.clone();
+            let result = self.result.clone();
+            let run = self.run.clone();
+            let wake = self.wake.clone();
+            let lifetime = Arc::downgrade(&self.lifetime);
+            std::thread::spawn(move || loop {
+                let Ok(job) = ({
+                    let Ok(lock) = rx.lock() else { break };
+                    lock.recv()
+                }) else {
+                    break;
+                };
+                // Dropping the queue alone would still drain buffered jobs.
+                if lifetime.strong_count() == 0 {
+                    break;
+                }
+                let data = run(&job);
+                if result.send((job.key, data)).is_err() {
+                    break;
+                }
+                wake.request();
+            });
+        }
+        tx
+    }
 }
 struct Provider {
     scope: Option<disk::Scope>,
@@ -566,8 +615,11 @@ pub struct Media {
     wake: crate::connection::Wake,
     store: RefCell<HashMap<Key, Entry>>,
     preview_after: Option<Instant>,
+    workers: Option<Workers>,
+    paused: bool,
+    deferred_emoji: Cell<bool>,
     queued: Option<SyncSender<Job>>,
-    rx: Option<Receiver<(Key, Result<Outcome>)>>,
+    rx: Option<Receiver<Completion>>,
     pub emojis: Vec<(String, String)>,
     pub emoji_version: u64,
     pub(crate) attachment_epoch: u64,
@@ -605,6 +657,10 @@ impl Media {
         if matches!(self.residency,Residency::Leaving(at) if at<=now) {
             self.residency = Residency::Parked;
             self.artwork.park(true);
+            if let Some(workers) = &mut self.workers {
+                workers.previews.take();
+                workers.lookups.take();
+            }
             trim(self.store.get_mut(), PARKED_PIXELS, None);
         }
         if matches!(self.residency, Residency::Parked) {
@@ -617,6 +673,7 @@ impl Media {
         self.video = None;
         self.markup = Default::default();
         self.queued = None;
+        self.workers = None;
         self.rx = None;
         self.preview_after = None;
         self.store.get_mut().retain(|_, entry| {
@@ -626,11 +683,49 @@ impl Media {
             )
         });
     }
-    pub fn start(&mut self, host: String, token: String, identity: &Value) {
-        if self.queued.is_some() {
+    /// Stop background work without losing this sign-in's preview decisions,
+    /// rate limits or provider. No disk entries are removed.
+    pub(crate) fn pause_for_game(&mut self, paused: bool) {
+        if self.paused == paused {
             return;
         }
-        let provider = Arc::new(Provider {
+        self.paused = paused;
+        if paused {
+            self.video = None;
+            self.markup = Default::default();
+            if let Some(workers) = &mut self.workers {
+                workers.lifetime = Arc::new(());
+                workers.previews.take();
+                workers.lookups.take();
+            }
+            self.rx = None;
+            self.queued = None;
+            let store = self.store.get_mut();
+            if store
+                .get(&Key::Custom)
+                .is_some_and(|e| matches!(e.value, Cached::Pending(_)))
+            {
+                self.deferred_emoji.set(true);
+            }
+            store.retain(|_, entry| !matches!(entry.value, Cached::Movie(_) | Cached::Pending(_)));
+            self.artwork.release();
+        } else if let Some(workers) = &mut self.workers {
+            // Give the resumed view its own result channel. In-flight work
+            // from before the switch cannot replace a newer preview.
+            let (send, done) = mpsc::sync_channel(5);
+            workers.result = send;
+            self.queued = Some(workers.start(3, 32));
+            self.rx = Some(done);
+            if self.deferred_emoji.replace(false) {
+                self.reload_emoji();
+            }
+        }
+    }
+    pub fn start(&mut self, host: String, token: String, identity: &Value) {
+        if self.workers.is_some() {
+            return;
+        }
+        let provider = Provider {
             scope: identity["id"]
                 .as_i64()
                 .filter(|&id| id > 0)
@@ -639,38 +734,35 @@ impl Media {
             host,
             token,
             media: Mutex::new(None),
-        });
-        let (tx, rx) = mpsc::sync_channel::<Job>(32);
-        let (result, done) = mpsc::sync_channel(5);
-        let rx = Arc::new(Mutex::new(rx));
-        for _ in 0..3 {
-            let rx = rx.clone();
-            let result = result.clone();
-            let provider = provider.clone();
-            let wake = self.wake.clone();
-            std::thread::spawn(move || loop {
-                let Ok(job) = ({
-                    let Ok(lock) = rx.lock() else { break };
-                    lock.recv()
-                }) else {
-                    break;
-                };
-                let data = provider.run(&job);
-                if result.send((job.key, data)).is_err() {
-                    break;
-                }
-                wake.request();
-            });
-        }
-        self.queued = Some(tx);
-        self.rx = Some(done);
+        };
+        self.start_workers(move |job| provider.run(job));
         self.reload_emoji();
     }
+    fn start_workers(&mut self, run: impl Fn(&Job) -> Result<Outcome> + Send + Sync + 'static) {
+        let (result, done) = mpsc::sync_channel(5);
+        let workers = Workers {
+            lifetime: Arc::new(()),
+            run: Arc::new(run),
+            wake: self.wake.clone(),
+            result,
+            previews: OnceCell::new(),
+            lookups: OnceCell::new(),
+        };
+        if !self.paused {
+            self.queued = Some(workers.start(3, 32));
+            self.rx = Some(done);
+        }
+        self.workers = Some(workers);
+    }
     pub fn reload_emoji(&self) {
+        self.deferred_emoji.set(self.paused);
         self.store.borrow_mut().remove(&Key::Custom);
         self.queue(&Key::Custom, None);
     }
     fn queue(&self, key: &Key, cipher: Option<&Cipher>) {
+        if self.paused {
+            return;
+        }
         let mut store = self.store.borrow_mut();
         let now = Instant::now();
         let mut attempts = 0;
@@ -702,7 +794,7 @@ impl Media {
         // whole conversation of previews when scrolling or panning a map.
         let thumb = matches!(key, Key::Thumbnail(..));
         if preview || thumb || matches!(key, Key::Lookup(_) | Key::Tile(_)) {
-            let active = store
+            let mut active = store
                 .iter()
                 .filter(|(k, v)| {
                     let same_kind = if thumb {
@@ -716,13 +808,21 @@ impl Media {
                         && matches!(v.value, Cached::Pending(_))
                         && v.created.elapsed() <= Duration::from_secs(90)
                 })
-                .take(2)
-                .count();
-            if active == 2 {
-                return;
+                .take(2);
+            // Keep at least one provider slot available for a listing when
+            // multiple Steam cards are waiting on the same slow review API.
+            if let Some((first, _)) = active.next() {
+                if active.next().is_some() || key.reviews() && first.reviews() {
+                    return;
+                }
             }
         }
-        if self.queued.as_ref().is_some_and(|tx| {
+        let queue = match (&self.workers, key) {
+            (Some(w), Key::Preview(_)) => Some(w.previews.get_or_init(|| w.start(2, 2))),
+            (Some(w), Key::Lookup(_)) => Some(w.lookups.get_or_init(|| w.start(2, 2))),
+            _ => self.queued.as_ref(),
+        };
+        if queue.is_some_and(|tx| {
             tx.try_send(Job {
                 key: key.clone(),
                 cipher: cipher.cloned(),
@@ -1000,6 +1100,9 @@ impl Media {
             }
         }
         match target {
+            Target::Steam(id) => {
+                invalidate(Query::GameReviews(id));
+            }
             Target::Github(repo) if repo.thread.is_none() => {
                 invalidate(Query::Readme(repo.slug));
             }

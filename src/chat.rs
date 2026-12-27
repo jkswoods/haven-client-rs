@@ -1,6 +1,10 @@
 mod rotation;
 use crate::{flag, s, App};
 use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashMap},
+    time::Instant,
+};
 /// A hidden parent makes its children private too. Fail closed while the
 /// channel list is incomplete or if the server sends a cyclic hierarchy.
 pub(crate) fn public_channel(room: &Value, channels: &[Value]) -> bool {
@@ -39,10 +43,36 @@ pub(crate) fn restricted(ch: &Value) -> bool {
         .iter()
         .any(|key| flag(ch, key))
 }
-use std::{
-    collections::{BTreeMap, HashMap},
-    time::Instant,
-};
+
+/// Only a server-provided, one-to-one room is a contact. A group can have
+/// dm_target set to one of its members, and a self-DM points back at us.
+pub(crate) fn direct_peer(ch: &Value, own: i64) -> Option<i64> {
+    if !flag(ch, "is_dm")
+        || flag(ch, "is_group")
+        || flag(ch, "is_self_dm")
+        || s(ch, "code").is_empty()
+        || ch["id"].as_i64()? <= 0
+    {
+        return None;
+    }
+    ch["dm_target"]["id"]
+        .as_i64()
+        .filter(|id| *id > 0 && *id != own)
+}
+
+#[derive(Default)]
+pub(crate) struct Unread {
+    total: u64,
+    pub direct: u64,
+    pub contacts: Vec<usize>,
+}
+
+/// Present only while the desktop draws a chat from Direct Messages.
+pub(crate) struct DirectView {
+    pub server: String,
+    pub compact: bool,
+}
+
 #[derive(Default)]
 pub struct State {
     pub motion: crate::motion::Chat,
@@ -54,6 +84,9 @@ pub struct State {
     pub selected: u8,
     pub members: Option<bool>,
     pub member_drawer: bool,
+    pub direct: Option<DirectView>,
+    /// A saved sign-in opened from the DM directory has no foreground room.
+    pub defer_room: bool,
     pub narrow: bool,
     pub settings: bool,
     pub manage: bool,
@@ -64,7 +97,7 @@ pub struct State {
     pub live_in_channel: std::collections::BTreeSet<i64>,
     pub reveal_room: bool,
     pub rooms: crate::rooms::RoomIndex,
-    pub unread_total: std::cell::OnceCell<u64>,
+    pub unread_total: std::cell::OnceCell<Unread>,
     pub find: bool,
     pub search_ui: crate::rooms::Search,
     pub focus_find: bool,
@@ -152,6 +185,9 @@ impl App {
         if self.retry.is_some() {
             self.status = "Reconnect to switch channels.".into();
             return;
+        }
+        if std::mem::take(&mut self.nav.defer_room) {
+            self.request_voice_roster();
         }
         self.groups.close();
         self.bots = Default::default();
@@ -304,11 +340,22 @@ impl App {
     }
 
     pub(crate) fn unread_total(&self) -> u64 {
-        *self.nav.unread_total.get_or_init(|| {
-            self.channels
-                .iter()
-                .filter_map(|c| c["unreadCount"].as_u64())
-                .fold(0u64, u64::saturating_add)
+        self.unread().total
+    }
+    pub(crate) fn unread(&self) -> &Unread {
+        // Share the server badge's scan and all of its invalidation paths.
+        self.nav.unread_total.get_or_init(|| {
+            let mut counts = Unread::default();
+            let own = self.identity["id"].as_i64().unwrap_or_default();
+            for (index, room) in self.channels.iter().enumerate() {
+                let n = room["unreadCount"].as_u64().unwrap_or_default();
+                counts.total = counts.total.saturating_add(n);
+                if direct_peer(room, own).is_some() {
+                    counts.direct = counts.direct.saturating_add(n);
+                    counts.contacts.push(index);
+                }
+            }
+            counts
         })
     }
     fn note_unread(&mut self, code: &Value) {
@@ -317,6 +364,30 @@ impl App {
             self.nav.unread_total.take();
         }
     }
+    fn first_room(&self) -> Option<&Value> {
+        self.channels
+            .iter()
+            .find(|c| !flag(c, "is_dm") && !flag(c, "is_nsfw"))
+            .or_else(|| self.channels.first())
+    }
+
+    pub(crate) fn open_server_rooms(&mut self) {
+        if self.nav.defer_room && self.connected && self.retry.is_none() {
+            if let Some(room) = self.first_room().cloned() {
+                self.select(room);
+            }
+        }
+        // If still signing in, let the incoming list select the usual room.
+        self.nav.defer_room = false;
+    }
+
+    fn request_voice_roster(&self) {
+        // Haven sends one voice-count-update with names per occupied, visible room.
+        if self.channels.iter().any(voice_available) {
+            self.emit("get-voice-counts", json!({}));
+        }
+    }
+
     fn joined(&mut self, data: &Value, restored: bool) {
         let mut rooms = data.as_array().cloned().unwrap_or_default();
         if self.guest() {
@@ -332,6 +403,12 @@ impl App {
         }
         self.nav.rooms = Default::default();
         self.nav.unread_total.take();
+        if self.nav.defer_room {
+            // Do not open the first room, request its history or mark anything
+            // as read just because a member is browsing other servers' DMs.
+            self.nav.pending.clear();
+            return;
+        }
         if restored
             || !self
                 .channels
@@ -341,10 +418,7 @@ impl App {
             self.nav.live_in_channel.clear();
         }
         // A fresh list replaces the sidebar, including on reconnect and after role changes.
-        // Haven sends one voice-count-update with names per occupied, visible room.
-        if self.channels.iter().any(voice_available) {
-            self.emit("get-voice-counts", json!({}));
-        }
+        self.request_voice_roster();
         let current = if self.nav.pending.is_empty() {
             s(&self.active, "code")
         } else {
@@ -354,12 +428,7 @@ impl App {
             .channels
             .iter()
             .find(|c| s(c, "code") == current)
-            .or_else(|| {
-                self.channels
-                    .iter()
-                    .find(|c| !flag(c, "is_dm") && !flag(c, "is_nsfw"))
-            })
-            .or_else(|| self.channels.first())
+            .or_else(|| self.first_room())
             .cloned()
             .unwrap_or_default();
         self.nav.pending.clear();
