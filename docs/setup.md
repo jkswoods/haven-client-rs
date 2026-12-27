@@ -15,6 +15,8 @@ Use **Ctrl** on Windows and Linux or **⌘** on macOS with **K** to jump, **F** 
 
 ## Saved sign-in
 
+Haven Native starts reconnecting to the last selected server as the window opens. The three steps show when it reads your saved sign-in, connects to Haven and loads your channels. Choose **Cancel** or press **Esc** to stop without forgetting the sign-in. If the connection stalls, choose **Reconnect** to try again.
+
 Each server gets a separate session in the system credential store (Windows Credential Manager, macOS Keychain or Linux Secret Service). Sign out or remove the server to forget the session. If the session expires or the credential store is unavailable, sign in manually. Haven Native saves neither your password nor an unlocked encryption key. After reopening, you may need to unlock **Encryption** in a private conversation.
 
 ## What’s new

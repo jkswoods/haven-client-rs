@@ -214,7 +214,11 @@ impl App {
         id
     }
     fn receive(&mut self, e: Event) {
+        if !self.check_restore(&e) {
+            return;
+        }
         match e {
+            Event::Connecting => self.access.connecting(),
             Event::Failure(reason) => self.failed(reason),
             Event::Rejected => self.auth_ended(),
             Event::Reply(id, value) => {
@@ -254,6 +258,8 @@ impl App {
                     self.status = "Enter your authentication code.".into();
                     self.rx = None;
                     self.tx = None;
+                } else if let Some(tx) = self.access.resume_commands() {
+                    self.tx = Some(tx);
                 } else {
                     let _ = std::fs::create_dir_all(configuration());
                     let _ = std::fs::write(configuration().join("server"), &self.host);
@@ -293,6 +299,31 @@ impl App {
             .frame(eg::Frame::new().fill(p.nav))
             .show_inside(root, |ui| {
                 let size = ui.available_size();
+                if let Some((label, step)) = self.access.progress() {
+                    // A saved sign-in needs neither the form nor its large
+                    // background texture. Keep Cancel stationary at every step.
+                    ui.add_space(((size.y - 136.) * 0.5).max(0.));
+                    ui.vertical_centered(|ui| {
+                        ui.label(theme::bold("H A V E N", 16.).color(p.accent));
+                        ui.add_space(10.);
+                        ui.label(theme::bold(lang.tr(label), 19.).color(p.text));
+                        ui.add_space(5.);
+                        let (bar, _) = ui.allocate_exact_size(eg::vec2(116., 4.), eg::Sense::hover());
+                        for i in 0..3 {
+                            let rect = eg::Rect::from_min_size(
+                                bar.min + eg::vec2(i as f32 * 40., 0.), eg::vec2(36., 4.));
+                            ui.painter().rect_filled(rect, 2, if i < step { p.accent } else { p.line });
+                        }
+                        ui.add_space(13.);
+                        if widgets::hand(ui.link(lang.tr("Cancel"))).clicked()
+                            || (ui.is_enabled() && ui.memory(|m| m.top_modal_layer().is_none())
+                                && ui.input_mut(|i| i.consume_key(eg::Modifiers::NONE, eg::Key::Escape)))
+                        {
+                            self.disconnect();
+                        }
+                    });
+                    return;
+                }
                 let art_width = if size.x > 720. { size.x - 458. } else { 0. };
                 let mut form = ui.max_rect();
                 if art_width > 0. {
@@ -621,6 +652,7 @@ fn main() -> eframe::Result {
         // Match the Start menu shortcut before creating any windows.
         unsafe { haven_notices_identity() };
     }
+    let desktop = desktop::Desktop::prepare();
     eframe::run_native(
         "Haven Native",
         eframe::NativeOptions {
@@ -643,7 +675,7 @@ fn main() -> eframe::Result {
                 ),
             ..Default::default()
         },
-        Box::new(|cc| {
+        Box::new(move |cc| {
             theme::fonts(&cc.egui_ctx);
             emoji::preload(&cc.egui_ctx);
             theme::Palette::default().apply(&cc.egui_ctx);
@@ -661,7 +693,7 @@ fn main() -> eframe::Result {
                     .0,
                 Default::default(),
             );
-            Ok(Box::new(desktop::Desktop::new(badge)))
+            Ok(Box::new(desktop(badge)))
         }),
     )
 }

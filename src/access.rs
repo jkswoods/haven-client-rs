@@ -9,7 +9,7 @@ use std::{
     fs,
     path::PathBuf,
     sync::mpsc::{self, Receiver},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -234,29 +234,74 @@ pub(crate) fn verify(host: &str, token: &str, username: &str) -> Result<Value, V
     Ok(info)
 }
 
-fn validate(host: &str, slot: &Slot) -> Result<Value, &'static str> {
-    let mut saved = slot.load(host)?;
-    let info = match verify(host, &saved.token, &saved.username) {
-        Ok(info) if slot.current() => info,
-        Err(VerificationError::Unavailable(message)) => return Err(message),
-        _ => {
-            slot.clone().remove()?;
+// A server may omit a field on an older version, but a field it supplies must
+// always refer to the same member. Guest logins are never persisted.
+fn conflicts(info: &Value, id: i64, username: &str) -> bool {
+    info.get("id").is_some_and(|v| v != id)
+        || info.get("username").is_some_and(|v| v != username)
+        || flag(info, "isGuest")
+        || flag(info, "is_guest")
+}
+
+/// The socket authenticates the token and normally sends session-info before
+/// anything else. Match that live identity against the vault before releasing
+/// any packets to the app. Older servers can send the channel list first.
+pub(crate) struct Restore<'a> {
+    host: &'a str,
+    slot: &'a Slot,
+    saved: &'a Session,
+}
+
+impl Restore<'_> {
+    pub(crate) fn current(&self) -> Result<(), &'static str> {
+        self.slot.current().then_some(()).ok_or(EXPIRED)
+    }
+
+    pub(crate) fn confirm(&self, token: &mut String, first: &Value) -> Result<Value, &'static str> {
+        self.current()?;
+        let saved = self.saved;
+        let live = (first[0] == "session-info").then(|| &first[1]);
+        if live.is_some_and(|info| conflicts(info, saved.id, &saved.username)) {
+            self.slot.clone().remove()?;
             return Err(EXPIRED);
         }
-    };
-    let mut auth = json!({"user":{"id":saved.id,"username":saved.username,
-        "displayName":info["displayName"],"avatar":info["avatar"],
-        "avatarShape":info.get("avatarShape").filter(|v|v.is_string()).unwrap_or(&info["avatar_shape"]),
-        "status":info["status"],"statusText":info["statusText"],
-        "e2ePassphrase":saved.separate_dm_key,"isAdmin":saved.admin}});
-    auth["token"] = Value::String(std::mem::take(&mut saved.token));
-    Ok(auth)
+        let fallback;
+        let info = match live {
+            Some(info) if info.get("id").is_some() && info.get("username").is_some() => info,
+            _ => {
+                fallback = match verify(self.host, token, &saved.username) {
+                    Ok(value) if !conflicts(&value, saved.id, &saved.username) => value,
+                    Err(VerificationError::Unavailable(message)) => return Err(message),
+                    _ => {
+                        self.slot.clone().remove()?;
+                        return Err(EXPIRED);
+                    }
+                };
+                self.current()?;
+                &fallback
+            }
+        };
+        // Only a live session-info packet can grant privileges.
+        let mut auth = json!({"user":{"id":saved.id,"username":saved.username,
+            "displayName":info["displayName"],"avatar":info["avatar"],
+            "avatarShape":info.get("avatarShape").filter(|v|v.is_string()).unwrap_or(&info["avatar_shape"]),
+            "status":info["status"],"statusText":info["statusText"],
+            "e2ePassphrase":saved.separate_dm_key}});
+        auth["token"] = Value::String(std::mem::take(token));
+        Ok(auth)
+    }
+}
+
+enum Phase {
+    Unlocking(protocol::CommandSender),
+    Connecting(Instant, protocol::CommandSender),
+    Channels(Instant),
 }
 
 pub struct Access {
     pub remember: bool,
     pub saved: bool,
-    resuming: bool,
+    resuming: Option<Phase>,
     bound: Option<Slot>,
     writing: Option<Receiver<Result<(), &'static str>>>,
 }
@@ -265,13 +310,32 @@ impl Default for Access {
         Self {
             remember: true,
             saved: false,
-            resuming: false,
+            resuming: None,
             bound: None,
             writing: None,
         }
     }
 }
 impl Access {
+    pub(crate) fn progress(&self) -> Option<(&'static str, usize)> {
+        Some(match self.resuming.as_ref()? {
+            Phase::Unlocking(_) => ("Reading saved sign-in…", 1),
+            Phase::Connecting(..) => ("Connecting to Haven…", 2),
+            Phase::Channels(_) => ("Loading channels…", 3),
+        })
+    }
+    pub(crate) fn connecting(&mut self) {
+        if let Some(Phase::Unlocking(tx)) = &self.resuming {
+            self.resuming = Some(Phase::Connecting(Instant::now(), tx.clone()));
+        }
+    }
+    pub(crate) fn resume_commands(&mut self) -> Option<protocol::CommandSender> {
+        let Some(Phase::Connecting(_, tx)) = self.resuming.take() else {
+            return None;
+        };
+        self.resuming = Some(Phase::Channels(Instant::now()));
+        Some(tx)
+    }
     pub fn revoke(&mut self) -> Result<(), &'static str> {
         if let Some(slot) = self.bound.take() {
             slot.remove()?;
@@ -286,6 +350,38 @@ impl Access {
     }
 }
 impl App {
+    /// A saved entry can be replaced while a response waits for the first
+    /// frame. A server that sent channels first can also send its identity late.
+    pub(crate) fn check_restore(&mut self, event: &Event) -> bool {
+        let Some(slot) = &self.access.bound else {
+            return true;
+        };
+        if self.access.resuming.is_some() {
+            let channels = match event {
+                Event::Packet(v) if v[0] == "channels-list" => Some(&v[1]),
+                _ => None,
+            };
+            if (matches!(event, Event::Login(_)) || channels.is_some()) && !slot.current() {
+                self.failed(EXPIRED.into());
+                return false;
+            }
+            if channels.is_some_and(|data| !data.is_array()) {
+                self.failed("Haven couldn’t load your channels. Try reconnecting.".into());
+                return false;
+            }
+        }
+        if let Event::Packet(v) = event {
+            if v[0] == "session-info"
+                && self.identity["id"]
+                    .as_i64()
+                    .is_some_and(|id| conflicts(&v[1], id, &self.user))
+            {
+                self.auth_ended();
+                return false;
+            }
+        }
+        true
+    }
     pub fn resume(&mut self) {
         if self.connected || self.rx.is_some() || !self.host_fixed || self.host.is_empty() {
             return;
@@ -295,24 +391,32 @@ impl App {
             return;
         };
         self.access.saved = true;
-        self.access.resuming = true;
         self.access.bound = Some(slot.clone());
         let wake = self.wake.clone();
         let host = self.host.clone();
         let (send, rx) = mpsc::channel();
         let (tx, recv) = protocol::commands();
-        self.tx = Some(tx);
+        // No command may leave the UI until live identity has been confirmed.
+        self.access.resuming = Some(Phase::Unlocking(tx));
         self.rx = Some(rx);
-        self.status = "Restoring your session…".into();
+        self.status.clear();
         std::thread::spawn(move || {
-            let result = validate(&host, &slot).map_err(String::from).and_then(|v| {
-                let token = s(&v, "token").to_string();
-                if send.send(Event::Login(v)).is_err() {
-                    return Ok(());
-                }
-                wake.request();
-                protocol::session_ui(&host, token, send.clone(), recv, &wake)
-            });
+            let result = slot
+                .load(&host)
+                .map_err(String::from)
+                .and_then(|mut saved| {
+                    if recv.is_closed() || send.send(Event::Connecting).is_err() {
+                        return Ok(());
+                    }
+                    wake.request();
+                    let token = std::mem::take(&mut saved.token);
+                    let restore = Restore {
+                        host: &host,
+                        slot: &slot,
+                        saved: &saved,
+                    };
+                    protocol::session_with(&host, token, send.clone(), recv, &wake, Some(restore))
+                });
             if let Err(e) = result {
                 let _ = send.send(Event::Failure(e));
                 wake.request();
@@ -323,8 +427,7 @@ impl App {
         if self.guest() {
             return;
         }
-        if self.access.resuming {
-            self.access.resuming = false;
+        if self.access.resuming.take().is_some() {
             return;
         }
         if !self.access.remember {
@@ -349,6 +452,14 @@ impl App {
         });
     }
     pub fn poll_session(&mut self, ctx: &crate::eg::Context) {
+        // An OS unlock prompt may legitimately take time. Bound each network
+        // stage separately, even if a stalled server keeps sending pings.
+        if let Some(Phase::Connecting(start, _) | Phase::Channels(start)) = &self.access.resuming {
+            if start.elapsed() >= Duration::from_secs(30) {
+                self.failed("This server is taking too long. Try reconnecting.".into());
+                return;
+            }
+        }
         if let Some(rx) = &self.access.writing {
             match rx.try_recv() {
                 Ok(Ok(())) => self.access.saved = true,
@@ -389,9 +500,12 @@ mod vault {
 }
 
 #[cfg(test)]
+mod restore_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    fn fixture(host: &str) -> Session {
+    pub(super) fn fixture(host: &str) -> Session {
         Session {
             origin: digest(host.as_bytes()),
             id: 101,
@@ -464,9 +578,17 @@ mod tests {
         });
         let slot = Slot::create(&host).unwrap();
         slot.store(&fixture(&host)).unwrap();
-        assert!(validate(&host, &slot).is_err());
+        let mut saved = slot.load(&host).unwrap();
+        let mut token = std::mem::take(&mut saved.token);
+        let restore = Restore {
+            host: &host,
+            slot: &slot,
+            saved: &saved,
+        };
+        let legacy = json!(["channels-list", []]);
+        assert!(restore.confirm(&mut token, &legacy).is_err());
         assert!(slot.current());
-        assert_eq!(validate(&host, &slot).unwrap_err(), EXPIRED);
+        assert_eq!(restore.confirm(&mut token, &legacy).unwrap_err(), EXPIRED);
         assert!(!slot.current());
         handle.join().unwrap();
     }

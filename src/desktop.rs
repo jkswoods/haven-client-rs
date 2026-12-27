@@ -180,24 +180,45 @@ pub struct Desktop {
     hosting: hosting::Host,
 }
 impl Desktop {
-    pub fn new(badge: eg::TextureHandle) -> Self {
-        let news = news::Guide::on_launch(&configuration());
-        Self::with_bookmarks(badge, Bookmarks::load(), news)
+    /// Start only the selected server while the native window and graphics
+    /// context are being created. The first frame drains any early events.
+    pub fn prepare() -> impl FnOnce(eg::TextureHandle) -> Self {
+        let saved = Bookmarks::load();
+        let active = Self::open_selected(&saved);
+        move |badge| {
+            Self::build(
+                badge,
+                saved,
+                active,
+                news::Guide::on_launch(&configuration()),
+            )
+        }
     }
-    fn with_bookmarks(badge: eg::TextureHandle, saved: Bookmarks, news: news::Guide) -> Self {
-        let current = saved.current.clone();
+    fn open_selected(saved: &Bookmarks) -> App {
         let mut active = App {
-            host: current.clone(),
-            host_fixed: !current.is_empty(),
+            host: saved.current.clone(),
+            host_fixed: !saved.current.is_empty(),
             ..Default::default()
         };
         active.resume();
+        active
+    }
+    #[cfg(test)]
+    fn new(badge: eg::TextureHandle) -> Self {
+        Self::prepare()(badge)
+    }
+    #[cfg(any(test, feature = "preview-examples"))]
+    fn with_bookmarks(badge: eg::TextureHandle, saved: Bookmarks, news: news::Guide) -> Self {
+        let active = Self::open_selected(&saved);
+        Self::build(badge, saved, active, news)
+    }
+    fn build(badge: eg::TextureHandle, saved: Bookmarks, active: App, news: news::Guide) -> Self {
         Self {
             prefs: crate::preferences::Preferences::load(),
             prefs_error: false,
             preview_cache: Default::default(),
             active,
-            current,
+            current: saved.current.clone(),
             saved,
             badge,
             images: Default::default(),

@@ -18,6 +18,7 @@ pub fn drain(rx: &mut CommandReceiver) -> impl Iterator<Item = Command> + '_ {
     std::iter::from_fn(move || rx.try_recv().ok())
 }
 pub enum Event {
+    Connecting,
     Login(Value),
     Packet(Value),
     Reply(u64, Value),
@@ -245,6 +246,18 @@ pub fn session_ui(
     rx: CommandReceiver,
     wake: &crate::connection::Wake,
 ) -> Result<(), String> {
+    session_with(host, token, tx, rx, wake, None)
+}
+
+pub(crate) fn session_with(
+    host: &str,
+    token: String,
+    tx: Sender<Event>,
+    rx: CommandReceiver,
+    wake: &crate::connection::Wake,
+    restore: Option<crate::access::Restore<'_>>,
+) -> Result<(), String> {
+    let mut token = zeroize::Zeroizing::new(token);
     let endpoint = format!(
         "{}/socket.io/?EIO=4&transport=websocket",
         host.replacen("http", "ws", 1)
@@ -258,17 +271,26 @@ pub fn session_ui(
         .enable_time()
         .build()
         .map_err(|_| "Socket configuration failed.")?
-        .block_on(async { serve(socket::Socket::new(ws)?, token, tx, rx, wake).await })
+        .block_on(async {
+            serve(socket::Socket::new(ws)?, &mut token, tx, rx, wake, restore).await
+        })
 }
 
 async fn serve(
     mut sock: socket::Socket,
-    token: String,
+    token: &mut String,
     tx: Sender<Event>,
     mut rx: CommandReceiver,
     wake: &crate::connection::Wake,
+    mut restore: Option<crate::access::Restore<'_>>,
 ) -> Result<(), String> {
     use tokio::time::Instant;
+    enum Handshake {
+        Opening,
+        Authenticating,
+        Accepted,
+    }
+    let mut handshake = Handshake::Opening;
     let mut active = Instant::now();
     let mut acks = Acknowledgements::default();
     let mut liveness = Duration::from_secs(22);
@@ -282,6 +304,9 @@ async fn serve(
                     sock.close();
                     return Ok(());
                 };
+                if restore.is_some() {
+                    return Err("The session is still connecting.".into());
+                }
                 sock.send(acks.encode(event, data)).await?;
                 continue;
             }
@@ -293,11 +318,26 @@ async fn serve(
             _ => continue,
         };
         active = Instant::now();
+        if restore.is_some() && rx.is_closed() {
+            return Ok(());
+        }
         if s.starts_with('0') {
-            sock.send(format!("40{}", json!({"token":token}))).await?
+            if !matches!(handshake, Handshake::Opening) {
+                return Err("Unexpected socket handshake.".into());
+            }
+            if let Some(saved) = &restore {
+                saved.current()?;
+            }
+            handshake = Handshake::Authenticating;
+            sock.send(format!("40{}", json!({"token":token.as_str()})))
+                .await?
         } else if s == "2" {
             sock.send("3").await?
         } else if s.starts_with("40") {
+            if !matches!(handshake, Handshake::Authenticating) {
+                return Err("Unexpected socket handshake.".into());
+            }
+            handshake = Handshake::Accepted;
             liveness = Duration::from_secs(90);
             sock.send("42[\"get-channels\"]").await?
         } else if s.starts_with("44") || s.starts_with("41") {
@@ -316,6 +356,20 @@ async fn serve(
             }
         } else if let Some(data) = s.strip_prefix("42") {
             if let Ok(v) = serde_json::from_str::<Value>(data) {
+                if let Some(saved) = restore.take() {
+                    if !matches!(handshake, Handshake::Accepted) {
+                        return Err("The server did not confirm your sign-in.".into());
+                    }
+                    if matches!(v[0].as_str(), Some("banned" | "force-logout")) {
+                        let _ = tx.send(Event::Rejected);
+                        wake.request();
+                        return Ok(());
+                    }
+                    let login = saved.confirm(token, &v)?;
+                    if rx.is_closed() || tx.send(Event::Login(login)).is_err() {
+                        return Ok(());
+                    }
+                }
                 if tx.send(Event::Packet(v)).is_err() {
                     return Ok(());
                 }
