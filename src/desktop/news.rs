@@ -2,7 +2,6 @@
 //! real desktop entry point records a launch, never the updater's health check,
 //! a plugin worker or the example renderer.
 use super::*;
-use crate::call_ui::CallAction as Action;
 use crate::widgets::dialog::region;
 use semver::Version;
 use std::path::Path;
@@ -24,73 +23,80 @@ struct Story {
     // Focus on the relevant controls at thumbnail size. The full screenshot
     // opens inside the same modal, without leaving Haven.
     focus: [f32; 4],
-    compact_y: [f32; 2],
+    compact_focus: [f32; 4],
     action: Option<(Action, &'static str)>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    Game,
+    Direct,
+    Wheel,
+}
+
 const STORIES: &[Story] = &[
     Story {
-        name: "Game audio",
-        tab: "Share",
-        hint: "Sound from one app",
-        icon: i::MONITOR,
-        heading: "Share your game with sound",
-        summary: "Choose the window people see and the app they hear. Game audio is off by default. Your mic setting stays the same.",
-        how: "In a call, choose Share screen from the three-dot menu. Turn on Include sound from one app and check both sources.",
-        screenshot: include_bytes!("../../docs/share-settings.png"),
-        focus: [0.04, 0.235, 0.96, 0.74],
-        compact_y: [0.49, 0.659],
-        action: Some((Action::Share, "Share options")),
+        name: "Game Mode",
+        tab: "Game",
+        hint: "Lighter during calls",
+        icon: i::GAMEPAD_2,
+        heading: "Stay in voice while you play",
+        summary: "Game Mode pauses chat and previews when you switch away during a call. Your mic, shortcuts and overlays keep working.",
+        how: "Game Mode is off by default. Open Call overlays in Settings to turn it on. Switch back to Haven to resume.",
+        screenshot: include_bytes!("../../docs/call-overlays.png"),
+        focus: [0.266, 0.14, 0.95, 0.63],
+        compact_focus: [0.27, 0.14, 0.95, 0.27],
+        action: Some((Action::Game, "Game settings")),
     },
     Story {
-        name: "Listen Together",
-        tab: "Listen",
-        hint: "A queue for your call",
-        icon: i::MUSIC_2,
-        heading: "Listen in sync with friends",
-        summary: "Queue an audio file you posted in the call’s public chat. Each listener can play the upload or sync a local copy.",
-        how: "Open Listen Together from the call menu. Choose Add from chat, then Play chat file when the track starts.",
-        screenshot: include_bytes!("../../docs/listen-together.png"),
-        focus: [0.23, 0.205, 0.77, 0.684],
-        compact_y: [0.54, 0.684],
-        action: Some((Action::Queue, "Open queue")),
-    },
-    Story {
-        name: "Watch together",
-        tab: "Watch",
-        hint: "Up to four videos",
-        icon: i::VIDEO,
-        heading: "Watch a game and a camera",
-        summary: "Keep up to four screens and cameras open. Select a video to hear its game audio and adjust the volume separately from voice.",
-        how: "Choose Watch beside a caller. Pick a tile and choose Focus selected video to keep the others in view.",
-        screenshot: include_bytes!("../../docs/video-viewer.png"),
-        focus: [0.014, 0.07, 0.986, 0.98],
-        compact_y: [0.208, 0.98],
-        action: None,
-    },
-    Story {
-        name: "Forums",
-        tab: "Forums",
-        hint: "Topics and replies",
+        name: "Direct Messages",
+        tab: "DMs",
+        hint: "Across your servers",
         icon: i::MESSAGES_SQUARE,
-        heading: "Pick up a discussion",
-        summary: "Browse topics by tag, catch up on replies or open a thread in a separate window while you chat.",
-        how: "Choose a forum in the sidebar and open a topic. Use the window icon above the replies to pop it out.",
-        screenshot: include_bytes!("../../docs/forum-topic.png"),
-        focus: [0.026, 0.108, 0.981, 0.733],
-        compact_y: [0.11, 0.356],
+        heading: "Find someone across servers",
+        summary: "Your one-to-one chats appear in one list. Each name has a server underneath so you can tell similar chats apart.",
+        how: "Choose Direct Messages above the server icons. Search by person or server. Use Connect saved servers to include more.",
+        screenshot: include_bytes!("../../docs/direct-messages.png"),
+        focus: [0., 0.09, 1., 0.66],
+        compact_focus: [0.14, 0.37, 0.985, 0.638],
+        action: Some((Action::Direct, "Open DMs")),
+    },
+    Story {
+        name: "Soundboard wheel",
+        tab: "Wheel",
+        hint: "Mouse control in games",
+        icon: i::AUDIO_WAVEFORM,
+        heading: "Use the wheel in a Windows game",
+        summary: "In borderless fullscreen, the wheel asks Windows for mouse focus while you hold the shortcut. Release to return to the game.",
+        how: "In the soundboard, open In game and enable the wheel. Hold your shortcut and point. If the game keeps the mouse, use 1–8.",
+        screenshot: include_bytes!("../../docs/my-wheel.png"),
+        focus: [0.408, 0.18, 0.952, 0.814],
+        compact_focus: [0.41, 0.19, 0.95, 0.808],
+        action: Some((Action::Wheel, "Wheel settings")),
+    },
+    Story {
+        name: "Steam links",
+        tab: "Steam",
+        hint: "Details as they arrive",
+        icon: i::LINK,
+        heading: "Browse before reviews load",
+        summary: "Steam store cards can show the price and screenshot gallery while the review score is still loading.",
+        how: "Choose Load price, reviews & photos on a Steam link. Use the arrows to browse or click a screenshot to enlarge it.",
+        screenshot: include_bytes!("../../docs/link-previews/steam.png"),
+        focus: [0.115, 0.202, 0.949, 0.955],
+        compact_focus: [0.12, 0.282, 0.945, 0.57],
         action: None,
     },
     Story {
-        name: "Calendar",
-        tab: "Events",
-        hint: "Plans and RSVPs",
-        icon: i::CALENDAR,
-        heading: "Plan the next game night",
-        summary: "See what’s coming up this month. Timed events appear in your local time. Your answer is visible to the channel.",
-        how: "In a calendar channel, pick a day and open an event. Choose Going, Maybe or Can’t go.",
-        screenshot: include_bytes!("../../docs/calendar.png"),
-        focus: [0.024, 0.106, 0.98, 0.75],
-        compact_y: [0.178, 0.48],
+        name: "Saved sign-ins",
+        tab: "Sign-in",
+        hint: "A quicker return",
+        icon: i::KEY_ROUND,
+        heading: "Get back to your chat sooner",
+        summary: "Haven starts reconnecting to your last server as the window opens. The progress bars show which step is running.",
+        how: "Select “Keep me signed in on this device” at sign-in. Press Esc during startup to cancel without forgetting the session.",
+        screenshot: include_bytes!("../../docs/restore-session.png"),
+        focus: [0., 0.24, 1., 0.75],
+        compact_focus: [0.16, 0.34, 0.84, 0.61],
         action: None,
     },
 ];
@@ -160,6 +166,9 @@ impl Guide {
             ..Self::default()
         };
     }
+    pub(super) fn is_open(&self) -> bool {
+        self.visible
+    }
     fn select(&mut self, index: usize) {
         if self.index != index && index < STORIES.len() {
             self.index = index;
@@ -180,12 +189,7 @@ impl Guide {
         let focus = if self.enlarged {
             [0., 0., 1., 1.]
         } else if space.y < 150. {
-            [
-                story.focus[0],
-                story.compact_y[0],
-                story.focus[2],
-                story.compact_y[1],
-            ]
+            story.compact_focus
         } else {
             story.focus
         };

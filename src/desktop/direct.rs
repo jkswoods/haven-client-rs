@@ -320,12 +320,19 @@ impl Desktop {
             if self.direct.as_ref().is_some_and(|d| d.browse) {
                 self.direct = None;
             } else {
-                let dir = self.direct.get_or_insert_with(Default::default);
-                dir.browse = true;
-                dir.focus = true;
-                self.active.nav.narrow = false;
+                self.show_directs();
             }
         }
+    }
+
+    pub(super) fn show_directs(&mut self) {
+        if self.prefs.streamer || self.active.prefs.streamer {
+            return;
+        }
+        let dir = self.direct.get_or_insert_with(Default::default);
+        dir.browse = true;
+        dir.focus = true;
+        self.active.nav.narrow = false;
     }
 
     pub(super) fn workspace(&mut self, root: &mut eg::Ui, p: Palette) {

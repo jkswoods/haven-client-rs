@@ -210,6 +210,7 @@ enum Destination {
     Security,
     Soundboard,
     Wheel,
+    Direct,
     News,
 }
 #[derive(Default)]
@@ -541,6 +542,7 @@ impl Desktop {
                 }
                 Destination::Soundboard => self.active.board.open_list(),
                 Destination::Wheel => self.active.board.open_wheel_settings(),
+                Destination::Direct => self.show_directs(),
                 Destination::News => self.news.open(),
                 _ => {}
             }
@@ -923,19 +925,32 @@ impl Desktop {
     }
 
     pub(super) fn show_release_guide(&mut self, ctx: &eg::Context, p: Palette) {
-        // Use the live call menu so a guide shortcut can only open options
-        // available in this call. The action handler rechecks the call on click.
-        let menu = || {
-            crate::call_ui::CallMenu::for_app(&self.active).filter(|_| !self.active.prefs.streamer)
-        };
-        let Some(action) = self
-            .news
-            .show(ctx, p, |a| menu().is_some_and(|m| m.offers(a)))
-        else {
+        if !self.news.is_open() {
             return;
+        }
+        let can_navigate = !self.prefs.streamer
+            && !self.active.prefs.streamer
+            && !self.updates.installing()
+            && !self.active.admin.waiting()
+            && !self.active.admin.dirty();
+        let signed_in = self.active.connected && !self.active.guest();
+        let wheel = signed_in
+            && self.active.addons.wheel()
+            && !self.active.board.busy()
+            && !self.active.board.open
+            && !self.browsing_directs();
+        let destination = |a| match a {
+            news::Action::Game if can_navigate => Some(Destination::Page(Page::Game)),
+            news::Action::Direct if can_navigate && signed_in => Some(Destination::Direct),
+            news::Action::Wheel if can_navigate && wheel => Some(Destination::Wheel),
+            _ => None,
         };
-        if let Some(menu) = menu() {
-            self.active.call_action(ctx, menu, action);
+        if let Some(dest) = self
+            .news
+            .show(ctx, p, |a| destination(a).is_some())
+            .and_then(destination)
+        {
+            self.destination(ctx, dest, false);
         }
     }
 }
@@ -1122,7 +1137,7 @@ mod tests {
     }
 
     #[test]
-    fn release_guide_never_starts_a_call_to_offer_a_shortcut() {
+    fn release_guide_obeys_privacy_and_opens_only_available_controls() {
         for size in [eg::vec2(520., 480.), eg::vec2(1100., 820.)] {
             for (connected, streamer) in [(false, false), (true, false), (true, true)] {
                 let mut desktop = account_screen(size).item;
@@ -1131,13 +1146,31 @@ mod tests {
                     desktop.active.identity = Default::default();
                 }
                 desktop.active.prefs.streamer = streamer;
+                desktop.prefs.streamer = streamer;
                 desktop.destination(&eg::Context::default(), Destination::News, false);
                 let mut ui = Fixture::new(desktop, size, Desktop::show_release_guide);
-                assert!(ui.visible("Share your game with sound"));
-                assert!(!ui.visible("Share options"));
+                assert!(ui.visible("Stay in voice while you play"));
+                assert_eq!(ui.visible("Game settings"), !streamer);
                 ui.click("Next");
-                assert!(ui.visible("Listen in sync with friends"));
-                assert!(!ui.visible("Open queue"));
+                assert!(ui.visible("Find someone across servers"));
+                assert_eq!(ui.visible("Open DMs"), connected && !streamer);
+                ui.click("Next");
+                assert_eq!(ui.visible("Wheel settings"), connected && !streamer);
+                if connected && !streamer {
+                    ui.click("Wheel settings");
+                    assert!(ui.item.active.board.open);
+                    ui.item.active.board.open = false;
+                    ui.item.news.open();
+                    ui.click("Next");
+                    ui.click("Open DMs");
+                    assert!(ui.item.browsing_directs());
+                }
+                if !streamer {
+                    ui.item.news.open();
+                    ui.click("Game settings");
+                    assert!(ui.item.settings && ui.item.options.page == Page::Game);
+                    assert!(!ui.item.prefs.game_mode);
+                }
                 assert!(ui.item.active.call.is_none());
             }
         }
