@@ -7,6 +7,8 @@ use serde_json::Value;
 use std::collections::VecDeque;
 
 mod list;
+#[cfg(any(test, feature = "preview-examples"))]
+mod sample;
 #[cfg(test)]
 mod tests;
 

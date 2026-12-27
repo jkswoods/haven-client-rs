@@ -98,12 +98,12 @@ fn native_text_round_trip() {
 }
 
 use super::voice::{Devices, Voice};
-struct Endpoint {
-    voice: Voice,
-    rx: Receiver<Event>,
+pub(crate) struct Endpoint {
+    pub(crate) voice: Voice,
+    pub(crate) rx: Receiver<Event>,
 }
 impl Endpoint {
-    fn join(login_file: &str) -> Self {
+    pub(crate) fn join(login_file: &str) -> Self {
         Self::join_with_relay(login_file, false)
     }
     fn join_with_relay(login_file: &str, server_relay: bool) -> Self {
@@ -158,7 +158,7 @@ impl Endpoint {
         }
         other.voice.snapshot().audible
     }
-    fn poll(&mut self) {
+    pub(crate) fn poll(&mut self) {
         self.poll_if(|_, _| true);
     }
     fn poll_if(&mut self, mut deliver: impl FnMut(&str, &Value) -> bool) {

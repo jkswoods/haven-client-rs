@@ -12,7 +12,7 @@ use image::{AnimationDecoder, DynamicImage, ImageFormat, ImageReader};
 use links::{maps::Tile, Data, Query, Target};
 use serde_json::Value;
 use std::{
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     io::Cursor,
     sync::{
@@ -305,6 +305,7 @@ type RunJob = dyn Fn(&Job) -> Result<Outcome> + Send + Sync;
 // approved listing behind other links' Haven checks. Each metadata queue
 // starts on first use and has the same two slots as its in-flight limit.
 struct Workers {
+    lifetime: Arc<()>,
     run: Arc<RunJob>,
     wake: crate::connection::Wake,
     result: SyncSender<Completion>,
@@ -321,6 +322,7 @@ impl Workers {
             let result = self.result.clone();
             let run = self.run.clone();
             let wake = self.wake.clone();
+            let lifetime = Arc::downgrade(&self.lifetime);
             std::thread::spawn(move || loop {
                 let Ok(job) = ({
                     let Ok(lock) = rx.lock() else { break };
@@ -328,6 +330,10 @@ impl Workers {
                 }) else {
                     break;
                 };
+                // Dropping the queue alone would still drain buffered jobs.
+                if lifetime.strong_count() == 0 {
+                    break;
+                }
                 let data = run(&job);
                 if result.send((job.key, data)).is_err() {
                     break;
@@ -610,6 +616,8 @@ pub struct Media {
     store: RefCell<HashMap<Key, Entry>>,
     preview_after: Option<Instant>,
     workers: Option<Workers>,
+    paused: bool,
+    deferred_emoji: Cell<bool>,
     queued: Option<SyncSender<Job>>,
     rx: Option<Receiver<Completion>>,
     pub emojis: Vec<(String, String)>,
@@ -675,8 +683,46 @@ impl Media {
             )
         });
     }
+    /// Stop background work without losing this sign-in's preview decisions,
+    /// rate limits or provider. No disk entries are removed.
+    pub(crate) fn pause_for_game(&mut self, paused: bool) {
+        if self.paused == paused {
+            return;
+        }
+        self.paused = paused;
+        if paused {
+            self.video = None;
+            self.markup = Default::default();
+            if let Some(workers) = &mut self.workers {
+                workers.lifetime = Arc::new(());
+                workers.previews.take();
+                workers.lookups.take();
+            }
+            self.rx = None;
+            self.queued = None;
+            let store = self.store.get_mut();
+            if store
+                .get(&Key::Custom)
+                .is_some_and(|e| matches!(e.value, Cached::Pending(_)))
+            {
+                self.deferred_emoji.set(true);
+            }
+            store.retain(|_, entry| !matches!(entry.value, Cached::Movie(_) | Cached::Pending(_)));
+            self.artwork.release();
+        } else if let Some(workers) = &mut self.workers {
+            // Give the resumed view its own result channel. In-flight work
+            // from before the switch cannot replace a newer preview.
+            let (send, done) = mpsc::sync_channel(5);
+            workers.result = send;
+            self.queued = Some(workers.start(3, 32));
+            self.rx = Some(done);
+            if self.deferred_emoji.replace(false) {
+                self.reload_emoji();
+            }
+        }
+    }
     pub fn start(&mut self, host: String, token: String, identity: &Value) {
-        if self.queued.is_some() {
+        if self.workers.is_some() {
             return;
         }
         let provider = Provider {
@@ -695,21 +741,28 @@ impl Media {
     fn start_workers(&mut self, run: impl Fn(&Job) -> Result<Outcome> + Send + Sync + 'static) {
         let (result, done) = mpsc::sync_channel(5);
         let workers = Workers {
+            lifetime: Arc::new(()),
             run: Arc::new(run),
             wake: self.wake.clone(),
             result,
             previews: OnceCell::new(),
             lookups: OnceCell::new(),
         };
-        self.queued = Some(workers.start(3, 32));
+        if !self.paused {
+            self.queued = Some(workers.start(3, 32));
+            self.rx = Some(done);
+        }
         self.workers = Some(workers);
-        self.rx = Some(done);
     }
     pub fn reload_emoji(&self) {
+        self.deferred_emoji.set(self.paused);
         self.store.borrow_mut().remove(&Key::Custom);
         self.queue(&Key::Custom, None);
     }
     fn queue(&self, key: &Key, cipher: Option<&Cipher>) {
+        if self.paused {
+            return;
+        }
         let mut store = self.store.borrow_mut();
         let now = Instant::now();
         let mut attempts = 0;

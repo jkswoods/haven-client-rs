@@ -17,6 +17,7 @@ pub(crate) struct Preferences {
     pub global_screenshot: bool,
     pub provider_previews: bool,
     pub reduce_motion: bool,
+    pub game_mode: bool,
     pub reading: Reading,
     pub language: crate::language::Language,
     pub close_to_tray: bool,
@@ -258,6 +259,7 @@ fn preferences_upgrade_independently_and_shortcuts_are_opt_in() {
             global_screenshot: true,
             provider_previews: true,
             reduce_motion: true,
+            game_mode: true,
             close_to_tray: true,
             tray_badge: true,
             ..Default::default()

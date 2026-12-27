@@ -55,6 +55,7 @@ Use the last column as a filter after `cargo test --locked`. For example, `cargo
 | Expand a link or browse photos | [Media cache](../src/media.rs), [provider IDs](../src/media/links.rs), [cards](../src/media_ui/previews.rs), [browser](../src/media_ui/browser.rs) | `media::preview_tests::` |
 | Reuse or clear public preview images | [Preview images](../src/media/artwork.rs), [disk limits](../src/media/artwork/disk.rs) | `media::artwork::` |
 | Join a call or change audio | [Call controls](../src/call_ui.rs), [voice session](../src/voice/mod.rs), [devices](../src/voice/audio.rs), [mix](../src/voice/mix.rs) | `call_ui::` |
+| Switch away during a call | [Game Mode](../src/desktop/game_mode.rs), [media](../src/media.rs), [plugins](../src/extensions/mod.rs) | `game_mode` |
 | Change a voice effect | [Preset list](../src/voice/effects.rs), [effect controls](../src/call_ui/effects.rs), [processing](../src/voice/process.rs) | `voice::effects::` |
 | Share or watch a screen | [Sharing state](../src/voice/screen/mod.rs), [capture](../src/voice/screen/capture.rs), [viewer](../src/voice/screen/viewer.rs), [WebRTC](../src/voice/peer.rs) | `voice::screen::` |
 | Play, edit or stop a clip | [Soundboard layout](../src/sounds/panel/layout.rs), [playback](../src/sounds/deck.rs), [editor](../src/sounds/editor.rs), [wheel](../src/sounds/radial.rs) | `sounds::` |

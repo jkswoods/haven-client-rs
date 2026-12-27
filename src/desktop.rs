@@ -4,6 +4,10 @@ use crate::widgets::EditMenu as _;
 mod backdrop;
 pub(crate) use backdrop::Backdrop;
 mod direct;
+mod game_mode;
+#[cfg(feature = "preview-examples")]
+pub(crate) use game_mode::example as example_game_mode;
+pub(crate) use game_mode::GameMode;
 mod history;
 use history::History;
 mod hosting;
@@ -167,6 +171,7 @@ pub struct Desktop {
     images: HashMap<String, eg::TextureHandle>,
     badge: eg::TextureHandle,
     direct: Option<direct::Directory>,
+    game_since: Option<std::time::Instant>,
     history: History,
     jump: Jump,
     join: Join,
@@ -226,6 +231,7 @@ impl Desktop {
             images: Default::default(),
             parked: Default::default(),
             direct: None,
+            game_since: None,
             history: Default::default(),
             jump: Default::default(),
             join: Default::default(),
@@ -357,10 +363,12 @@ impl Desktop {
             self.prefs_error = self.prefs.save().is_err();
         }
         self.apply_preferences(ctx);
+        self.sync_game_mode(ctx);
         if self.direct.is_none() {
             self.parked.retain(|_, a| !a.nav.defer_room || a.connected);
         }
         self.active.feedback.focused = ctx.input(|i| i.focused)
+            && !self.active.game_mode.active()
             && !self.browsing_directs()
             && ctx.memory(|m| m.top_modal_layer().is_none())
             && (!self.prefs.streamer || self.active.public_chat());
@@ -1450,12 +1458,18 @@ impl eframe::App for Desktop {
             .update(ctx, call_owner, self.updates.installing(), unread);
         let p = self.active.colors();
         self.active.apply_colors(ctx, p);
-        self.bar(root, p);
-        self.audio_notice(root, p);
-        self.reminder_notice(root, p);
-        if !self.prefs.streamer {
-            self.incoming_call(root, p);
-            self.rail(root, p);
+        // A tray action or socket event can end the call during this frame.
+        let gaming = self.sync_game_mode(ctx);
+        if gaming {
+            self.game_mode_window(root, p);
+        } else {
+            self.bar(root, p);
+            self.audio_notice(root, p);
+            self.reminder_notice(root, p);
+            if !self.prefs.streamer {
+                self.incoming_call(root, p);
+                self.rail(root, p);
+            }
         }
         self.active.nav.other_voice = self.parked.values().any(|app| app.call.is_some());
         self.active.window_handle = crate::voice::screen::ui::parent(frame);
@@ -1474,15 +1488,17 @@ impl eframe::App for Desktop {
         {
             self.active.begin_screenshot(ctx);
         }
-        self.workspace(root, p);
-        self.muted_speech_notice(ctx, p);
-        if !self.prefs.streamer {
-            self.quick_switch(ctx, p);
-            self.server_dialog(ctx, p);
+        if !gaming {
+            self.workspace(root, p);
+            if !self.prefs.streamer {
+                self.quick_switch(ctx, p);
+                self.server_dialog(ctx, p);
+            }
+            self.settings(ctx, p);
+            self.show_release_guide(ctx, p);
         }
-        self.settings(ctx, p);
         self.active.art.end_frame();
-        self.show_release_guide(ctx, p);
+        self.muted_speech_notice(ctx, p);
         if self.prefs != self.active.prefs {
             self.apply_preferences(ctx);
             ctx.request_repaint();

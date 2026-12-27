@@ -177,7 +177,7 @@ impl Page {
             }
             Self::Notifications => "desktop notification alerts sounds mute volume cue preview elevenlabs tts speech aloud",
             Self::Game => {
-                "games game overlay people highlight speaker mini panel transparency window"
+                "games game mode haven game mode background pause focus memory cpu gpu performance overlay people highlight speaker mini panel transparency window"
             }
             Self::Shortcuts => {
                 "keybind binding record shortcut soundboard wheel mouse key combination toggle microphone mute deafen hotkey global"
@@ -578,7 +578,10 @@ impl Desktop {
                 self.notifications
                     .page(ui, p, &self.active.devices.devices.output)
             }
-            Page::Game => self.game.settings(ui, p, &mut self.active),
+            Page::Game => {
+                self.game_mode_setting(ui, p);
+                self.game.settings(ui, p, &mut self.active);
+            }
             Page::Shortcuts => {
                 self.overlay.toggles.page(ui, p, &self.active);
                 return shortcuts(ui, p, &self.active);
@@ -1284,6 +1287,7 @@ mod tests {
         }
         assert!(Page::Voice.matches(&app, "8bit"));
         assert!(Page::Game.matches(&app, "overlay"));
+        assert!(Page::Game.matches(&app, "game mode"));
         app.packet("roles-updated", &json!({"globalPermissions":[]}));
         assert!(!Page::Server(Section::Emoji).matches(&app, "emoji"));
     }

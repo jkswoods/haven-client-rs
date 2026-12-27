@@ -317,6 +317,15 @@ impl Default for Access {
     }
 }
 impl Access {
+    #[cfg(feature = "preview-examples")]
+    pub(crate) fn example_connecting() -> Self {
+        // An offline progress screen. No keyring, account or socket required.
+        Self {
+            resuming: Some(Phase::Connecting(Instant::now(), protocol::commands().0)),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn progress(&self) -> Option<(&'static str, usize)> {
         Some(match self.resuming.as_ref()? {
             Phase::Unlocking(_) => ("Reading saved sign-in…", 1),

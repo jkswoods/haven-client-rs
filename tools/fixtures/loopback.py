@@ -46,7 +46,7 @@ SUITES = {
     ),
     "accounts": ("account_lifecycle_round_trip", "guest_access_round_trip", "signup_and_invitation_round_trip"),
     "calls": (
-        "native_voice_round_trip", "native_screen_round_trip",
+        "native_voice_round_trip", "native_game_mode_round_trip", "native_screen_round_trip",
         "native_concurrent_screens", "native_incoming_call_and_cues",
         "native_neural_call_and_muted_reminder", "listen_together_round_trip",
     ),

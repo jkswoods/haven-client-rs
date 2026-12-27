@@ -1230,3 +1230,125 @@ fn throttled_previews_wait_for_haven_without_blocking_images_or_offscreen_retrie
     media.suspend();
     assert!(media.preview_after.is_none());
 }
+
+#[test]
+fn game_mode_releases_decoded_images_and_keeps_haven_and_provider_decisions() {
+    let mut item = Example::new(STEAM_TAG);
+    item.info();
+    item.details();
+    let key = Key::Artwork("https://example.org/a.png".into(), 512);
+    let tex = item.ctx.load_texture(
+        "fixture",
+        eg::ColorImage::filled([256, 256], C::WHITE),
+        Default::default(),
+    );
+    item.put(
+        key.clone(),
+        Cached::Movie(Movie {
+            pixels: 65536,
+            frames: vec![(tex, 0)],
+            duration: 0,
+        }),
+    );
+    let media = &mut item.app.media;
+    let prior = media
+        .store
+        .borrow()
+        .values()
+        .map(Entry::pixels)
+        .sum::<usize>();
+    assert!(prior >= 65536);
+    let failure = Key::Preview("https://example.org/blocked".into());
+    let (sent, received) = mpsc::channel();
+    media.start_workers(move |job| {
+        let _ = sent.send(job.key.clone());
+        Ok(Outcome::Custom(Vec::new()))
+    });
+    let until = Instant::now() + Duration::from_secs(60);
+    media.preview_after = Some(until);
+    item.put(failure.clone(), Cached::Error("No preview".into()));
+    let media = &mut item.app.media;
+    media.pause_for_game(true);
+    media.pause_for_game(true);
+    assert_eq!(
+        media
+            .store
+            .borrow()
+            .values()
+            .map(Entry::pixels)
+            .sum::<usize>(),
+        0
+    );
+    assert!(media.queued.is_none() && media.rx.is_none());
+    assert!(media.store.borrow().contains_key(&failure));
+    assert!(media
+        .store
+        .borrow()
+        .contains_key(&Key::Preview(STEAM_TAG.into())));
+    assert!(media
+        .store
+        .borrow()
+        .keys()
+        .any(|k| matches!(k, Key::Lookup(_))));
+    media.queue(&key, None);
+    assert!(!media.store.borrow().contains_key(&key));
+    media.pause_for_game(false);
+    media.pause_for_game(false);
+    assert_eq!(media.preview_after, Some(until));
+    assert!(media.queued.is_some());
+    media.queue(&failure, None);
+    media.queue(&Key::Preview(STEAM_TAG.into()), None);
+    media.queue(&key, None);
+    assert!(received.recv_timeout(Duration::from_secs(3)).unwrap() == key);
+    assert!(received.try_recv().is_err());
+}
+
+#[test]
+fn parked_work_cannot_drain_queued_downloads_or_publish_a_late_result() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let (started, events) = mpsc::channel();
+    let (release, wait) = mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(wait));
+    let invocations = Arc::new(AtomicUsize::new(0));
+    let seen = invocations.clone();
+    let mut media = Media::default();
+    media.start_workers(move |_| {
+        let attempt = seen.fetch_add(1, SeqCst);
+        let _ = started.send(attempt);
+        if attempt < 3 {
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(5));
+        }
+        Ok(Outcome::Custom(vec![(
+            attempt.to_string(),
+            "result".into(),
+        )]))
+    });
+    for i in 0..8 {
+        media.queue(&Key::Image(format!("image{i}"), None, 256), None);
+    }
+    for _ in 0..3 {
+        events.recv_timeout(Duration::from_secs(3)).unwrap();
+    }
+    media.pause_for_game(true);
+    assert!(media.store.borrow().is_empty());
+    media.reload_emoji();
+    media.reload_emoji();
+    assert_eq!(invocations.load(SeqCst), 3);
+    media.pause_for_game(false);
+    assert_eq!(events.recv_timeout(Duration::from_secs(3)).unwrap(), 3);
+    drop(release);
+    let ctx = eg::Context::default();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while media.emojis.is_empty() {
+        media.poll(&ctx);
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(media.emojis[0].0, "3");
+    assert_eq!(media.emoji_version, 1);
+    assert_eq!(invocations.load(SeqCst), 4);
+    media.pause_for_game(true);
+    media.suspend();
+    media.pause_for_game(false);
+    assert!(media.workers.is_none() && media.queued.is_none());
+}

@@ -324,6 +324,9 @@ impl Overlay {
             ctx.request_repaint_after(delay);
         }
         if let Some((screen, _)) = shown {
+            if app.game_mode == crate::desktop::GameMode::Parked {
+                ctx.request_repaint_after(Duration::from_millis(90));
+            }
             Self::draw(ctx, app, app.call.as_ref()?, screen, prefs);
         }
         self.panel.show(

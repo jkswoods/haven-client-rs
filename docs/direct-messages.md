@@ -6,6 +6,8 @@
 
 Choose **Direct Messages** above the server icons on the left. Each person has their server listed underneath. If you talk to someone on two servers, you’ll see two separate chats. Pinned chats come first, followed by unread chats. Use **Unread** to filter the list, or search by name, username or server. Use the arrow keys and **Enter** to open a result.
 
+![Two results for Robin, one at Orchard Club and one at The Boathouse](direct-messages.png)
+
 Connected servers appear immediately. Choose **Connect saved servers** to try your other saved sign-ins, or select a server under **Other servers** to sign in there. Those connections stay open just like servers you open yourself. Browsing the list doesn’t fetch each conversation’s messages or mark them as read.
 
 On wide windows the list stays beside your conversation. On smaller windows use the back arrow beside the name to return to your results. The pencil starts a message on the current server. You can still use **+** beside Direct Messages in a server or open a profile.

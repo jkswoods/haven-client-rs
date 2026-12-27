@@ -126,6 +126,7 @@ struct App {
     applied: Option<theme::Palette>,
     token: String,
     call: Option<voice::Voice>,
+    game_mode: desktop::GameMode,
     devices: call_ui::CallSettings,
     identity: Value,
     host: String,
@@ -553,7 +554,9 @@ impl App {
         self.check_role_choice(ctx);
         self.expire_messages(ctx);
         self.unlock_messages();
-        self.media.poll(ctx);
+        if !self.game_mode.active() {
+            self.media.poll(ctx);
+        }
         self.poll_listening(ctx);
         self.update_linked_activity();
         self.poll_avatar(ctx);
@@ -564,14 +567,15 @@ impl App {
         // Sockets and media wake the UI. Keep fast polling for calls and
         // local background work only, with a slow safety tick when idle.
         if self.connected || self.rx.is_some() {
-            let busy = self.call.is_some()
-                || self.board.working()
+            let busy = self.board.working()
                 || self.files.busy()
                 || self.dm.working()
                 || self.profiles.working()
                 || self.feedback.incoming().is_some();
             let ms = if busy {
                 90
+            } else if let Some(call) = &self.call {
+                self.game_mode.call_tick_ms(call)
             } else if self.outbox.needs_tick() || !self.connected {
                 1000
             } else {
@@ -581,7 +585,9 @@ impl App {
         }
         if self.connected {
             self.check_reminders(ctx);
-            self.sync_extensions();
+            if !self.game_mode.active() {
+                self.sync_extensions();
+            }
             self.poll_files();
             self.send_due(ctx, std::time::Instant::now());
             self.pump_board(ctx);
