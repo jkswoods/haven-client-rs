@@ -210,7 +210,6 @@ enum Destination {
     Security,
     Soundboard,
     Wheel,
-    Direct,
     News,
 }
 #[derive(Default)]
@@ -542,7 +541,6 @@ impl Desktop {
                 }
                 Destination::Soundboard => self.active.board.open_list(),
                 Destination::Wheel => self.active.board.open_wheel_settings(),
-                Destination::Direct => self.show_directs(),
                 Destination::News => self.news.open(),
                 _ => {}
             }
@@ -928,29 +926,25 @@ impl Desktop {
         if !self.news.is_open() {
             return;
         }
-        let can_navigate = !self.prefs.streamer
+        // A guide can be opened offline or with a call in the background.
+        // Only offer actions from the current call and let the normal handler
+        // recheck its identity and permissions when a shortcut is clicked.
+        let menu = (self.active.connected
+            && !self.prefs.streamer
             && !self.active.prefs.streamer
             && !self.updates.installing()
             && !self.active.admin.waiting()
-            && !self.active.admin.dirty();
-        let signed_in = self.active.connected && !self.active.guest();
-        let wheel = signed_in
-            && self.active.addons.wheel()
-            && !self.active.board.busy()
-            && !self.active.board.open
-            && !self.browsing_directs();
-        let destination = |a| match a {
-            news::Action::Game if can_navigate => Some(Destination::Page(Page::Game)),
-            news::Action::Direct if can_navigate && signed_in => Some(Destination::Direct),
-            news::Action::Wheel if can_navigate && wheel => Some(Destination::Wheel),
-            _ => None,
-        };
-        if let Some(dest) = self
+            && !self.active.admin.dirty()
+            && !self.browsing_directs())
+        .then(|| crate::call_ui::CallMenu::for_app(&self.active))
+        .flatten();
+        if let Some(action) = self
             .news
-            .show(ctx, p, |a| destination(a).is_some())
-            .and_then(destination)
+            .show(ctx, p, |a| menu.is_some_and(|m| m.offers(a)))
         {
-            self.destination(ctx, dest, false);
+            if let Some(current) = menu {
+                self.active.call_action(ctx, current, action);
+            }
         }
     }
 }
@@ -1149,28 +1143,21 @@ mod tests {
                 desktop.prefs.streamer = streamer;
                 desktop.destination(&eg::Context::default(), Destination::News, false);
                 let mut ui = Fixture::new(desktop, size, Desktop::show_release_guide);
-                assert!(ui.visible("Stay in voice while you play"));
-                assert_eq!(ui.visible("Game settings"), !streamer);
+                assert!(ui.visible("See what you’re about to share"));
+                assert!(!ui.visible("Choose window…"));
                 ui.click("Next");
-                assert!(ui.visible("Find someone across servers"));
-                assert_eq!(ui.visible("Open DMs"), connected && !streamer);
+                assert!(ui.visible("Check that Haven hears the game"));
                 ui.click("Next");
-                assert_eq!(ui.visible("Wheel settings"), connected && !streamer);
-                if connected && !streamer {
-                    ui.click("Wheel settings");
-                    assert!(ui.item.active.board.open);
-                    ui.item.active.board.open = false;
-                    ui.item.news.open();
-                    ui.click("Next");
-                    ui.click("Open DMs");
-                    assert!(ui.item.browsing_directs());
-                }
-                if !streamer {
-                    ui.item.news.open();
-                    ui.click("Game settings");
-                    assert!(ui.item.settings && ui.item.options.page == Page::Game);
-                    assert!(!ui.item.prefs.game_mode);
-                }
+                assert!(ui.visible("Switch windows without losing viewers"));
+                assert!(!ui.visible("Call health"));
+                ui.click("Next");
+                assert!(ui.visible("Keep watching while you chat"));
+                ui.click("Next");
+                assert!(ui.visible("Take a closer look"));
+                ui.click("Done");
+                assert!(!ui.item.news.is_open());
+                assert!(!ui.item.active.board.open);
+                assert!(!ui.item.browsing_directs());
                 assert!(ui.item.active.call.is_none());
             }
         }

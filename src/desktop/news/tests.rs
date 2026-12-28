@@ -24,6 +24,8 @@ fn fresh_installs_skip_the_guide_and_upgrades_show_it_once() {
     assert!(!launch("0.0.2-alpha.15"));
     assert!(launch("0.0.2-alpha.16"));
     assert!(!launch("0.0.2-alpha.16"));
+    assert!(launch("0.0.2-alpha.17"));
+    assert!(!launch("0.0.2-alpha.17"));
     assert!(launch("0.0.2"));
     assert!(!launch("0.0.2"));
 }
@@ -49,7 +51,7 @@ fn upgrades_from_before_the_marker_do_not_read_server_data() {
 #[test]
 fn every_highlight_has_a_valid_local_image_and_instructions() {
     assert_eq!(
-        VERSION, "0.0.2-alpha.16",
+        VERSION, "0.0.2-alpha.17",
         "review the What's new stories for this release"
     );
     for story in STORIES {
@@ -145,9 +147,12 @@ impl Window {
         self.frame(vec![]).shapes.iter().find_map(|s| {
             if let eg::Shape::Text(t) = &s.shape {
                 if t.galley.text() == name {
-                    let center = t.pos + t.galley.size() * 0.5;
-                    assert!(s.clip_rect.contains(center), "{name} was clipped");
-                    return Some(center);
+                    let text = eg::Rect::from_min_size(t.pos, t.galley.size());
+                    assert!(
+                        s.clip_rect.expand(1.).contains_rect(text),
+                        "{name} was clipped"
+                    );
+                    return Some(text.center());
                 }
             }
             None
@@ -192,20 +197,29 @@ fn navigate_zoom_and_dismiss_in_both_window_sizes() {
         assert_eq!(f.guide.index, 0);
         f.key(eg::Key::ArrowRight);
         assert_eq!(f.guide.index, 1);
-        for _ in 2..STORIES.len() {
-            f.click("Next");
+        f.key(eg::Key::ArrowLeft);
+        for (index, story) in STORIES.iter().enumerate() {
+            if index != 0 {
+                f.click("Next");
+            }
+            assert!(
+                f.label(story.how).is_some(),
+                "missing steps for {}",
+                story.name
+            );
         }
         f.click("Done");
         assert!(!f.guide.visible && f.guide.texture.is_none());
         assert_eq!(f.action, None);
         f.guide.open();
-        f.click("Game settings");
-        assert_eq!(f.action, Some(Action::Game));
+        f.click("Choose window…");
+        assert_eq!(f.action, Some(Action::Share));
         assert!(!f.guide.visible);
         f.guide.open();
         f.click("Next");
-        f.click("Open DMs");
-        assert_eq!(f.action, Some(Action::Direct));
+        f.click("Next");
+        f.click("Call health");
+        assert_eq!(f.action, Some(Action::Health));
         assert!(!f.guide.visible);
     }
 }
@@ -214,10 +228,12 @@ fn navigate_zoom_and_dismiss_in_both_window_sizes() {
 fn guide_respects_unavailable_settings_and_escape() {
     let mut f = Window::new(eg::vec2(520., 480.));
     f.shortcuts = false;
+    assert!(f.label("Choose window…").is_none());
     assert!(f.label(STORIES[0].heading).is_some());
     f.click(STORIES[1].tab);
     assert!(f.label(STORIES[1].heading).is_some());
-    assert!(f.label("Open DMs").is_none());
+    f.click(STORIES[2].tab);
+    assert!(f.label("Call health").is_none());
     f.key(eg::Key::Escape);
     assert!(!f.guide.visible);
 }
