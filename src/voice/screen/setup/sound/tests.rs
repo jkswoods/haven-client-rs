@@ -192,10 +192,21 @@ fn cancel_switch_stays_paused_commit_keeps_the_stream_and_stop_closes_both() {
             stream: src.id.clone(),
             decision: Ok(()),
         });
+        // The server acknowledgement starts capture. The live bar only
+        // says "App audio" once the worker delivers its first sound.
+        until(|| matches!(src.sound.signal(), Signal::Active(_)));
         let track = src.sound.samples().unwrap().clone();
         d.item.viewers = Some(2);
-        let count = d.matches("2")[0];
-        let label = d.matches("App audio")[0];
+        let count = d
+            .matches("2")
+            .into_iter()
+            .next()
+            .expect("visible viewer count");
+        let label = d
+            .matches("App audio")
+            .into_iter()
+            .next()
+            .expect("visible app audio control");
         assert!(
             count.right() + 3. < label.left(),
             "The viewer count must remain readable"
