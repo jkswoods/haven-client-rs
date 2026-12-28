@@ -186,7 +186,7 @@ impl Source {
 #[derive(Default)]
 struct Pump {
     paused: bool,
-    last_live_input: Option<Instant>,
+    last_input: Option<Instant>,
     frame: Frame,
     using: Option<Quality>,
     report: rate::Window,
@@ -202,6 +202,14 @@ struct Pump {
     latest: Option<VideoFrame>,
 }
 impl Pump {
+    // A pause and resume can both happen between reads, even before the
+    // first live tick. Include cached private previews in the comparison.
+    fn crossed(&self, cut: Option<Instant>) -> bool {
+        self.last_input
+            .zip(cut)
+            .is_some_and(|(prev, cut)| prev <= cut)
+    }
+
     fn step(
         &mut self,
         source: &Source,
@@ -217,18 +225,11 @@ impl Pump {
         ctx: &eg::Context,
         acquired: Instant,
     ) -> Result<()> {
-        let Some((paused, since)) = source.state_at(acquired) else {
+        let Some((paused, cut)) = source.state_at(acquired) else {
             return Ok(());
         };
         let start = Instant::now();
-        // The user can pause and resume within the same capture interval.
-        // Check the boundary as well as the current state so a late heartbeat
-        // never replays pixels that crossed that boundary.
-        let crossed = self
-            .last_live_input
-            .zip(since)
-            .is_some_and(|(prev, cut)| prev < cut);
-        if paused != self.paused || crossed {
+        if paused != self.paused || self.crossed(cut) {
             // Discard the old prediction chain and any cached pixels. Resume
             // needs a fresh frame from the approved window.
             *self = Self {
@@ -241,7 +242,7 @@ impl Pump {
         } else if paused {
             input = None;
         }
-        self.last_live_input = source.live().then_some(acquired);
+        self.last_input = Some(acquired);
         let publishing = source.live() && source.peers.load(Acquire) != 0;
         if let Some(next) = input {
             self.preview_dirty = !source.live();
