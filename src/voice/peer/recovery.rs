@@ -91,6 +91,39 @@ impl Recovery {
 }
 
 impl Room {
+    // A browser can still be applying the initial mic answer when our
+    // follow-up offer for a running share arrives. It can ignore that offer
+    // as glare even though the original voice connection is healthy. Only
+    // retry unacknowledged layout changes. Never restart ICE on this path.
+    async fn recover_media(&mut self, now: Instant) -> Result<(), String> {
+        let Some((&id, proposal)) = self.offers.iter_mut().find(|(id, offer)| {
+            offer.pending.is_some()
+                && now >= offer.sent + Duration::from_secs(1 << offer.media_retries)
+                && self
+                    .peers
+                    .get(id)
+                    .is_some_and(|link| link.recovery.lock().unwrap().state == State::Connected)
+        }) else {
+            return Ok(());
+        };
+        if proposal.media_retries == MAX_RETRIES {
+            // The pending description was never committed. Release its slot
+            // so a later Retry or a queued source change can negotiate again.
+            self.offers.remove(&id);
+            if self.retry.remove(&id) {
+                self.renegotiate(id).await?;
+            }
+            return Ok(());
+        }
+        proposal.sent = now;
+        proposal.media_retries += 1;
+        self.wire.send(
+            "voice-offer",
+            json!({"targetUserId":id, "offer":proposal.pending, "offerId":proposal.id}),
+        );
+        Ok(())
+    }
+
     pub(in crate::voice) async fn recover(&mut self, now: Instant) -> Result<(), String> {
         // Take at most one action each tick. Never hold a lock during SDP
         // generation, or leave a delayed task that can outlive a departure.
@@ -109,7 +142,7 @@ impl Room {
             }
             due.then(|| (id, link.pc.clone()))
         }) else {
-            return Ok(());
+            return self.recover_media(now).await;
         };
         if let Some(proposal) = self.offers.get(&id) {
             // The answer may be late or lost. Reuse its offer ID and the

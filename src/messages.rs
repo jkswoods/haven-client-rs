@@ -1100,6 +1100,10 @@ impl App {
         eg::Panel::bottom("composer")
             .frame(eg::Frame::new().fill(p.bg).inner_margin(15))
             .show_inside(root, |ui| self.compose(ui, p));
+        if let Some(call) = &mut self.call {
+            call.screen
+                .position_player(root.available_rect_before_wrap());
+        }
         eg::CentralPanel::default()
             .frame(
                 eg::Frame::new()

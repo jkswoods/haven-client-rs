@@ -79,6 +79,20 @@ impl<T> Dialog<T> {
             ]);
         }
     }
+    pub(crate) fn drag(&mut self, from: eg::Pos2, to: eg::Pos2) {
+        let pointer = |pos, pressed| eg::Event::PointerButton {
+            pos,
+            button: eg::PointerButton::Primary,
+            pressed,
+            modifiers: eg::Modifiers::NONE,
+        };
+        self.frame(vec![eg::Event::PointerMoved(from)]);
+        self.frame(vec![pointer(from, true)]);
+        self.frame(vec![eg::Event::PointerMoved(from + (to - from) * 0.5)]);
+        self.frame(vec![eg::Event::PointerMoved(to)]);
+        self.frame(vec![pointer(to, false)]);
+        self.frame(vec![]);
+    }
     pub(crate) fn key(&mut self, key: eg::Key, modifiers: eg::Modifiers) {
         for pressed in [true, false] {
             self.frame(vec![eg::Event::Key {

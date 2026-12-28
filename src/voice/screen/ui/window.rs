@@ -2,6 +2,13 @@
 //! or the window never opens another stream or another decoder.
 use super::{eg, Feed, Palette, Screens, Stage};
 
+pub(super) fn maximise(ctx: &eg::Context) {
+    if ctx.viewport_id() != eg::ViewportId::ROOT {
+        let maximised = ctx.input(|i| i.viewport().maximized == Some(true));
+        ctx.send_viewport_cmd(eg::ViewportCommand::Maximized(!maximised));
+    }
+}
+
 const GAP: f32 = 5.;
 pub(super) const CAPTION: f32 = 23.;
 
@@ -90,7 +97,7 @@ impl Screens {
         let mut close = false;
         ctx.show_viewport_immediate(id, window, |root, class| {
             if class != eg::ViewportClass::Immediate {
-                self.stage = Stage::Expanded;
+                self.present(Stage::Expanded);
                 return;
             }
             crate::desktop::resize(root.ctx());
@@ -98,8 +105,11 @@ impl Screens {
                 close = true;
                 return;
             }
-            if root.input_mut(|i| i.consume_key(eg::Modifiers::NONE, eg::Key::Escape)) {
-                self.stage = Stage::Chat;
+            if root.input(|i| i.viewport().minimized == Some(true))
+                || (!eg::Popup::is_any_open(root.ctx())
+                    && root.input_mut(|i| i.consume_key(eg::Modifiers::NONE, eg::Key::Escape)))
+            {
+                self.present(Stage::Picture);
                 return;
             }
             eg::CentralPanel::default()
@@ -117,7 +127,14 @@ impl Screens {
     }
     pub(crate) fn viewport_contents(&mut self, ui: &mut eg::Ui, p: Palette) {
         let drag = eg::Rect::from_min_size(ui.cursor().min, eg::vec2(ui.available_width(), 34.));
-        let region = ui.interact(drag, ui.id().with("move-viewer"), eg::Sense::drag());
+        let region = ui.interact(
+            drag,
+            ui.id().with("move-viewer"),
+            eg::Sense::click_and_drag(),
+        );
+        if region.double_clicked() {
+            maximise(ui.ctx());
+        }
         if region.drag_started() {
             ui.ctx().send_viewport_cmd(eg::ViewportCommand::StartDrag);
         }
@@ -174,6 +191,42 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn maximise_and_restore_target_only_the_detached_player() {
+        let ctx = eg::Context::default();
+        ctx.set_embed_viewports(false);
+        let player = eg::ViewportId::from_hash_of("haven-video-viewer");
+        for maximised in [false, true] {
+            eg::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+                let mut input = eg::RawInput {
+                    viewport_id: viewport.ids.this,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .entry(viewport.ids.this)
+                    .or_default()
+                    .maximized = Some(maximised);
+                let _ = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+            });
+            let out = ctx.run_ui(eg::RawInput::default(), |ui| {
+                maximise(ui.ctx());
+                ui.ctx().show_viewport_immediate(
+                    player,
+                    eg::ViewportBuilder::default(),
+                    |child, _| maximise(child.ctx()),
+                );
+            });
+            assert!(out.viewport_output[&player].commands.iter().any(
+                |cmd| matches!(cmd,eg::ViewportCommand::Maximized(value) if *value != maximised)
+            ));
+            assert!(!out.viewport_output[&eg::ViewportId::ROOT]
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, eg::ViewportCommand::Maximized(_))));
         }
     }
 
@@ -239,6 +292,12 @@ mod tests {
             assert!(panel.item.pinned);
             panel.click(&i::PANELS_TOP_LEFT.to_string());
             assert!(panel.item.spotlight);
+            panel.click(&i::MINIMIZE_2.to_string());
+            assert_eq!(panel.item.stage, Stage::Picture);
+            assert!(!panel.item.pinned);
+            assert!(rx.try_recv().is_err());
+            panel.item.present(Stage::Window);
+            assert_eq!(rx.try_recv().unwrap().0, "request-video-keyframe");
             panel.click(&i::PANEL_RIGHT.to_string());
             assert_eq!(panel.item.stage, Stage::Chat);
             assert!(rx.try_recv().is_err());

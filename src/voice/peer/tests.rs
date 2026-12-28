@@ -305,6 +305,99 @@ async fn restart_after_ice_candidates_are_lost_keeps_both_microphones() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connected_mic_survives_dropped_media_offers_and_the_retry_budget_resets() {
+    let mut clients = [Client::new(1), Client::new(2)];
+    clients[1].room.offer(1).await.unwrap();
+    exchange(&mut clients, "healthy microphone", |all| {
+        all.iter()
+            .all(|c| c.audible() >= 4 && c.room.offers.is_empty())
+    })
+    .await;
+    let pc = clients[0].room.peers[&2].pc.clone();
+    let share = screen::Source::synthetic();
+    let _game = share.sound.fixture();
+    share.start(false);
+    clients[1]
+        .room
+        .sink
+        .watch(1, share.id.clone(), eg::Context::default())
+        .unwrap();
+    let host = &mut clients[0];
+    host.room.set_share(Some(share.clone())).await.unwrap();
+    // The browser ignored the follow-up offer while applying our first
+    // answer. The same description must be safe to accept after a retry.
+    let original = crate::protocol::drain(&mut host.commands)
+        .find(|(name, _)| *name == "voice-offer")
+        .unwrap()
+        .1;
+    let at = host.room.offers[&2].sent;
+    for (ms, due) in [
+        (500, false),
+        (1000, true),
+        (2500, false),
+        (3000, true),
+        (7000, true),
+        (14000, false),
+    ] {
+        host.room
+            .recover(at + Duration::from_millis(ms))
+            .await
+            .unwrap();
+        let sent = crate::protocol::drain(&mut host.commands)
+            .filter(|(name, _)| *name == "voice-offer")
+            .collect::<Vec<_>>();
+        assert_eq!(sent.len(), usize::from(due));
+        if due {
+            assert_eq!(sent[0].1, original);
+        }
+    }
+    host.room
+        .recover(at + Duration::from_secs(15))
+        .await
+        .unwrap();
+    assert!(host.room.offers.is_empty());
+    assert!(!host.room.peers[&2].recovery.lock().unwrap().exhausted());
+    host.room.reoffer_share(2).await.unwrap();
+    let next = crate::protocol::drain(&mut host.commands)
+        .find(|(name, _)| *name == "voice-offer")
+        .unwrap()
+        .1;
+    assert_ne!(next["offerId"], original["offerId"]);
+    host.room
+        .signal(
+            "voice-answer",
+            &json!({"from":{"id":2}, "offerId":original["offerId"], "answer":{"sdp":"stale"}}),
+        )
+        .await
+        .unwrap();
+    host.room
+        .recover(host.room.offers[&2].sent + Duration::from_secs(1))
+        .await
+        .unwrap();
+    let before = clients[1].audible();
+    exchange(
+        &mut clients,
+        "successful retry over the original microphone",
+        |all| {
+            all[1].room.sink.decoded_frames() >= 2
+                && all[1].audible() >= before + 3
+                && all[0].room.offers.is_empty()
+        },
+    )
+    .await;
+    assert!(Arc::ptr_eq(&pc, &clients[0].room.peers[&2].pc));
+    clients[0]
+        .room
+        .recover(at + Duration::from_secs(120))
+        .await
+        .unwrap();
+    assert!(crate::protocol::drain(&mut clients[0].commands).all(|(name, _)| name != "voice-offer"));
+    for client in &mut clients {
+        client.room.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn game_track_follows_screen_and_never_replaces_the_microphone() {
     let mut clients = [Client::new(1), Client::new(2)];
     clients[0].room.offer(2).await.unwrap();

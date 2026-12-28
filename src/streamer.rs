@@ -66,6 +66,7 @@ impl App {
             self.outbox.pause_sends();
             if let Some(call) = &mut self.call {
                 call.screen.unwatch();
+                call.screen.close_share_editors();
                 call.screen.stop_camera();
                 if call.screen.choosing() {
                     call.screen.stop();

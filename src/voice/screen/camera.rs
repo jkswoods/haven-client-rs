@@ -51,7 +51,8 @@ impl Screens {
             && !self.has_camera()
             && self.camera.picker.is_none()
             && (self.local.is_none() || self.live())
-            && self.configuring.is_none()
+            && self.replacement.is_none()
+            && !self.options.editing()
             && !self.audio.stop.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub(crate) fn choose_camera(&mut self, ctx: &eg::Context) {
@@ -59,7 +60,6 @@ impl Screens {
             return;
         }
         self.message = None;
-        self.stage = super::Stage::Chat;
         self.camera.opened = Instant::now();
         self.camera.picker = Some(Picker::begin(ctx));
     }
@@ -94,7 +94,7 @@ impl Screens {
             || !self.has_streams
             || self.local.is_some() && !self.live()
             || self.live() && !self.camera.hide_preview
-            || self.configuring.is_some()
+            || self.options.editing()
             || self.audio.stop.load(std::sync::atomic::Ordering::Relaxed)
         {
             return;

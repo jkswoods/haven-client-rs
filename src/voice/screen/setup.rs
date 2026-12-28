@@ -1,8 +1,13 @@
-//! Set the hardware capture cap before opening the OS picker. Application
-//! discovery is local and runs only when the user asks to share audio.
+//! Pick the surface first. The same private preview hosts quality, sound
+//! and final consent. Exploring the app list never opens an audio input.
+mod broadcast;
+mod change;
+mod quality;
+mod review;
+mod sound;
 use super::{
     frame::{Quality, Resolution},
-    game_audio::{self, Application, Choices},
+    game_audio::{self, Application, Check, Signal},
     Screens,
 };
 use crate::{
@@ -11,123 +16,94 @@ use crate::{
     widgets::{self as w, dialog},
     R,
 };
+#[cfg(feature = "preview-examples")]
+pub(crate) use review::example_share;
+use sound::Picker;
+use std::time::{Duration, Instant};
 
 pub(super) const AUDIO_FAILED: &str =
-    "App audio stopped. Choose the app again or share without sound.";
+    "Couldn’t start app audio. Choose the app again or share without sound.";
 
-#[derive(Default)]
 pub(super) struct Options {
     pub quality: Quality,
     pub selected: Option<Application>,
-    apps: Option<Vec<Application>>,
-    pending: Option<Choices>,
+    pub parent: isize,
+    pub cap: u32,
+    pub preview_since: Option<Instant>,
+    pub started: Option<Instant>,
+    picker: Option<Picker>,
+    check: Option<Check>,
+    adjusting: bool,
 }
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            quality: Quality {
+                fps: 30,
+                ..Default::default()
+            },
+            selected: None,
+            parent: 0,
+            cap: 30,
+            preview_since: None,
+            started: None,
+            picker: None,
+            check: None,
+            adjusting: false,
+        }
+    }
+}
+
 impl Options {
     pub fn clear_apps(&mut self) {
-        self.finish_scan();
+        self.close_editor();
+        self.preview_since = None;
+        self.parent = 0;
+        self.started = None;
         self.selected = None;
     }
-    pub fn finish_scan(&mut self) {
-        self.apps = None;
-        self.pending = None;
+    pub fn reset_preview(&mut self) {
+        self.leave_preview();
+        self.preview_since = None;
+        self.cap = self.quality.fps.max(30);
     }
-    fn scan(&mut self, ctx: &eg::Context) {
-        self.clear_apps();
-        self.pending = Some(game_audio::scan(ctx.clone()));
-    }
-    fn audio(&mut self, ui: &mut eg::Ui, p: Palette) {
-        if let Some(rx) = &self.pending {
-            match rx.try_recv() {
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Finding applications…");
-                    });
-                    return;
-                }
-                result => {
-                    self.pending = None;
-                    self.apps = Some(result.unwrap_or_default());
-                }
-            }
-        }
-        let mut enabled = self.apps.is_some();
-        if dialog::switch(ui, p, &mut enabled, "Include sound from one app").changed() {
-            if enabled {
-                self.scan(ui.ctx());
-            } else {
-                self.clear_apps();
-            }
-        }
-        let Some(apps) = &self.apps else {
-            ui.label(
-                R::new("Video only. Your microphone keeps its current setting.")
-                    .color(p.secondary)
-                    .size(13.),
-            );
-            return;
-        };
-        let mut refresh = false;
-        ui.horizontal(|ui| {
-            let current = self
-                .selected
-                .as_ref()
-                .map_or("Choose an application", |a| a.label.as_str());
-            let combo = eg::ComboBox::from_id_salt("game-audio-app")
-                .width((ui.available_width() - 48.).max(140.))
-                .height(164.)
-                .truncate()
-                .selected_text(current.to_owned())
-                .show_ui(ui, |ui| {
-                    ui.set_max_width(300.);
-                    for app in apps {
-                        let title = if cfg!(target_os = "linux") {
-                            format!("{}  ·  {} / {}", app.label, app.pid, app.stream)
-                        } else {
-                            format!("{}  ·  {}", app.label, app.pid)
-                        };
-                        if w::hand(
-                            ui.add(
-                                eg::Button::selectable(self.selected.as_ref() == Some(app), &title)
-                                    .truncate(),
-                            ),
-                        )
-                        .on_hover_text(title)
-                        .clicked()
-                        {
-                            self.selected = Some(app.clone());
-                            ui.close()
-                        }
-                    }
-                });
-            w::hand(combo.response);
-            refresh = w::tool(ui, p, i::REFRESH_CW, "Refresh applications", false).clicked();
-        });
-        let hint = if apps.is_empty() {
-            if cfg!(target_os = "linux") {
-                "Play audio first. Check that pactl and parec are installed."
-            } else {
-                "Open the application and refresh the list."
-            }
-        } else if cfg!(target_os = "linux") {
-            "Only the selected playback stream will be shared."
-        } else {
-            "All sound from that app can be heard, even if you share a different window."
-        };
-        ui.label(R::new(hint).color(p.secondary).size(13.));
-        if refresh {
-            self.scan(ui.ctx());
+    /// Stop listening when leaving the preview. Completed results belong
+    /// to the selected app until the user changes it or starts another test.
+    fn leave_preview(&mut self) {
+        self.picker = None;
+        self.adjusting = false;
+        if !matches!(self.checked(), Some(Signal::Checked(_) | Signal::Failed)) {
+            self.check = None;
         }
     }
-    fn ready(&self) -> bool {
-        self.pending.is_none()
-            && self
-                .apps
-                .as_ref()
-                .is_none_or(|apps| self.selected.as_ref().is_some_and(|a| apps.contains(a)))
+    fn checked(&self) -> Option<Signal> {
+        self.check.as_ref().map(Check::signal)
     }
-    fn tuning(&mut self, ui: &mut eg::Ui, p: Palette, cap: Option<u32>) {
-        w::caption(ui, p, "Quality");
+    pub fn close_editor(&mut self) {
+        self.picker = None;
+        self.check = None;
+        self.adjusting = false;
+    }
+    pub fn editing(&self) -> bool {
+        self.picker.is_some() || self.adjusting
+    }
+    pub fn ready(&self) -> bool {
+        !self.editing() && self.quality.fps <= self.cap && self.checked() != Some(Signal::Failed)
+    }
+    fn quality_label(&self) -> String {
+        format!(
+            "{}p  ·  {} fps  ·  {}",
+            self.quality.size.height(),
+            self.quality.fps,
+            self.quality.kbps.map_or_else(
+                || "Auto".to_owned(),
+                |n| format!("{} Mbps", n as f32 / 1000.)
+            )
+        )
+    }
+    fn tuning(&mut self, ui: &mut eg::Ui, p: Palette, cap: u32) {
+        w::caption(ui, p, "Resolution");
         ui.horizontal_wrapped(|ui| {
             for size in [Resolution::Standard, Resolution::Full, Resolution::Quad] {
                 dialog::tab(
@@ -138,132 +114,57 @@ impl Options {
                     &format!("{}p", size.height()),
                 );
             }
-            ui.separator();
-            for rate in [15, 30, 60].into_iter().filter(|v| *v <= cap.unwrap_or(60)) {
+        });
+        ui.add_space(5.);
+        w::caption(ui, p, "Frame rate");
+        ui.horizontal_wrapped(|ui| {
+            for rate in [15, 30, 60].into_iter().filter(|v| *v <= cap) {
                 dialog::tab(ui, p, &mut self.quality.fps, rate, &format!("{rate} fps"));
             }
         });
-        const RATES: [Option<u32>; 8] = [
-            None,
-            Some(500),
-            Some(1000),
-            Some(2000),
-            Some(4000),
-            Some(6000),
-            Some(8000),
-            Some(10000),
-        ];
-        if cap.is_some() {
-            // A nested ComboBox would dismiss the stream popup.
-            w::caption(ui, p, "Bitrate in Mbps");
-            ui.horizontal_wrapped(|ui| {
-                for rate in RATES {
-                    let title = rate.map_or("Auto".into(), |k| format!("{}", k as f32 / 1000.));
-                    dialog::tab(ui, p, &mut self.quality.kbps, rate, &title);
-                }
-            });
-            return;
-        }
-        ui.horizontal(|ui| {
-            let label = |kbps: Option<u32>| {
-                kbps.map_or("Auto".to_owned(), |n| format!("{} Mbps", n as f32 / 1000.))
-            };
-            ui.label("Bitrate");
-            let combo = eg::ComboBox::from_id_salt("bitrate")
-                .width(100.)
-                .selected_text(label(self.quality.kbps))
-                .show_ui(ui, |ui| {
-                    for kbps in RATES {
-                        w::hand(ui.selectable_value(&mut self.quality.kbps, kbps, label(kbps)));
-                    }
-                });
-            w::hand(combo.response);
-            ui.label(R::new("per connection · VP8").size(12.).color(p.muted));
+        ui.add_space(5.);
+        w::caption(ui, p, "Bitrate in Mbps");
+        ui.horizontal_wrapped(|ui| {
+            for rate in [
+                None,
+                Some(500),
+                Some(1000),
+                Some(2000),
+                Some(4000),
+                Some(6000),
+                Some(8000),
+                Some(10000),
+            ] {
+                let title = rate.map_or("Auto".into(), |k| format!("{}", k as f32 / 1000.));
+                dialog::tab(ui, p, &mut self.quality.kbps, rate, &title);
+            }
         });
-    }
-    fn controls(&mut self, ui: &mut eg::Ui, p: Palette) {
-        self.tuning(ui, p, None);
-        ui.label(
-            R::new(
-                if self.quality.fps == 60 || self.quality.size == Resolution::Quad {
-                    "High CPU and upload usage. Actual frame rate depends on your device."
-                } else {
-                    "Try 30 fps for games or 15 fps to save bandwidth."
-                },
-            )
-            .size(13.)
-            .color(p.secondary),
-        );
-        ui.add_space(6.);
-        self.audio(ui, p);
-    }
-    pub fn summary(&self, ui: &mut eg::Ui, p: Palette) {
-        let name = self.selected.as_ref().map_or("Video only".to_owned(), |a| {
-            format!("Audio from {}", a.label)
-        });
-        let text = format!(
-            "{}p  ·  {} fps  ·  {name}",
-            self.quality.size.height(),
-            self.quality.fps
-        );
-        ui.add(eg::Label::new(R::new(&text).color(p.accent).size(13.)).truncate())
-            .on_hover_text(text);
     }
 }
 
-impl Options {
-    fn dialog(&mut self, ctx: &eg::Context, p: Palette, allowed: bool) -> (bool, bool) {
-        let mut cancel = false;
-        let mut pick = false;
-        let response = dialog::modal(ctx, "screen-options".into(), p).show(ctx, |ui| {
-            eg::Frame::new().inner_margin(18).show(ui, |ui| {
-                ui.set_width((ctx.content_rect().width() - 78.).clamp(270., 480.));
-                ui.horizontal(|ui| {
-                    ui.label(w::glyph(i::MONITOR, 21., p.accent));
-                    ui.label(bold("Share your screen", 20.));
-                    ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                        cancel = w::tool(ui, p, i::X, "Cancel", false).clicked();
-                    });
-                });
-                ui.add_space(6.);
-                eg::ScrollArea::vertical()
-                    .id_salt("share-quality")
-                    .max_height((ctx.content_rect().height() - 187.).clamp(97., 287.))
-                    .show(ui, |ui| {
-                        self.controls(ui, p);
-                    });
-                ui.add_space(12.);
-                ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                    pick = ui
-                        .add_enabled_ui(allowed && self.ready(), |ui| {
-                            w::labeled(ui, p, i::MONITOR, "Choose screen…", true, 168., 34.)
-                                .clicked()
-                        })
-                        .inner;
-                    cancel |= w::hand(ui.button("Cancel")).clicked();
-                });
-            });
-        });
-        (cancel || response.should_close(), pick)
-    }
-}
-#[cfg(feature = "preview-examples")]
-pub(crate) fn example_share(ctx: &eg::Context, p: Palette) {
-    let app = game_audio::example();
-    let mut options = Options {
-        selected: Some(app.clone()),
-        apps: Some(vec![app]),
-        ..Default::default()
-    };
-    options.dialog(ctx, p, true);
-}
 impl Screens {
     pub(super) fn stream_controls(&mut self, ui: &mut eg::Ui, p: Palette) {
         let Some(source) = self.local.as_ref().filter(|s| s.live()) else {
             return;
         };
         let Some(cap) = source.cap() else { return };
-        let button = w::tool(ui, p, i::SLIDERS_HORIZONTAL, "Stream quality", false);
+        let button = if ui.available_width() > 524. {
+            let q = self.options.quality;
+            let summary = format!("{}p · {} fps", q.size.height(), q.fps);
+            w::hand(
+                ui.add(
+                    eg::Button::new((
+                        w::glyph(i::SLIDERS_HORIZONTAL, 15., p.secondary),
+                        bold(&summary, 13.),
+                    ))
+                    .min_size(eg::vec2(135., 30.))
+                    .corner_radius(8),
+                ),
+            )
+            .on_hover_text("Stream quality")
+        } else {
+            w::tool(ui, p, i::SLIDERS_HORIZONTAL, "Stream quality", false)
+        };
         eg::Popup::menu(&button)
             .close_behavior(eg::PopupCloseBehavior::CloseOnClickOutside)
             .frame(w::panel(p).inner_margin(14))
@@ -284,7 +185,7 @@ impl Screens {
         );
         // Keep the controls stationary while the live counters change.
         let was = self.options.quality;
-        self.options.tuning(ui, p, Some(cap));
+        self.options.tuning(ui, p, cap);
         if was != self.options.quality && !source.adjust(self.options.quality) {
             self.options.quality = was;
         }
@@ -335,14 +236,6 @@ impl Screens {
                 "Changes apply to this stream immediately."
             },
         );
-    }
-    pub(super) fn configure(&mut self, ctx: &eg::Context, p: Palette) {
-        let (cancel, pick) = self.options.dialog(ctx, p, self.has_streams);
-        if cancel {
-            self.stop()
-        } else if pick && self.options.ready() {
-            self.pick_window(ctx)
-        }
     }
 }
 

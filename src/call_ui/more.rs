@@ -40,7 +40,7 @@ impl CallMenu {
             start: call.start,
             camera: !app.prefs.streamer && call.screen.can_choose_camera(),
             on_camera: call.screen.has_camera(),
-            share: call.screen.has_streams && !call.screen.choosing(),
+            share: !app.prefs.streamer && call.screen.has_streams && !call.screen.choosing(),
             sharing: call.screen.live() || call.screen.requesting(),
             clips: app.can_clip(),
             buffering: call.audio.clipping(),

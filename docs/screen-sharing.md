@@ -4,33 +4,45 @@
 
 ## Share a game
 
-1. [Join voice](calls.md), then choose **⋯ → Share screen**. Haven starts with video only. Your mic keeps its current setting.
-2. Choose a **Quality** setting. The default is 720p at 15 fps. Try 30 fps for movement, or 1080p for small text. You can go up to 1440p and 60 fps. **Auto** sets the bitrate from the video size and frame rate. Fixed targets range from 0.5 to 10 Mbps.
-3. For game sound, enable **Include sound from one app**. Choose the app that is playing audio. **This is a separate choice from the window you show.** Check both names. If you only want video, leave sound off.
-4. Select **Choose screen…**. Pick a window or display in the system picker. Review the private preview, destination and audio source before choosing **Start sharing**. People joining the call later can also see and hear the share.
-5. Choose **⋯ → Stop sharing** or press **Ctrl+Shift+S** (**⌘+Shift+S** on macOS) in Haven. To switch windows, displays or sound sources, stop and start a new share. Leaving voice, disconnecting or switching servers stops capture.
+1. [Join voice](calls.md) and choose **⋯ → Share screen**. Pick a window or display in the system picker. The moving preview is private. Check the call name at the top and use **Change source** if the picture is wrong.
+2. For game sound, choose **Add app audio**. Start playback, choose the app making the sound, then select **Use app**. **The picture and sound are separate choices.** Leave audio off for video only.
+3. Use **Check sound** while the game makes noise. The eight-second meter runs locally. **Stop test** ends it early. Nothing from the test goes to the call or a recording. If the app was silent, play something and retest or choose **Share anyway** to let sound start later. If the app failed to open, retest, change apps or remove app audio before starting.
+4. Choose **Start sharing**. Haven waits for the server to accept the share. People already in the call and people joining later can watch it. Your microphone keeps its current setting.
+
+![A private preview of the selected window, destination, quality and app sound](share-settings.png)
+
+**Cancel** or **Esc** closes the preview. A child page returns to the preview first. An unconfirmed preview closes after 90 seconds. **Stop sharing** or **Ctrl+Shift+S** (**⌘+Shift+S** on macOS) in Haven ends both the video and its app audio. Leaving voice, disconnecting or switching servers also stops capture.
 
 ### Adjust a live share
 
-Use the **sliders** beside **Stop sharing** to open **Stream quality**. Change resolution, bitrate or frame rate without leaving the call. Your starting frame rate sets the highest capture rate for that share. For example, after starting at 30 fps you can drop to 15 fps and return to 30 fps. Restart the share for 60 fps.
+The live bar shows where you’re sharing. The eye counts viewers when the server supplies a viewer list. A moving level meter means Haven is receiving sound from the app. It cannot confirm a viewer’s device or volume.
+
+- **Pause** shows a pause image and silences the app. Your microphone and camera keep their own settings. Choose **Resume** when you’re ready.
+- **Switch window** pauses the share while you pick a new window or display. Review the new picture, then choose **Switch and resume**. Viewers stay connected. The original app audio selection stays in place. Cancelling keeps the original share paused.
+- **Mute app** silences the game while leaving the picture and your microphone alone. Choose **Unmute app** to restore it.
+- **App audio → Change app…** pauses the share before listing applications. Choose **Switch audio**, then **Resume**. If you started with video only, start a new share to include sound.
+
+**Stream quality** defaults to **Smooth** at 720p and 30 fps. Try **Detail** at 1080p for small text or **Save data** at 15 fps. The quality menu in the live bar changes resolution, frame rate and bitrate without interrupting the call. **Auto** chooses a target for the frame size and rate. Fixed targets range from 0.5 to 10 Mbps. Select 60 fps during setup and confirm the faster capture in the picker. A share opened at 30 fps can drop to 15 and return to 30. The maximum resolution is 1440p.
 
 When sending video, the panel shows output dimensions, frames per second, encoded video bitrate per connection and time per frame. If there’s more than one connection, it also estimates total video upload. A direct connection counts once per peer and a relay counts once for everyone it serves. Both figures exclude sound, retransmissions and network overhead. Try a lower bitrate if the send queue is busy. Lower the resolution if encoding takes too long.
 
 The encoder uses software VP8. These settings are ceilings. A large window, a busy game or multiple viewers can reduce the actual frame rate. Direct calls send a copy to each peer. A still screen refreshes once a second and new viewers can request a fresh picture. See the [desktop measurements](performance.md#sharing-a-desktop).
 
-![Share settings with video quality and one game selected for sound](share-settings.png)
-
 ### Which audio is shared?
 
-Haven shares the selected source as a separate mono track. Muting your microphone leaves the game audible. Stop sharing to end both the game picture and its sound. If an app is missing, start playback and choose **Refresh applications**. Haven never switches to recording the whole desktop if that source is unavailable.
+Haven sends one app as a separate mono track. Muting your microphone leaves the game audible. A browser can play several tabs through the same process. Close other tabs or choose video only if that would share something private.
+
+**If viewers can see the game but hear nothing**
+
+1. Play audio in the game. On Windows 11, open the [app picker](share-audio.png) and look for **Active audio session**. Some games use a different process from their launcher or window. Use **Refresh applications** if you started playback after opening the list. An active session can still be silent.
+2. Look for **Sound detected** during the private check, or open the live audio control. **No signal** means Haven hasn’t detected sound for a few seconds. **Audio lost** means capture failed or the app closed. Choose **Retry audio** or **Change app…**. The video keeps going if audio fails. Haven never falls back to capturing the whole desktop.
+3. If the meter moves, have the viewer open the stream and check the stream speaker, volume, deafen setting and browser tab’s sound. The microphone and screen have separate volume controls.
 
 | Platform | Screen | App sound |
 | --- | --- | --- |
-| Windows | System picker | Process loopback on supported Windows builds. Audio from child processes can be included. |
+| Windows | System picker | [Process loopback](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) on supported builds. This can include child processes. Haven lists active playback sessions across output devices before visible window owners. |
 | macOS 14 or later | System sharing picker | ScreenCaptureKit. Other windows of the chosen application can be audible. Allow screen and system audio recording when prompted. |
 | Linux | Desktop portal and PipeWire | Choose a playback stream on a local PulseAudio or compatible PipeWire Pulse server. Install `pactl` and `parec`. Unidentifiable streams are excluded. |
-
-For example, selecting a browser can include sound from several tabs. Close other tabs or choose video only if that would share something private.
 
 ## Use your camera
 
@@ -42,14 +54,20 @@ For example, selecting a browser can include sound from several tabs. Close othe
 
 The camera targets 640 × 480 at 15 fps. On Linux, choose a V4L2 device that supports YUYV video. If a camera disappears, Haven stops its feed. Select another device yourself. An idle camera preview times out after 90 seconds. Camera identifiers stay on your device and last only for setup.
 
-
 ## Watch with friends
 
-Choose **Watch** or click **LIVE** beside a caller. Pick up to four videos, including someone's game and camera at the same time. Watching a screen adds you to the viewer list. Select a tile to hear its shared audio. Use the speaker beside the video controls to turn the game down or choose **Mute stream** without muting the caller. Each open video remembers your choice when you switch tiles. Closing the video resets its volume. The caller’s local volume and mute still apply. Other microphones stay in the call, and game audio stays out of voice clips and speaking indicators.
+Choose **Watch** or click **LIVE** beside a caller. If more than one feed is available, **Watch…** opens a list. You enter the viewer list only when you choose a screen. Your first screen opens in **picture-in-picture** over Haven.
 
-- Select a tile and choose **Focus selected video** to enlarge it. Haven arranges the other pictures below it or to one side, depending on the shape of the video and window. **Return to grid** restores the tiles.
-- Use the window button to watch separately from chat. You can keep it on top or return it to chat. **Esc** exits the expanded view.
-- Close one video or all of them to stop watching without leaving voice. If a picture is slow to appear, use **Retry video**. When a browser shares two feeds, Haven waits for enough information to tell them apart.
+![A movable picture-in-picture stream above chat](picture-in-picture.png)
+
+- Drag the picture or title to move the player. With the picture or title focused, use the arrow keys for smaller adjustments. Drag the marked corner to resize it. Double-click that corner to reset the size. The player stays above the message box.
+- **Expand video** or double-click the picture for the larger view. **Esc** or **Picture-in-picture** returns to the floating player. Use the chevron to hide the picture and keep listening. Show it again to request a fresh frame.
+- **Dock above chat** puts the player in the conversation. Drag the divider underneath or focus it and use the arrow keys to resize. Double-click the divider to reset.
+- In the larger player or separate window, **scroll over the selected picture** to zoom up to 4×. The magnifier jumps to 2×. Drag to pan or focus the picture and use the arrow keys. A small overview marks the visible area while you move. Double-click the zoomed picture to fit it again. Only your view changes.
+- Use **Open video in a separate window** in the larger player or dock to watch outside Haven. Pin it to keep it on top. Double-click the title bar or a single fitted video to maximise or restore the window. Minimise it to return to picture-in-picture, or dock it above chat.
+- Use the speaker to change game volume or **Mute stream** without muting the caller. Each open video remembers its volume when you change views. The caller’s local volume and mute still apply. Game audio stays out of voice clips and speaking indicators.
+
+When other feeds are available, click the player title to open the video list. Choose up to four feeds together. Opening a second feed from picture-in-picture brings both into the dock. Select a tile to hear its shared audio. **Focus selected video** enlarges it. **Return to grid** restores equal tiles. Close one tile or stop watching all of them without leaving voice. If a viewer joins mid-share, Haven Native automatically retries an unanswered offer for the video and sound without restarting the microphone connection. **Retry video** requests a new picture if one is slow to arrive.
 
 ![A wide screen in focus with a second share and a camera below it. The example uses test images.](video-viewer.png)
 

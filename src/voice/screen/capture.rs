@@ -21,6 +21,7 @@ use tokio::sync::mpsc;
 mod bench;
 mod camera;
 mod rate;
+mod window;
 
 const WAIT: Duration = Duration::from_millis(60);
 #[cfg(test)]
@@ -28,25 +29,28 @@ const PERIOD: Duration = Duration::from_millis(1000 / FPS as u64);
 
 pub(in crate::voice) struct Source {
     pub id: String,
+    gate: Mutex<window::Gate>,
     closed: AtomicBool,
     live: AtomicBool,
+    capture_fps: Option<u32>,
     quality: OnceLock<Quality>,
     override_quality: Mutex<Option<Quality>>,
     measurement: Mutex<Option<rate::Stats>>,
     pub(in crate::voice) sound: super::game_audio::Track,
     refresh: AtomicBool,
     peers: AtomicUsize,
-    first: Mutex<Option<Arc<eg::ColorImage>>>,
+    preview: Mutex<Option<Arc<eg::ColorImage>>>,
     error: Mutex<Option<&'static str>>,
     tx: mpsc::Sender<Sample>,
     rx: Mutex<Option<mpsc::Receiver<Sample>>>,
 }
 
 impl Source {
-    fn new() -> Result<Arc<Self>> {
-        Self::named("screen")
+    #[cfg(any(test, feature = "preview-examples"))]
+    pub(super) fn new() -> Result<Arc<Self>> {
+        Self::named("screen", None)
     }
-    fn named(label: &str) -> Result<Arc<Self>> {
+    fn named(label: &str, capture_fps: Option<u32>) -> Result<Arc<Self>> {
         let mut bytes = [0; 16];
         SystemRandom::new()
             .fill(&mut bytes)
@@ -55,15 +59,17 @@ impl Source {
         let (tx, rx) = mpsc::channel(2);
         Ok(Arc::new(Self {
             id,
+            gate: Mutex::default(),
             closed: false.into(),
             live: false.into(),
+            capture_fps,
             quality: OnceLock::new(),
             override_quality: Mutex::default(),
             measurement: Mutex::default(),
             sound: Default::default(),
             refresh: true.into(),
             peers: 0.into(),
-            first: Mutex::default(),
+            preview: Mutex::default(),
             error: Mutex::default(),
             tx,
             rx: Mutex::new(Some(rx)),
@@ -72,8 +78,8 @@ impl Source {
 
     pub(super) fn pick(parent: isize, ctx: eg::Context, fps: u32) -> Result<Arc<Self>> {
         let target = choose_target(parent)?;
-        let source = Self::new()?;
-        let worker = source.clone();
+        let source = Self::named("screen", Some(fps))?;
+        let worker = window::Window::attach(&source);
         std::thread::Builder::new()
             .name("share-capture".into())
             .stack_size(6 * 1024 * 1024)
@@ -90,27 +96,6 @@ impl Source {
             .map_err(|_| "Couldn’t start the screen chooser.")?;
         Ok(source)
     }
-    fn system(&self, target: Target, ctx: &eg::Context, fps: u32) -> Result<()> {
-        let Some(capture) = open_capture(target, fps)? else {
-            return Ok(());
-        };
-        let frames = capture.video();
-        let mut pump = Pump::default();
-        let open = Instant::now();
-        while !self.closed() {
-            match frames.recv_timeout(WAIT) {
-                Ok(frame) => pump.step(self, Some(frame), ctx)?,
-                Err(e) if e.is_timeout() => {
-                    if !pump.seen && open.elapsed() > Duration::from_secs(12) {
-                        return Err("No preview arrived. Choose a different source.");
-                    }
-                    pump.step(self, None, ctx)?;
-                }
-                Err(_) => break,
-            }
-        }
-        Ok(())
-    }
     fn finish(&self, result: Result<()>) {
         if let Err(e) = result {
             *self.error.lock().unwrap() = Some(e);
@@ -121,7 +106,7 @@ impl Source {
         self.closed.store(true, Release);
         self.live.store(false, Release);
         self.sound.stop();
-        self.first.lock().unwrap().take();
+        self.preview.lock().unwrap().take();
     }
     #[cfg(test)]
     pub(in crate::voice) fn start(&self, detail: bool) {
@@ -138,8 +123,8 @@ impl Source {
         if self.closed() || self.quality.set(quality).is_err() {
             return;
         }
-        self.first.lock().unwrap().take();
         self.live.store(true, Release);
+        self.preview.lock().unwrap().take();
     }
     pub fn live(&self) -> bool {
         self.live.load(Acquire) && !self.closed()
@@ -151,7 +136,7 @@ impl Source {
         *self.error.lock().unwrap()
     }
     pub fn preview(&self) -> Option<Arc<eg::ColorImage>> {
-        self.first.lock().unwrap().clone()
+        self.preview.lock().unwrap().clone()
     }
     pub fn subscribe(&self) -> Option<mpsc::Receiver<Sample>> {
         self.rx.lock().unwrap().take()
@@ -170,17 +155,26 @@ impl Source {
     }
     #[cfg(test)]
     pub(in crate::voice) fn fixture(label: &str) -> Arc<Self> {
-        let source = Self::named(label).unwrap();
-        let worker = source.clone();
+        Self::demo(label, 320, 180)
+    }
+    #[cfg(test)]
+    pub(super) fn synthetic_replacement() -> Arc<Self> {
+        Self::demo("screen", 480, 270)
+    }
+    #[cfg(test)]
+    fn demo(label: &str, width: u32, height: u32) -> Arc<Self> {
+        let source = Self::named(label, None).unwrap();
+        let worker = window::Window::attach(&source);
         let ctx = eg::Context::default();
         std::thread::spawn(move || {
             let mut pump = Pump::default();
-            let mut input = frame::fixture(320, 180);
+            let mut input = frame::fixture(width, height);
             let mut tick = 0;
-            while !worker.closed() {
-                let offset = (tick % 145 + 10) * 320 * 4;
+            while let Some((start, dst)) = worker.current() {
+                let offset = (tick % 145 + 10) * width as usize * 4;
                 input.vframe[offset..offset + 180].fill(235);
-                pump.step(&worker, Some(input.clone()), &ctx).unwrap();
+                pump.deliver(&dst, Some(input.clone()), &ctx, start)
+                    .unwrap();
                 tick += 1;
                 std::thread::sleep(PERIOD);
             }
@@ -191,12 +185,15 @@ impl Source {
 
 #[derive(Default)]
 struct Pump {
+    paused: bool,
+    last_live_input: Option<Instant>,
     frame: Frame,
     using: Option<Quality>,
     report: rate::Window,
     encoder: Option<vp8_encoder::Encoder>,
     last: Option<Instant>,
-    seen: bool,
+    previewed: Option<Instant>,
+    preview_dirty: bool,
     pending: Option<frame::Damage>,
     patch: frame::Patch,
     retry: bool,
@@ -211,12 +208,43 @@ impl Pump {
         input: Option<VideoFrame>,
         ctx: &eg::Context,
     ) -> Result<()> {
-        if source.closed() {
+        self.deliver(source, input, ctx, Instant::now())
+    }
+    fn deliver(
+        &mut self,
+        source: &Source,
+        mut input: Option<VideoFrame>,
+        ctx: &eg::Context,
+        acquired: Instant,
+    ) -> Result<()> {
+        let Some((paused, since)) = source.state_at(acquired) else {
             return Ok(());
-        }
+        };
         let start = Instant::now();
+        // The user can pause and resume within the same capture interval.
+        // Check the boundary as well as the current state so a late heartbeat
+        // never replays pixels that crossed that boundary.
+        let crossed = self
+            .last_live_input
+            .zip(since)
+            .is_some_and(|(prev, cut)| prev < cut);
+        if paused != self.paused || crossed {
+            // Discard the old prediction chain and any cached pixels. Resume
+            // needs a fresh frame from the approved window.
+            *self = Self {
+                paused,
+                ..Default::default()
+            };
+            if paused {
+                input = Some(window::slate());
+            }
+        } else if paused {
+            input = None;
+        }
+        self.last_live_input = source.live().then_some(acquired);
         let publishing = source.live() && source.peers.load(Acquire) != 0;
         if let Some(next) = input {
+            self.preview_dirty = !source.live();
             self.pending = match &self.latest {
                 Some(old) if publishing => self.frame.changes(old, &next, self.pending.take()),
                 _ => Some(frame::Damage::full(next.size)),
@@ -226,11 +254,20 @@ impl Pump {
         let Some(input) = self.latest.as_ref() else {
             return Ok(());
         };
-        if !self.seen {
-            self.frame.update(input, false)?;
-            *source.first.lock().unwrap() = Some(Arc::new(frame::display(self.frame.picture()?)?));
-            self.seen = true;
-            ctx.request_repaint();
+        if self.preview_dirty
+            && !source.live()
+            && self
+                .previewed
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(125))
+        {
+            let image = Arc::new(self.frame.thumbnail(input)?);
+            let mut slot = source.preview.lock().unwrap();
+            if !source.closed() && !source.live() {
+                *slot = Some(image);
+                self.previewed = Some(start);
+                self.preview_dirty = false;
+                ctx.request_repaint();
+            }
         }
         if !publishing {
             self.report = Default::default();
@@ -239,9 +276,8 @@ impl Pump {
         let now = Instant::now();
         let quality = source.settings().ok_or("Missing sharing options.")?;
         if self.using != Some(quality) {
-            // The private preview uses the standard size. Even a motionless
-            // screen must be reconverted when the published size changes.
-            if self.using.map_or(frame::Resolution::Standard, |v| v.size) != quality.size {
+            // Never reuse the low-resolution private thumbnail for a share.
+            if self.using.is_none_or(|v| v.size != quality.size) {
                 self.pending = Some(frame::Damage::full(input.size));
             }
             if self.using.is_some() {
@@ -294,7 +330,7 @@ impl Pump {
             if output.data.len() > frame::MAX_BYTES {
                 return Err("The frame is too large to share.");
             }
-            if source.live() {
+            if source.live() && source.accepts(acquired) {
                 self.report.sent(output.data.len(), start.elapsed());
                 permit.send(Sample {
                     data: output.data.into(),
@@ -383,11 +419,12 @@ mod tests {
         };
         let large = frame::fixture(1440, 810);
         pump.step(&src, Some(large.clone()), &ctx).unwrap();
-        assert_eq!(pump.frame.size, (1280, 720));
+        assert_eq!(src.preview().unwrap().size, [768, 432]);
+        assert_eq!(pump.frame.size, (0, 0));
         assert!(!src.adjust(full));
         src.publish(full);
         src.peers(1);
-        // The very first public frame after a static 720p preview must be large.
+        // The very first public frame after a static preview must be large.
         pump.step(&src, Some(large), &ctx).unwrap();
         let first = rx.try_recv().unwrap();
         assert!(frame::keyframe(&first.data).unwrap());
@@ -419,6 +456,9 @@ mod tests {
         pump.step(&source, Some(input.clone()), &ctx).unwrap();
         source.start(false);
         source.peers(1);
+        // The private thumbnail never initializes the encoder surface. Size
+        // that surface first so our tiny test encoder survives the first tick.
+        pump.frame.update(&input, false).unwrap();
         // The first keyframe puts us well over this tiny bitrate budget.
         let tiny = vp8_encoder::EncoderConfig::new(160, 90, FPS, 100);
         pump.encoder = Some(vp8_encoder::Encoder::new(tiny).unwrap());
@@ -461,6 +501,41 @@ mod tests {
         pump.step(&source, None, &ctx).unwrap();
         assert!(frame::keyframe(&rx.try_recv().unwrap().data).unwrap());
         assert_eq!(pump.frame.size, (320, 90));
+    }
+
+    #[test]
+    fn moving_review_is_bounded_and_preserves_the_final_change_when_the_desktop_goes_idle() {
+        let source = Source::named("screen", Some(30)).unwrap();
+        let ctx = eg::Context::default();
+        let mut rx = source.subscribe().unwrap();
+        let mut pump = Pump::default();
+        let mut pic = frame::fixture(1920, 1080);
+        pump.step(&source, Some(pic.clone()), &ctx).unwrap();
+        let first = source.preview().unwrap();
+        assert_eq!(first.size, [768, 432]);
+        pic.vframe.fill(72);
+        // Throttle rapid changes, but flush the last one on the next timeout.
+        pump.previewed = Some(Instant::now() + Duration::from_secs(1));
+        pump.step(&source, Some(pic), &ctx).unwrap();
+        assert!(Arc::ptr_eq(&first, &source.preview().unwrap()));
+        pump.previewed = Some(Instant::now() - Duration::from_millis(126));
+        pump.step(&source, None, &ctx).unwrap();
+        let last = source.preview().unwrap();
+        assert_ne!(first.pixels[0], last.pixels[0]);
+        assert_eq!(last.pixels[0], eg::Color32::from_gray(72));
+        assert!(pump.encoder.is_none() && rx.try_recv().is_err());
+        source.start(false);
+        assert!(source.preview().is_none());
+        assert_eq!(source.cap(), Some(30));
+        assert!(source.adjust(Quality {
+            fps: 30,
+            ..Quality::default()
+        }));
+        source.peers(1);
+        pump.step(&source, None, &ctx).unwrap();
+        assert_eq!(pump.frame.size, (1280, 720));
+        assert!(frame::keyframe(&rx.try_recv().unwrap().data).unwrap());
+        assert!(source.preview().is_none());
     }
 
     #[test]

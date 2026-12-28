@@ -339,18 +339,40 @@ fn native_publisher(late: bool, relay: bool) {
     }
     // Send both game tracks over the existing mic connection and check that
     // Haven's stock web client classifies them as a single share.
-    host.voice.screen.synthetic_with_sound();
-    while host.voice.screen.preview().is_none() {
-        tick(&mut host, "screen preview");
-        assert!(start.elapsed() < Duration::from_secs(20));
+    fn start_share(host: &mut Endpoint, tick: &mut dyn FnMut(&mut Endpoint, &str)) {
+        let start = Instant::now();
+        host.voice.screen.synthetic_with_sound();
+        while host.voice.screen.preview().is_none() {
+            tick(host, "screen preview");
+            assert!(start.elapsed() < Duration::from_secs(5));
+        }
+        host.voice.screen.confirm();
+        while !host.voice.screen.live() {
+            tick(host, "game confirmed");
+            assert!(start.elapsed() < Duration::from_secs(10));
+        }
     }
-    host.voice.screen.confirm();
-    while !host.voice.screen.live() {
-        tick(&mut host, "game confirmed");
-        assert!(start.elapsed() < Duration::from_secs(24));
-    }
+    start_share(&mut host, &mut tick);
     if let Some(browser) = early.as_mut() {
         wait_for(browser, &mut host, "check-game", &mut tick);
+        // Silence game audio without touching the microphone, then lose and
+        // replace the source. Neither action should require a new Watch.
+        host.voice.screen.test_mute_game(true);
+        wait_for(browser, &mut host, "check-muted-game", &mut tick);
+        host.voice.screen.test_mute_game(false);
+        wait_for(browser, &mut host, "check-game", &mut tick);
+        host.voice.screen.test_switch_game(false);
+        wait_for(browser, &mut host, "check-muted-game", &mut tick);
+        host.voice.screen.test_switch_game(true);
+        wait_for(browser, &mut host, "check-game", &mut tick);
+        host.voice.mute(true);
+        wait_for(browser, &mut host, "check-muted-mic", &mut tick);
+        host.voice.mute(false);
+        wait_for(browser, &mut host, "check-game", &mut tick);
+        host.voice.screen.test_review_window();
+        wait_for(browser, &mut host, "check-paused", &mut tick);
+        host.voice.screen.test_accept_window();
+        wait_for(browser, &mut host, "check-switched", &mut tick);
     }
     let start = Instant::now();
     while !host.voice.screen.synthetic_camera() {
@@ -369,5 +391,11 @@ fn native_publisher(late: bool, relay: bool) {
         wait_for(&mut browser, &mut host, "check-camera", &mut tick);
         host.voice.screen.stop_camera();
     }
+    wait_for(&mut browser, &mut host, "check-voice", &mut tick);
+    // Reuse the call with a new share ID. The viewer must get a new
+    // playable element even if Chrome keeps a transceiver from last time.
+    start_share(&mut host, &mut tick);
+    wait_for(&mut browser, &mut host, "check-game", &mut tick);
+    host.voice.screen.stop();
     wait_for(&mut browser, &mut host, "check-voice", &mut tick);
 }
