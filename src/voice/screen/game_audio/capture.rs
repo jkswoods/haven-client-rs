@@ -70,7 +70,13 @@ impl State {
     // Reject queued samples as soon as a control takes effect. Give a newly
     // audible app a fresh measurement window instead of showing an old peak.
     fn cut(&mut self) {
-        self.changed = Some(Instant::now());
+        // The worker uses this boundary to discard partial blocks and Opus
+        // lookahead. Keep successive changes distinct even on one timer tick.
+        let now = Instant::now();
+        self.changed = Some(
+            self.changed
+                .map_or(now, |last| now.max(last + Duration::from_nanos(1))),
+        );
         if self.meter.opened.is_some() {
             self.meter.opened = self.changed;
         }
@@ -323,7 +329,7 @@ impl Track {
                 .lock()
                 .unwrap()
                 .changed
-                .is_none_or(|cut| captured >= cut)
+                .is_none_or(|cut| captured > cut)
     }
     #[cfg(test)]
     pub(in crate::voice) fn fixture(&self) -> Samples {
@@ -392,6 +398,24 @@ mod tests {
     }
 
     #[test]
+    fn audio_on_a_control_change_tick_is_ambiguous_and_must_be_dropped() {
+        let audio = Track::default();
+        audio.fixture();
+        audio.mute(true);
+        audio.mute(false);
+        let unmuted = audio.control.state.lock().unwrap().changed.unwrap();
+        assert!(!audio.accepts(unmuted));
+        audio.pause(true);
+        audio.pause(false);
+        let resumed = audio.control.state.lock().unwrap().changed.unwrap();
+        assert!(!audio.accepts(resumed));
+        assert!(audio.replace(example()));
+        let switched = audio.control.state.lock().unwrap().changed.unwrap();
+        assert!(!audio.accepts(switched));
+        assert!(audio.accepts(switched + Duration::from_nanos(1)));
+    }
+
+    #[test]
     fn queued_audio_cannot_cross_a_mute_pause_or_change_of_app() {
         let audio = Track::default();
         audio.fixture();
@@ -400,13 +424,15 @@ mod tests {
         audio.mute(true);
         audio.mute(false);
         assert!(!audio.accepts(before));
-        let clear = Instant::now();
+        let next_sample =
+            || audio.control.state.lock().unwrap().changed.unwrap() + Duration::from_nanos(1);
+        let clear = next_sample();
         audio.mute(false);
         assert!(audio.accepts(clear));
         audio.pause(true);
         audio.pause(false);
         assert!(!audio.accepts(clear));
-        let resumed = Instant::now();
+        let resumed = next_sample();
         assert!(audio.accepts(resumed));
         assert!(audio.replace(example()));
         assert!(!audio.accepts(resumed));

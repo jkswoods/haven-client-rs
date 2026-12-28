@@ -9,6 +9,7 @@ pub(super) struct Gate {
     pub(super) worker: Weak<Window>,
     paused: bool,
     since: Option<Instant>,
+    reviewed_switch: bool,
 }
 
 pub(super) struct Window(Mutex<Option<Arc<Source>>>);
@@ -43,6 +44,15 @@ impl Window {
         let mut pump = Pump::default();
         let open = Instant::now();
         while let Some((start, dst)) = self.current() {
+            // The capture channel holds one frame. If the controls changed
+            // between reads, that slot may still hold pixels from before
+            // resume. Empty it before beginning a new wait.
+            if dst
+                .state_at(start)
+                .is_some_and(|(_, cut)| pump.crossed(cut))
+            {
+                let _ = frames.try_recv();
+            }
             let input = match frames.recv_timeout(WAIT) {
                 Ok(frame) => Some(frame),
                 Err(e) if e.is_timeout() => {
@@ -69,8 +79,13 @@ impl Source {
 
     pub(super) fn state_at(&self, acquired: Instant) -> Option<(bool, Option<Instant>)> {
         let gate = self.gate.lock().unwrap();
-        (!self.closed() && gate.since.is_none_or(|t| acquired >= t))
-            .then_some((gate.paused, gate.since))
+        // Switch and resume approves the replacement worker's preview, even
+        // for a static desktop. It never approves the old worker's packets.
+        let cache_cut = gate.since.filter(|_| !gate.reviewed_switch);
+        // The timer can return the same value on either side of a control
+        // change. Only a strictly later capture is safe to publish.
+        (!self.closed() && gate.since.is_none_or(|t| acquired > t))
+            .then_some((gate.paused, cache_cut))
     }
     pub(in crate::voice::screen) fn paused(&self) -> bool {
         self.gate.lock().unwrap().paused
@@ -79,6 +94,7 @@ impl Source {
         let mut gate = self.gate.lock().unwrap();
         if self.live() && gate.paused != paused {
             self.set_gate(&mut gate, paused);
+            gate.reviewed_switch = false;
         }
     }
     fn set_gate(&self, gate: &mut Gate, paused: bool) {
@@ -122,6 +138,7 @@ impl Source {
         gate.worker = Arc::downgrade(&new);
         preview.close();
         self.set_gate(&mut gate, false);
+        gate.reviewed_switch = true;
         true
     }
 }
@@ -157,6 +174,77 @@ pub(super) fn slate() -> VideoFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_rejects_an_in_flight_frame_and_queued_packet_on_the_same_clock_tick() {
+        let src = Source::new().unwrap();
+        let mut rx = src.subscribe().unwrap();
+        let mut pump = Pump::default();
+        let ctx = eg::Context::default();
+        src.start(false);
+        src.peers(1);
+        src.pause(true);
+        src.pause(false);
+
+        // Two Instant::now() calls may return the same value. Model that
+        // exact tick, irrespective of the host's timer resolution.
+        let cut = src.gate.lock().unwrap().since.unwrap();
+        pump.deliver(&src, Some(frame::fixture(640, 360)), &ctx, cut)
+            .unwrap();
+        assert!(pump.latest.is_none());
+        assert!(rx.try_recv().is_err());
+        assert!(!src.accepts(cut));
+        let fresh = cut + Duration::from_nanos(1);
+        assert!(src.accepts(fresh));
+        pump.deliver(&src, Some(frame::fixture(320, 180)), &ctx, fresh)
+            .unwrap();
+        assert!(frame::keyframe(&rx.try_recv().unwrap().data).unwrap());
+    }
+
+    #[test]
+    fn a_cached_picture_from_the_cutover_tick_is_never_replayed() {
+        let src = Source::new().unwrap();
+        let ctx = eg::Context::default();
+        let mut pump = Pump::default();
+        src.start(false);
+        // Capture a desktop with no viewers. A viewer joins immediately
+        // after a pause and resume, before any new pixels have arrived.
+        pump.step(&src, Some(frame::fixture(320, 180)), &ctx)
+            .unwrap();
+        src.pause(true);
+        src.pause(false);
+        let cut = src.gate.lock().unwrap().since.unwrap();
+        pump.last_input = Some(cut);
+        src.peers(1);
+        pump.deliver(&src, None, &ctx, cut + Duration::from_nanos(1))
+            .unwrap();
+        assert!(pump.latest.is_none());
+        assert!(src.subscribe().unwrap().try_recv().is_err());
+    }
+
+    #[test]
+    fn a_pause_before_the_first_live_tick_invalidates_the_initial_preview() {
+        let src = Source::new().unwrap();
+        let mut rx = src.subscribe().unwrap();
+        let mut pump = Pump::default();
+        let ctx = eg::Context::default();
+        pump.step(&src, Some(frame::fixture(320, 180)), &ctx)
+            .unwrap();
+        assert!(src.preview().is_some());
+        src.start(false);
+        src.peers(1);
+        src.pause(true);
+        src.pause(false);
+        let cut = src.gate.lock().unwrap().since.unwrap();
+        pump.deliver(&src, None, &ctx, cut + Duration::from_nanos(1))
+            .unwrap();
+        assert!(pump.latest.is_none());
+        assert!(rx.try_recv().is_err());
+        pump.step(&src, Some(frame::fixture(640, 360)), &ctx)
+            .unwrap();
+        assert!(frame::keyframe(&rx.try_recv().unwrap().data).unwrap());
+        assert_eq!(pump.frame.size, (640, 360));
+    }
 
     #[test]
     fn a_pause_and_resume_between_capture_ticks_cannot_reuse_old_pixels() {
@@ -240,7 +328,10 @@ mod tests {
             assert!(!source.accepts(stale));
             let (start, active) = new.current().unwrap();
             assert!(Arc::ptr_eq(&active, &source));
-            review.deliver(&active, None, &ctx, start).unwrap();
+            let after = active.gate.lock().unwrap().since.unwrap() + Duration::from_nanos(1);
+            review
+                .deliver(&active, None, &ctx, start.max(after))
+                .unwrap();
             assert!(frame::keyframe(&rx.try_recv().unwrap().data).unwrap());
             assert_eq!(review.frame.size, (width, 180));
             old = new;
