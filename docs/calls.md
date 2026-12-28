@@ -18,7 +18,7 @@ Use the pop-out button beside **Leave call** to pin the floating controls. Drag 
 
 **Show messages from the call channel** is off by default. Turn on names and enable messages to see up to two short previews for seven seconds. Only eligible messages from the public channel you joined are shown. Private messages, disappearing posts and muted activity stay out. Sharing your screen or turning on Streamer Mode hides these previews.
 
-[Call menu](call-menu.png) · [Compact window](call-compact.png) · [Overlay settings](call-overlays.png)
+[Call menu](call-menu.png) · [Compact window](call-compact.png) · [Overlay settings](call-overlays.png) · [Speaking animation](speaking-wave.gif)
 
 ### Save a moment to the soundboard
 
@@ -74,7 +74,7 @@ If you control the track, you can turn on **Use media keys for this track**. Pla
 
 ### If a headset goes silent
 
-In the call, open **Settings → Voice & audio → Devices**. Check **Microphone** and **Speakers or headphones**, then choose **Restart audio** (the circular arrow in a narrow window). Haven reopens the selected devices without leaving the call or unmuting you. If a disconnect deafened you, undeafen first. Choose **Play test sound** to check playback and unmute when you’re ready.
+In the call, open [**Settings → Voice & audio → Devices**](call-devices.png). Check **Microphone** and **Speakers or headphones**, then choose **Restart audio** (the circular arrow in a narrow window). Haven reopens the selected devices without leaving the call or unmuting you. If a disconnect deafened you, undeafen first. Choose **Play test sound** to check playback and unmute when you’re ready.
 
 On Windows 11, opening a Bluetooth Classic headset’s mic can [switch the headset into hands-free mode](https://learn.microsoft.com/en-us/windows-hardware/drivers/bluetooth/bluetooth-classic-audio). Sound quality can change, but other apps should keep playing. If everything goes silent, leave the call and reconnect the headset. To isolate the issue, keep the headphones selected for playback and try a laptop or USB mic for the next call.
 

@@ -26,6 +26,8 @@ fn fresh_installs_skip_the_guide_and_upgrades_show_it_once() {
     assert!(!launch("0.0.2-alpha.16"));
     assert!(launch("0.0.2-alpha.18"));
     assert!(!launch("0.0.2-alpha.18"));
+    assert!(launch("0.0.2-alpha.19"));
+    assert!(!launch("0.0.2-alpha.19"));
     assert!(launch("0.0.2"));
     assert!(!launch("0.0.2"));
 }
@@ -51,7 +53,7 @@ fn upgrades_from_before_the_marker_do_not_read_server_data() {
 #[test]
 fn every_highlight_has_a_valid_local_image_and_instructions() {
     assert_eq!(
-        VERSION, "0.0.2-alpha.18",
+        VERSION, "0.0.2-alpha.19",
         "review the What's new stories for this release"
     );
     for story in STORIES {
@@ -212,8 +214,13 @@ fn navigate_zoom_and_dismiss_in_both_window_sizes() {
         assert!(!f.guide.visible && f.guide.texture.is_none());
         assert_eq!(f.action, None);
         f.guide.open();
-        f.click("Choose window…");
-        assert_eq!(f.action, Some(Action::Share));
+        f.click("Open overlays");
+        assert_eq!(f.action, Some(Action::Overlays));
+        assert!(!f.guide.visible);
+        f.guide.open();
+        f.click("Next");
+        f.click("Open devices");
+        assert_eq!(f.action, Some(Action::Devices));
         assert!(!f.guide.visible);
         f.guide.open();
         f.click("Next");
@@ -228,10 +235,11 @@ fn navigate_zoom_and_dismiss_in_both_window_sizes() {
 fn guide_respects_unavailable_settings_and_escape() {
     let mut f = Window::new(eg::vec2(520., 480.));
     f.shortcuts = false;
-    assert!(f.label("Choose window…").is_none());
+    assert!(f.label("Open overlays").is_none());
     assert!(f.label(STORIES[0].heading).is_some());
     f.click(STORIES[1].tab);
     assert!(f.label(STORIES[1].heading).is_some());
+    assert!(f.label("Open devices").is_none());
     f.click(STORIES[2].tab);
     assert!(f.label("Call health").is_none());
     f.key(eg::Key::Escape);

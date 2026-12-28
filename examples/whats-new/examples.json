@@ -1,7 +1,5 @@
 [
-  { "screen": "whats-new", "name": "screen-sharing", "index": 0 },
-  { "screen": "whats-new", "name": "game-audio", "index": 1 },
-  { "screen": "whats-new", "name": "live-controls", "index": 2 },
-  { "screen": "whats-new", "name": "picture-in-picture", "index": 3 },
-  { "screen": "whats-new", "name": "zoom-and-focus", "index": 4 }
+  { "screen": "whats-new", "name": "speaking-indicator", "index": 0 },
+  { "screen": "whats-new", "name": "restart-audio", "index": 1 },
+  { "screen": "whats-new", "name": "joining-calls", "index": 2 }
 ]
