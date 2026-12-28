@@ -84,6 +84,7 @@ fn playback(item: &Value, server: Server) -> Option<Application> {
         stream,
         instance,
         label,
+        active: false,
     })
 }
 pub(super) fn list() -> Vec<Application> {

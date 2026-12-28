@@ -116,6 +116,40 @@ pub(super) struct Frame {
     resizer: fir::Resizer,
 }
 impl Frame {
+    /// Private review never needs a full-size video frame or a round trip
+    /// through I420. Reuse the scaler and write directly into the UI image.
+    pub fn thumbnail(&mut self, frame: &VideoFrame) -> Result<eg::ColorImage> {
+        if !valid_input(frame) {
+            return Err("This window can’t be shared at its current size.");
+        }
+        let swap = match frame.pix_fmt {
+            PixFmt::Bgra | PixFmt::Bgr0 => true,
+            PixFmt::Rgba | PixFmt::Rgb0 => false,
+            _ => return Err(CONVERSION),
+        };
+        let (w, h) = frame.size;
+        let (width, height) = fit(w, h, 768, 432);
+        let mut image =
+            eg::ColorImage::filled([width as usize, height as usize], eg::Color32::BLACK);
+        let typ = fir::PixelType::U8x4;
+        let input = fir::images::ImageRef::new(w, h, &frame.vframe, typ).map_err(|_| CONVERSION)?;
+        let mut scaled = fir::images::Image::from_slice_u8(width, height, image.as_raw_mut(), typ)
+            .map_err(|_| CONVERSION)?;
+        let options = fir::ResizeOptions::new()
+            .resize_alg(fir::ResizeAlg::Interpolation(fir::FilterType::Bilinear))
+            .use_alpha(false);
+        self.resizer
+            .resize(&input, &mut scaled, &options)
+            .map_err(|_| CONVERSION)?;
+        for pixel in image.as_raw_mut().as_chunks_mut::<4>().0 {
+            if swap {
+                pixel.swap(0, 2);
+            }
+            pixel[3] = 255;
+        }
+        Ok(image)
+    }
+
     /// Compare all the pixels against the previous input. Split the
     /// source where the same boundary is an even row of the I420 image.
     /// Each band can then be scaled at exactly the full picture's ratio.
@@ -142,6 +176,7 @@ impl Frame {
         Some(first * rows..(last + 1) * rows)
     }
 
+    #[cfg(test)]
     pub fn update(&mut self, frame: &VideoFrame, detail: bool) -> Result<()> {
         self.update_rows(
             frame,

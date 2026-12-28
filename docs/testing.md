@@ -25,6 +25,31 @@ Run `cargo test --locked -- game::window:: game::display:: sounds::overlay::` fo
 2. Return to the centre before releasing to cancel. Try a folder and a spare mouse button too. Switch apps while holding a selection. Release should neither play a clip nor pull you back to the game.
 3. If Windows leaves the game in focus, check that moving the camera selects nothing and **1–8** works with number keys enabled. Turn off **Give the wheel focus in games** and verify the game keeps focus. Restore your settings afterwards.
 
+## Verify a Windows 11 share with a browser viewer
+
+Use `cargo test --locked -- voice::screen::` for synthetic captures, permission changes and player controls. `python3 dev.py preview community` renders the real sharing controls and a fictional conversation at 1040 × 700 and 520 × 480. Check the source and sound pages, live and paused states, picture-in-picture, dock, larger player, zoom and grid.
+
+The optional hardware test needs Windows 11, the normal development dependencies and a working default playback device. Expect two short, quiet tones on that device. Keep the volume comfortable. The test does not adjust system volume, use the microphone or join a server. It starts two temporary playback processes, finds their active sessions, decodes the selected process’s Opus track and checks for the other tone. Closing the selected process must stop capture even though the other process is still playing.
+
+```powershell
+$env:HAVEN_TEST_PROCESS_AUDIO = "1"
+try {
+    cargo test --locked -- --exact voice::screen::game_audio::device_test::windows_selected_application --ignored --test-threads=1
+} finally {
+    Remove-Item Env:HAVEN_TEST_PROCESS_AUDIO
+}
+```
+
+For a full test, use a disposable call, two accounts and non-sensitive content. A synthetic browser test bypasses the OS picker and WASAPI.
+
+1. Play sound in a game or test app on Windows. Open **Share screen**, choose its window and add the **Active audio session** that owns playback. Check that the private meter responds and the other account cannot watch yet.
+2. Start sharing. On the browser account, choose **Watch** and check the sound control. Verify game audio with the sender’s mic muted. Mute just the app, then verify the mic can still be heard. Other apps must stay private.
+3. Pause and switch windows. Cancel once and verify the pause image and silence persist. Confirm a second switch. Video and the original app audio should return on the same player. Change the audio app and explicitly resume.
+4. Close the selected playback process. Check **Audio lost**, uninterrupted video and silence. Pick a new process and resume. Test a late viewer and a second share without leaving voice. Repeat on the relay if available.
+5. With a native viewer, open a share, drag and resize the floating player, dock it, expand it and use **Esc**. Zoom towards both edges of the picture, drag it and double-click to fit. Maximise and restore the separate window. Check the viewer list and volume through every transition. Stop watching and confirm the viewer disappears.
+
+Run `cargo test --locked -- voice::peer::tests::connected_mic_survives` to drop media offers on a connected call. This checks bounded retries, a stale answer, recovery on request and the original microphone connection.
+
 ## Dependency checks
 
 The [dependency workflow](../.github/workflows/osv.yml) runs [Google’s official OSV-Scanner action](https://github.com/google/osv-scanner-action) on every pull request to `main`, push to `main`, manual build and release. A full scan catches existing and newly introduced advisories. Results on `main` also go to GitHub code scanning.
@@ -73,7 +98,7 @@ From the Haven Native repository, run `python3 dev.py fixture /path/to/test-chec
 
 The admin tests keep Ferry disconnected. For the update test, the [theme fixture](../tools/fixtures/theme-only.cjs) gives Haven’s updater a private installation folder, a fictional CSS file and local release data. It checks a withheld version, a permitted update and a rollback without downloading anything or touching the checkout’s installed themes.
 
-The **browser** suite is opt-in and separate from `all`. On macOS or Linux with Google Chrome installed, run `python3 dev.py fixture /path/to/test-checkout browser`. Chrome uses temporary profiles and Haven’s own voice client. Test both directions of screen sharing, starting a camera mid-call, joining while both feeds are live and dropping one voice answer. Each check uses synthetic audio and video. The outgoing game audio fixture uses silent Opus packets and verifies routing. Try a real game separately to assess sound quality.
+The **browser** suite is opt-in and separate from `all`. On macOS or Linux with Google Chrome installed, run `python3 dev.py fixture /path/to/test-checkout browser`. Chrome uses temporary profiles and Haven’s own voice client. Test both directions of screen sharing, starting a camera mid-call, joining while both feeds are live and dropping one voice answer. Each check uses synthetic audio and video. The native publisher sends a 1 kHz game tone alongside a distinct 500 Hz microphone. Chrome checks fresh inbound packets, the playing screen audio element, frequency content and advancing video frames. It covers game mute, app loss and recovery, mic mute, pause, a new window on the same player, a second share in the same call and a late join. A synthetic sender bypasses the OS capture device. Test a real game separately.
 
 The optional **relay** suite runs a mixed call through the real server on loopback. It requires the [voice relay fixture](#test-the-optional-voice-relay). Hardware and OS settings tests have their own prerequisites. The following manual setup applies when running individual Rust tests directly.
 
@@ -133,7 +158,7 @@ The first command starts a disposable server. The [test adapter](../tools/fixtur
 
 The second test exercises the handlers and media engine directly with three relay callers. The fixture checks that closing both video tiles pauses the camera and game audio at the worker, then reopens both feeds.
 
-On macOS or Linux with Chrome, also run `python3 dev.py fixture /path/to/test-checkout browser-relay`. This starts the same local worker and loads Haven’s own relay client in Chrome. It checks moving video and audio in both directions, joining an existing screen and camera share, then stopping each feed while the call continues. Both clients must use the relay.
+On macOS or Linux with Chrome, also run `python3 dev.py fixture /path/to/test-checkout browser-relay`. This starts the same local worker and loads Haven’s own relay client in Chrome. It checks moving video and audio in both directions, joining an existing screen and camera share, then stopping each feed while the call continues. Both clients must use the relay. The same audio, pause, handover and repeat-share checks run through this path.
 
 These checks use synthetic media. They require no microphone, camera or live account. Public routing and device capture need separate testing.
 

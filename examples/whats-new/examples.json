@@ -1,7 +1,7 @@
 [
-  { "screen": "whats-new", "name": "game-mode", "index": 0 },
-  { "screen": "whats-new", "name": "direct-messages", "index": 1 },
-  { "screen": "whats-new", "name": "soundboard-wheel", "index": 2 },
-  { "screen": "whats-new", "name": "steam", "index": 3 },
-  { "screen": "whats-new", "name": "saved-sign-in", "index": 4 }
+  { "screen": "whats-new", "name": "screen-sharing", "index": 0 },
+  { "screen": "whats-new", "name": "game-audio", "index": 1 },
+  { "screen": "whats-new", "name": "live-controls", "index": 2 },
+  { "screen": "whats-new", "name": "picture-in-picture", "index": 3 },
+  { "screen": "whats-new", "name": "zoom-and-focus", "index": 4 }
 ]

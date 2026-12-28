@@ -71,7 +71,22 @@ impl Gallery {
                 return;
             }
             "community" => {
-                if case["name"] == "viewer" {
+                if s(&case, "name").starts_with("share")
+                    || matches!(
+                        s(&case, "name"),
+                        "watch"
+                            | "watching"
+                            | "sharing"
+                            | "paused"
+                            | "picture-in-picture"
+                            | "expanded"
+                            | "zoomed"
+                            | "together"
+                    )
+                {
+                    self.video_chat(ctx, s(&case, "name"));
+                    self.app.addons.palette = p;
+                } else if case["name"] == "viewer" {
                     self.viewer = Some(crate::voice::screen::Screens::example_viewer(ctx));
                 } else {
                     self.community(s(&case, "name"));
@@ -383,8 +398,16 @@ impl eframe::App for Gallery {
                 if case["screen"] == "community" {
                     match s(case, "name") {
                         "listen" => crate::call_ui::listen::example(&ctx, p, self.started_at),
-                        "share" => crate::voice::screen::example_share(&ctx, p),
+                        name @ ("share" | "share-switch" | "share-private" | "share-audio"
+                        | "share-quality" | "share-check" | "share-silent") => {
+                            self.app.chat(ui);
+                            crate::voice::screen::example_share(&ctx, p, name)
+                        }
                         "viewer" => self.viewer.as_mut().unwrap().viewport_contents(ui, p),
+                        "picture-in-picture" | "expanded" | "zoomed" | "together" => {
+                            self.app.chat(ui);
+                            self.app.screen_modal(&ctx, p);
+                        }
                         _ => self.app.chat(ui),
                     }
                     self.bounds = ctx.content_rect().size();

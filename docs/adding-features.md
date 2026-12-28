@@ -48,7 +48,7 @@ Use the last column as a filter after `cargo test --locked`. For example, `cargo
 | Attach several files | [Batch](../src/files/batch.rs), [channel index](../src/media_ui/browser/catalog.rs) | `files::` |
 | Play an uploaded video | [Player](../src/media_ui/video/mod.rs), [container checks](../src/media_ui/video/container.rs) | `media_ui::video::` |
 | Capture or edit an image | [Screenshot](../src/picture/screenshot.rs), [tools](../src/picture/ui.rs), [export](../src/picture/render.rs) | `picture::` |
-| Share game audio or a camera | [Setup](../src/voice/screen/setup.rs), [camera](../src/voice/screen/camera.rs), [game audio](../src/voice/screen/game_audio.rs) | `voice::screen::` |
+| Share game audio or a camera | [Preview](../src/voice/screen/setup/review.rs), [app picker](../src/voice/screen/setup/sound.rs), [camera](../src/voice/screen/camera.rs), [game audio](../src/voice/screen/game_audio.rs) | `voice::screen::` |
 | Use the optional server relay | [Relay](../src/voice/peer/relay/mod.rs), [fixture](../tools/fixtures/relay.cjs) | `voice::peer::relay::` |
 | Control the shared player | [Listen Together](../src/call_ui/listen/mod.rs) and [chat file checks](../src/call_ui/listen/uploads.rs) | `call_ui::listen::` |
 | Read encrypted messages | [DM handling](../src/dm.rs), [group keys](../src/dm/group.rs), [signed messages](../src/dm/signed.rs) | `dm::` |
@@ -57,7 +57,7 @@ Use the last column as a filter after `cargo test --locked`. For example, `cargo
 | Join a call or change audio | [Call controls](../src/call_ui.rs), [voice session](../src/voice/mod.rs), [devices](../src/voice/audio.rs), [mix](../src/voice/mix.rs) | `call_ui::` |
 | Switch away during a call | [Game Mode](../src/desktop/game_mode.rs), [media](../src/media.rs), [plugins](../src/extensions/mod.rs) | `game_mode` |
 | Change a voice effect | [Preset list](../src/voice/effects.rs), [effect controls](../src/call_ui/effects.rs), [processing](../src/voice/process.rs) | `voice::effects::` |
-| Share or watch a screen | [Sharing state](../src/voice/screen/mod.rs), [capture](../src/voice/screen/capture.rs), [viewer](../src/voice/screen/viewer.rs), [WebRTC](../src/voice/peer.rs) | `voice::screen::` |
+| Share or watch a screen | [Sharing state](../src/voice/screen/mod.rs), [capture](../src/voice/screen/capture.rs), [pause and switch](../src/voice/screen/capture/window.rs), [viewer](../src/voice/screen/viewer.rs), [player](../src/voice/screen/ui.rs), [picture-in-picture](../src/voice/screen/ui/picture.rs), [zoom](../src/voice/screen/ui/zoom.rs), [WebRTC](../src/voice/peer.rs), [offer retries](../src/voice/peer/recovery.rs) | `voice::screen::`, `voice::peer::` |
 | Play, edit or stop a clip | [Soundboard layout](../src/sounds/panel/layout.rs), [playback](../src/sounds/deck.rs), [editor](../src/sounds/editor.rs), [wheel](../src/sounds/radial.rs) | `sounds::` |
 | Control a call from a game | [Shared actions](../src/call_ui/more.rs), [floating controls](../src/game/controls.rs), [tray](../src/tray.rs) | `call_ui::more::` |
 | Receive a notification | [Events](../src/notifications/events.rs), [sound cues](../src/notifications/cues.rs), [preferences](../src/notifications/ui.rs) | `notifications::` |

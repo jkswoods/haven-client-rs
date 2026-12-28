@@ -12,11 +12,22 @@ struct Row {
 }
 unsafe extern "C" {
     fn haven_apps(rows: *mut Row, cap: u32) -> u32;
+    #[cfg(windows)]
+    fn haven_playing(rows: *mut Row, cap: u32) -> u32;
     fn haven_audio_open(pid: u32, instance: u64) -> *mut c_void;
     fn haven_audio_read(handle: *mut c_void, dest: *mut f32, len: u32) -> i32;
     fn haven_audio_close(handle: *mut c_void);
 }
 pub(super) fn list() -> Vec<Application> {
+    let apps = enumerate(haven_apps, false);
+    #[cfg(windows)]
+    let apps = apps
+        .into_iter()
+        .chain(enumerate(haven_playing, true))
+        .collect();
+    apps
+}
+fn enumerate(read: unsafe extern "C" fn(*mut Row, u32) -> u32, active: bool) -> Vec<Application> {
     let mut rows = vec![
         Row {
             pid: 0,
@@ -26,7 +37,7 @@ pub(super) fn list() -> Vec<Application> {
         128
     ];
     // SAFETY: The native function writes at most cap rows and retains no pointer.
-    let n = unsafe { haven_apps(rows.as_mut_ptr(), rows.len() as u32) };
+    let n = unsafe { read(rows.as_mut_ptr(), rows.len() as u32) };
     rows.into_iter()
         .take(n as usize)
         .map(|row| {
@@ -41,6 +52,7 @@ pub(super) fn list() -> Vec<Application> {
                 instance: row.instance,
                 stream: 0,
                 label,
+                active,
             }
         })
         .collect()

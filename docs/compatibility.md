@@ -8,10 +8,10 @@ These notes describe the source tree. Check the [published releases](https://git
 
 | Area | Available in the native client | Limits |
 | --- | --- | --- |
-| [App sound](screen-sharing.md) | Send game audio separately from the microphone and adjust playback volume per open video. | Choose the sound source explicitly. Process, application and playback stream selection differ by OS. |
-| [Stream quality](screen-sharing.md) | Live resolution, frame rate and bitrate controls with encoder measurements. | Software VP8 only. No hardware encoder selector. |
+| [App sound](screen-sharing.md) | Check a game’s sound privately, switch or mute the app while live and adjust playback per open video. | Choose the sound source explicitly. Process, application and playback stream selection differ by OS. |
+| [Stream quality](screen-sharing.md) | Private preview, pause, window switching and live quality controls with encoder measurements. | Software VP8 only. No hardware encoder selector. |
 | [Camera](screen-sharing.md#use-your-camera) | Choose a device and start or stop independently of a screen. | Camera preview stays hidden during screen sharing. Linux needs V4L2 YUYV support. |
-| [Multiple feeds](screen-sharing.md#watch-with-friends) | Grid, focus, separate window and always on top. | Up to four videos. One game soundtrack at a time. |
+| [Multiple feeds](screen-sharing.md#watch-with-friends) | Picture-in-picture, resizable chat dock, local zoom up to 4×, grid, focus and a separate window with always on top. | Up to four videos. One game soundtrack at a time. |
 | [Push to mute](calls.md#push-to-mute) | Hold a key or mouse button in voice activity mode. | Global controls need X11 on Linux. |
 | [In-game chat](calls.md#in-a-call) | Opt-in, short-lived public call channel messages. | No private messages. Exclusive full-screen games can block overlays. |
 | [Listen Together](calls.md#listen-together) | Queue your public channel uploads, play a matching post, match local files in batches and opt into media keys. | Each listener chooses files for this call. No streaming service player or saved playlists. |

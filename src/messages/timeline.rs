@@ -566,6 +566,10 @@ impl Timeline {
                 view.around,
             ))
             .auto_shrink([false, false])
+            // A docked stream and a multiline composer can leave less than
+            // egui's 64px minimum. Measure and paint the same viewport, or
+            // a feed pinned to its end will request a layout pass forever.
+            .min_scrolled_height(0.)
             .animated(false)
             .vertical_scroll_offset(offset)
             .show_viewport(ui, |ui, viewport| {

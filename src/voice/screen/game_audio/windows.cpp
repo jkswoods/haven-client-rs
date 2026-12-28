@@ -6,6 +6,7 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <audioclientactivationparams.h>
+#include <audiopolicy.h>
 #include <wrl.h>
 #include <algorithm>
 #include <cstdint>
@@ -22,34 +23,82 @@ static uint64_t birth(HANDLE process) {
     if (!GetProcessTimes(process,&start,&end,&kernel,&user)) return 0;
     return (uint64_t(start.dwHighDateTime) << 32) | start.dwLowDateTime;
 }
-static BOOL CALLBACK window(HWND hwnd, LPARAM state) {
-    Listing& l = *reinterpret_cast<Listing*>(state);
-    if (l.n == l.capacity) return FALSE;
-    if (!IsWindowVisible(hwnd) || GetWindow(hwnd,GW_OWNER)) return TRUE;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd,&pid);
-    if (!pid || pid == GetCurrentProcessId()) return TRUE;
-    for (uint32_t i=0; i<l.n; i++) if (l.rows[i].pid == pid) return TRUE;
-    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
-    if (!h) return TRUE;
+static void addApp(Listing& l, DWORD pid) {
+    if (l.n == l.capacity || !pid || pid == GetCurrentProcessId()) return;
+    for (uint32_t i=0; i<l.n; i++) if (l.rows[i].pid == pid) return;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,FALSE,pid);
+    if (!h) return;
     wchar_t path[1024];
     DWORD length = ARRAYSIZE(path);
     auto instance = birth(h);
-    BOOL ok = QueryFullProcessImageNameW(h,0,path,&length);
+    BOOL ok = QueryFullProcessImageNameW(h,0,path,&length) && WaitForSingleObject(h,0)==WAIT_TIMEOUT;
     CloseHandle(h);
-    if (!instance || !ok) return TRUE;
+    if (!instance || !ok) return;
     const auto slash = wcsrchr(path,L'\\');
     Row& out = l.rows[l.n];
-    if (!WideCharToMultiByte(CP_UTF8,0,slash?slash+1:path,-1,out.label,sizeof(out.label),nullptr,nullptr)) return TRUE;
+    if (!WideCharToMultiByte(CP_UTF8,0,slash?slash+1:path,-1,out.label,sizeof(out.label),nullptr,nullptr)) return;
     out.pid = pid;
     out.instance = instance;
     l.n++;
+}
+
+static BOOL CALLBACK window(HWND hwnd, LPARAM state) {
+    Listing& l = *reinterpret_cast<Listing*>(state);
+    if (l.n == l.capacity) return FALSE;
+    if (IsWindowVisible(hwnd) && !GetWindow(hwnd,GW_OWNER)) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd,&pid);
+        addApp(l,pid);
+    }
     return TRUE;
 }
 
 extern "C" uint32_t haven_apps(Row* rows,uint32_t capacity) {
     Listing listing{rows,capacity,0};
     EnumWindows(window,reinterpret_cast<LPARAM>(&listing));
+    return listing.n;
+}
+
+// A game or browser can render audio from a process that owns no window.
+// List those actual render sessions first, including on non-default outputs.
+// This one-shot lookup reads session metadata only. It never starts capture.
+static void playing(Listing& l) {
+    ComPtr<IMMDeviceEnumerator> devices;
+    ComPtr<IMMDeviceCollection> outputs;
+    UINT count = 0;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,
+                                IID_PPV_ARGS(&devices))) ||
+        FAILED(devices->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,&outputs)) ||
+        FAILED(outputs->GetCount(&count))) return;
+    for (UINT i=0; i<count && l.n<l.capacity; ++i) {
+        ComPtr<IMMDevice> device;
+        ComPtr<IAudioSessionManager2> manager;
+        ComPtr<IAudioSessionEnumerator> sessions;
+        int size = 0;
+        if (FAILED(outputs->Item(i,&device)) ||
+            FAILED(device->Activate(__uuidof(IAudioSessionManager2),CLSCTX_ALL,nullptr,
+                                    reinterpret_cast<void**>(manager.GetAddressOf()))) ||
+            FAILED(manager->GetSessionEnumerator(&sessions)) ||
+            FAILED(sessions->GetCount(&size))) continue;
+        for (int j=0; j<size && l.n<l.capacity; ++j) {
+            ComPtr<IAudioSessionControl> session;
+            ComPtr<IAudioSessionControl2> control;
+            AudioSessionState state{};
+            DWORD pid = 0;
+            if (FAILED(sessions->GetSession(j,&session)) ||
+                FAILED(session->GetState(&state)) || state!=AudioSessionStateActive ||
+                FAILED(session.As(&control)) || control->IsSystemSoundsSession()!=S_FALSE ||
+                control->GetProcessId(&pid)!=S_OK) continue;
+            addApp(l,pid);
+        }
+    }
+}
+
+extern "C" uint32_t haven_playing(Row* rows,uint32_t capacity) {
+    if (FAILED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) return 0;
+    Listing listing{rows,capacity,0};
+    playing(listing);
+    CoUninitialize();
     return listing.n;
 }
 
@@ -73,6 +122,7 @@ public:
 
 struct Capture {
     HANDLE process = nullptr;
+    HANDLE ready = nullptr;
     ComPtr<IAudioClient> client;
     ComPtr<IAudioCaptureClient> reader;
     float pending[4800];
@@ -81,6 +131,7 @@ struct Capture {
         if (client) client->Stop();
         reader.Reset();
         client.Reset();
+        if (ready) CloseHandle(ready);
         if (process) CloseHandle(process);
         CoUninitialize();
     }
@@ -110,9 +161,11 @@ extern "C" void* haven_audio_open(uint32_t pid, uint64_t instance) {
         return nullptr;
     c->client=callback->client;
     WAVEFORMATEX format{WAVE_FORMAT_PCM,2,48000,192000,4,16,0};
-    const auto flags=AUDCLNT_STREAMFLAGS_LOOPBACK|AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM|
+    c->ready=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+    const auto flags=AUDCLNT_STREAMFLAGS_LOOPBACK|AUDCLNT_STREAMFLAGS_EVENTCALLBACK|AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM|
         AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-    if (FAILED(c->client->Initialize(AUDCLNT_SHAREMODE_SHARED,flags,0,0,&format,nullptr)) ||
+    if (!c->ready || FAILED(c->client->Initialize(AUDCLNT_SHAREMODE_SHARED,flags,200000,0,&format,nullptr)) ||
+        FAILED(c->client->SetEventHandle(c->ready)) ||
         FAILED(c->client->GetService(IID_PPV_ARGS(&c->reader))) ||
         WaitForSingleObject(c->process,0)!=WAIT_TIMEOUT || FAILED(c->client->Start()))
         return nullptr;
@@ -127,7 +180,12 @@ extern "C" int32_t haven_audio_read(void* handle, float* dest, uint32_t size) {
         UINT32 frames=0;
         DWORD flags=0;
         if (FAILED(c.reader->GetNextPacketSize(&frames))) return -1;
-        if (!frames) return 0;
+        if (!frames) {
+            // A silent process need not signal. Keep Stop responsive even then.
+            const DWORD ready=WaitForSingleObject(c.ready,16);
+            if (ready==WAIT_FAILED) return -1;
+            if (ready!=WAIT_OBJECT_0) return 0;
+        }
         const auto hr=c.reader->GetBuffer(&data,&frames,&flags,nullptr,nullptr);
         if (hr==AUDCLNT_S_BUFFER_EMPTY) return 0;
         if (FAILED(hr)) return -1;

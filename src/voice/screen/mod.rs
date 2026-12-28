@@ -64,6 +64,8 @@ impl Feed {
 #[derive(Default)]
 struct View {
     pub texture: Option<eg::TextureHandle>,
+    surround: ui::Surround,
+    travel: ui::Travel,
     pub(crate) frame: u64,
 }
 
@@ -74,6 +76,7 @@ struct Recovery {
     view: View,
     stream: String,
     waiting_for_id: bool,
+    hidden: bool,
     ctx: eg::Context,
     frame: u64,
     since: Instant,
@@ -85,6 +88,7 @@ enum Stage {
     #[default]
     Chat,
     Expanded,
+    Picture,
     Window,
 }
 
@@ -92,15 +96,20 @@ pub struct Screens {
     wire: Wire,
     audio: Arc<Controls>,
     local: Option<Arc<Source>>,
+    replacement: Option<Arc<Source>>,
     camera: camera::Camera,
     active: watch::Sender<Option<Arc<Source>>>,
     requested: Option<Instant>,
     options: setup::Options,
-    configuring: Option<isize>,
     pub message: Option<&'static str>,
-    pub preview_texture: Option<eg::TextureHandle>,
+    preview_texture: Option<(eg::TextureHandle, Arc<eg::ColorImage>)>,
+    viewers: Option<usize>,
     pub remote: BTreeMap<i64, Remote>,
     stage: Stage,
+    folded: bool,
+    dock_height: Option<f32>,
+    picture: ui::Placement,
+    zoom: ui::Zoom,
     spotlight: bool,
     pinned: bool,
     selected: Option<Feed>,
@@ -124,15 +133,20 @@ impl Screens {
                 wire,
                 audio,
                 local: None,
+                replacement: None,
                 camera: camera::Camera::new(cam_tx),
                 active,
                 requested: None,
                 options: Default::default(),
-                configuring: None,
                 message: None,
                 preview_texture: None,
+                viewers: None,
                 remote: BTreeMap::new(),
                 stage: Stage::Chat,
+                folded: false,
+                dock_height: None,
+                picture: Default::default(),
+                zoom: Default::default(),
                 spotlight: false,
                 pinned: false,
                 selected: None,
@@ -145,7 +159,7 @@ impl Screens {
         )
     }
     pub fn choosing(&self) -> bool {
-        self.choosing_camera() || self.configuring.is_some() || self.local.is_some() && !self.live()
+        self.choosing_camera() || self.local.is_some() && !self.live()
     }
     pub fn live(&self) -> bool {
         self.local.as_ref().is_some_and(|s| s.live())
@@ -162,41 +176,51 @@ impl Screens {
         self.requested.is_some()
     }
     pub fn preview(&self) -> Option<Arc<eg::ColorImage>> {
-        self.local.as_ref()?.preview()
+        self.replacement.as_ref().or(self.local.as_ref())?.preview()
     }
     pub fn choose(&mut self, ctx: &eg::Context, parent: isize) {
         if self.choosing_camera()
             || self.local.is_some()
-            || self.configuring.is_some()
             || !self.has_streams
+            || self.audio.stop.load(std::sync::atomic::Ordering::Acquire)
         {
             return;
         }
         self.message = None;
-        self.stage = Stage::Chat;
-        self.configuring = Some(parent);
         self.options.clear_apps();
-        ctx.request_repaint();
+        self.options.parent = parent;
+        self.pick_window(ctx);
     }
     fn pick_window(&mut self, ctx: &eg::Context) {
-        let Some(parent) = self.configuring.take() else {
-            return;
-        };
-        if !self.has_streams || self.local.is_some() {
-            self.stop();
+        if !self.has_streams
+            || self.live()
+            || self.requesting()
+            || self.choosing_camera()
+            || self.audio.stop.load(std::sync::atomic::Ordering::Acquire)
+        {
             return;
         }
-        self.options.finish_scan();
-        match Source::pick(parent, ctx.clone(), self.options.quality.fps) {
+        if let Some(old) = self.local.take() {
+            old.close();
+        }
+        self.preview_texture = None;
+        self.options.reset_preview();
+        match Source::pick(self.options.parent, ctx.clone(), self.options.cap) {
             Ok(source) => self.local = Some(source),
             Err(e) => {
                 self.stop();
                 self.message = Some(e)
             }
         }
+        ctx.request_repaint();
     }
     pub fn confirm(&mut self) {
-        if self.requesting() || self.live() || !self.has_streams {
+        if self.requesting()
+            || self.live()
+            || !self.has_streams
+            || !self.options.ready()
+            || self.audio.stop.load(std::sync::atomic::Ordering::Acquire)
+        {
             return;
         }
         if let Some(source) = self
@@ -204,6 +228,7 @@ impl Screens {
             .as_ref()
             .filter(|v| !v.closed() && v.preview().is_some())
         {
+            self.options.close_editor();
             self.requested = Some(Instant::now());
             self.wire.send(
                 "screen-share-started",
@@ -218,7 +243,10 @@ impl Screens {
         let Some(source) = self.local.as_ref().filter(|s| s.id == ack.stream) else {
             return;
         };
-        if source.closed() || !self.has_streams {
+        if source.closed()
+            || !self.has_streams
+            || self.audio.stop.load(std::sync::atomic::Ordering::Acquire)
+        {
             self.stop();
             return;
         }
@@ -236,13 +264,16 @@ impl Screens {
             }
         }
         source.publish(self.options.quality);
+        self.options.started = Some(Instant::now());
         self.preview_texture = None;
+        self.options.preview_since = None;
         self.active.send_replace(Some(source.clone()));
     }
     /// Revoke capture before signalling: the network need not be reachable
     /// for Stop sharing, switching servers or dropping a call to work.
     pub fn stop(&mut self) {
-        self.configuring = None;
+        self.viewers = None;
+        self.cancel_switch();
         self.options.clear_apps();
         if let Some(source) = self.local.take() {
             source.close();
@@ -259,7 +290,45 @@ impl Screens {
     pub fn watching_screen(&self, author: i64) -> bool {
         self.tiles.contains_key(&Feed::Screen(author))
     }
+    fn present(&mut self, stage: Stage) {
+        if !matches!(stage, Stage::Expanded | Stage::Window) {
+            self.zoom = ui::Zoom::default();
+        }
+        self.stage = stage;
+        self.folded = false;
+        self.pinned = false;
+        self.sync_visible_feeds();
+    }
+    fn fold(&mut self, folded: bool) {
+        self.folded = folded;
+        self.sync_visible_feeds();
+    }
+    // One set of decoders per call, regardless of surface. The mini player
+    // shows a single selected feed. Leave the other subscriptions intact.
+    fn sync_visible_feeds(&mut self) {
+        for (&feed, tile) in &mut self.tiles {
+            let hidden =
+                self.folded || (self.stage == Stage::Picture && self.selected != Some(feed));
+            if tile.hidden == hidden {
+                continue;
+            }
+            tile.hidden = hidden;
+            self.sink.hide(feed, hidden);
+            tile.view = View::default();
+            tile.frame = 0;
+            tile.since = Instant::now();
+            tile.step = 0;
+            if !hidden && !tile.waiting_for_id {
+                self.wire.send(
+                    "request-video-keyframe",
+                    json!({"sharerId":feed.author(),"source":feed.source()}),
+                );
+            }
+        }
+    }
     pub fn unwatch(&mut self) {
+        self.zoom = ui::Zoom::default();
+        self.folded = false;
         self.selected = None;
         self.stage = Stage::Chat;
         self.spotlight = false;
@@ -281,12 +350,14 @@ impl Screens {
         }
         self.end(feed);
         if self.selected == Some(feed) {
+            self.zoom = ui::Zoom::default();
             self.selected = None;
             self.audio.mixer.lock().unwrap().shared.stop();
             if let Some((&next, _)) = self.tiles.first_key_value() {
                 self.focus(next)
             } else {
                 self.stage = Stage::Chat;
+                self.folded = false;
                 self.spotlight = false;
                 self.pinned = false;
             }
@@ -296,6 +367,9 @@ impl Screens {
         let Some(tile) = self.tiles.get(&feed) else {
             return;
         };
+        if self.selected != Some(feed) {
+            self.zoom = ui::Zoom::default();
+        }
         self.selected = Some(feed);
         let mut mix = self.audio.mixer.lock().unwrap();
         if self.offers_sound(feed) {
@@ -304,6 +378,8 @@ impl Screens {
         } else {
             mix.shared.stop();
         }
+        drop(mix);
+        self.sync_visible_feeds();
     }
     fn offers_sound(&self, feed: Feed) -> bool {
         matches!(feed, Feed::Screen(_))
@@ -324,7 +400,14 @@ impl Screens {
         if self.tiles.contains_key(&feed) {
             self.forget(feed)
         } else {
-            self.open_tile(feed, ctx, true)
+            let initial = self.tiles.is_empty();
+            if !initial && self.stage == Stage::Picture && self.tiles.len() < MAX_TILES {
+                self.present(Stage::Chat);
+            }
+            self.open_tile(feed, ctx, true);
+            if initial && self.selected == Some(feed) && matches!(feed, Feed::Screen(_)) {
+                self.present(Stage::Picture);
+            }
         }
     }
     #[cfg(test)]
@@ -350,12 +433,15 @@ impl Screens {
                 self.message = Some("Close a video to watch another.");
                 return;
             }
+            self.fold(false);
             if matches!(feed, Feed::Screen(_)) {
                 self.wire.send("stream-watch", json!({"sharerId":author}));
             }
         }
         self.sink.remove(feed);
         let sound = self.tiles.get(&feed).map(|r| r.sound).unwrap_or_default();
+        let hidden =
+            self.folded || (self.stage == Stage::Picture && !focus && self.selected != Some(feed));
         self.tiles.insert(
             feed,
             Recovery {
@@ -363,6 +449,7 @@ impl Screens {
                 view: View::default(),
                 stream: remote.stream.clone(),
                 waiting_for_id,
+                hidden,
                 ctx: ctx.clone(),
                 frame: 0,
                 since: Instant::now(),
@@ -380,7 +467,11 @@ impl Screens {
                 self.message = Some(e);
                 return;
             }
-            self.keyframe(feed);
+            if hidden {
+                self.sink.hide(feed, true);
+            } else {
+                self.keyframe(feed);
+            }
         }
         if focus || self.selected == Some(feed) {
             self.focus(feed);
@@ -438,6 +529,9 @@ impl Screens {
     }
     fn check_video(&mut self, ctx: &eg::Context, now: Instant) {
         for (&feed, recovery) in &mut self.tiles {
+            if recovery.hidden {
+                continue;
+            }
             Self::check_one(ctx, now, feed, recovery, &self.wire, &self.sink);
         }
     }
@@ -490,7 +584,7 @@ impl Screens {
     pub fn poll(&mut self, ctx: &eg::Context, foreground: bool) {
         self.camera_tick(foreground);
         if !foreground {
-            if self.local.is_some() || self.configuring.is_some() {
+            if self.local.is_some() {
                 self.stop();
                 self.message = Some("Screen sharing stopped when you switched servers.");
             }
@@ -500,16 +594,26 @@ impl Screens {
             return;
         }
         if let Some(source) = &self.local {
-            if source.sound.failed() || !self.has_streams {
-                self.message = Some(if source.sound.failed() {
-                    setup::AUDIO_FAILED
-                } else {
-                    "Screen sharing is no longer available."
-                });
+            // Loss of one playback process must not tear down the picture.
+            // Its audio channel stays silent until the user selects a source.
+            if !self.has_streams {
+                self.message = Some("Screen sharing is no longer available.");
                 self.stop();
             } else if source.closed() {
                 self.message = source.error();
                 self.stop();
+            } else if !source.live()
+                && !self.requesting()
+                && source.preview().is_some()
+                && self
+                    .options
+                    .preview_since
+                    .get_or_insert_with(Instant::now)
+                    .elapsed()
+                    >= Duration::from_secs(90)
+            {
+                self.stop();
+                self.message = Some("Private preview closed after 90 seconds. Nothing was shared.");
             } else if self
                 .requested
                 .is_some_and(|t| t.elapsed() > Duration::from_secs(7))
@@ -520,12 +624,37 @@ impl Screens {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
         }
+        self.poll_switch();
         self.check_video(ctx, Instant::now());
     }
     #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn synthetic_with_sound(&mut self) {
         self.synthetic();
         self.options.selected = Some(game_audio::example());
+    }
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(crate) fn test_review_window(&mut self) {
+        let source = self.local.as_ref().unwrap();
+        source.pause(true);
+        self.replacement = Some(Source::synthetic_replacement());
+    }
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(crate) fn test_accept_window(&mut self) {
+        assert!(self.preview().is_some());
+        self.apply_switch();
+        assert!(!self.local.as_ref().unwrap().paused());
+    }
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(crate) fn test_mute_game(&self, mute: bool) {
+        self.local.as_ref().unwrap().sound.mute(mute);
+    }
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(crate) fn test_switch_game(&self, valid: bool) {
+        let mut app = game_audio::example();
+        if !valid {
+            app.label = "Closed game".into();
+        }
+        assert!(self.local.as_ref().unwrap().sound.replace(app));
     }
     #[cfg(test)]
     pub(crate) fn synthetic(&mut self) {
@@ -546,27 +675,36 @@ mod tests {
     use crate::s;
 
     #[test]
-    fn setup_does_not_capture_and_cancellation_forgets_the_sound_source() {
+    fn preview_stays_private_through_tuning_and_cancel_forgets_the_sound_source() {
         use crate::widgets::dialog::harness::Dialog;
         for size in [eg::vec2(520., 480.), eg::vec2(1280., 840.)] {
             let (mut s, mut rx) = viewer();
-            s.choose(&eg::Context::default(), 0);
+            s.synthetic();
+            s.options.selected = Some(game_audio::example());
+            let start = Instant::now();
+            while s.preview().is_none() {
+                assert!(start.elapsed() < Duration::from_secs(4));
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let mut d = Dialog::new(s, size, |s, ctx, p| {
-                if s.configuring.is_some() {
-                    s.configure(ctx, p)
+                if s.choosing() {
+                    s.confirmation(ctx, p, "Game night")
                 }
             });
+            assert!(d.visible("Start sharing"));
+            d.click("720p  ·  30 fps  ·  Auto");
             d.click("1440p");
             d.click("60 fps");
             assert_eq!(d.item.options.quality.size, frame::Resolution::Quad);
             assert_eq!(d.item.options.quality.fps, 60);
-            assert!(d.visible("Choose screen…"));
-            assert!(d.item.local.is_none());
+            d.click("Done");
+            assert!(d.visible("Choose at 60 fps…"));
+            d.item.confirm();
+            assert!(!d.item.requesting());
+            assert!(!d.item.live());
             d.key(eg::Key::Escape, eg::Modifiers::NONE);
+            assert!(d.item.local.is_none());
             assert!(!d.item.choosing());
-            d.item.choose(&eg::Context::default(), 0);
-            d.click("Cancel");
-            assert!(d.item.configuring.is_none());
             assert!(d.item.options.selected.is_none() && rx.try_recv().is_err());
         }
     }

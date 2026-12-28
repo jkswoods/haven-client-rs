@@ -1,12 +1,21 @@
 //! Keep capture confirmation, watching and stopping inside the call.
 //! The native OS picker controls what may be captured.
 use super::{Feed, Screens, Stage, MAX_TILES};
+mod player;
+mod travel;
+pub(super) use player::Surround;
+pub(super) use travel::Travel;
+mod picture;
+pub(super) use picture::Placement;
+mod watching;
 mod window;
+mod zoom;
 use crate::{
     eg, icons as i,
     theme::{bold, Palette},
     widgets as w, App, R,
 };
+pub(super) use zoom::Zoom;
 
 #[cfg(target_os = "windows")]
 pub(crate) fn parent(frame: &eframe::Frame) -> isize {
@@ -21,110 +30,16 @@ pub(crate) fn parent(_: &eframe::Frame) -> isize {
     0
 }
 
-pub(super) fn picture(ui: &eg::Ui, texture: &eg::TextureHandle, rect: eg::Rect) {
-    let size = texture.size_vec2();
+fn fitted_rect(rect: eg::Rect, size: eg::Vec2) -> eg::Rect {
     let scale = (rect.width() / size.x).min(rect.height() / size.y);
-    let dest = eg::Rect::from_center_size(rect.center(), size * scale);
-    eg::Image::from_texture(texture)
-        .corner_radius(6)
-        .paint_at(ui, dest);
+    eg::Rect::from_center_size(rect.center(), size * scale)
 }
-fn stop(ui: &mut eg::Ui, p: Palette) -> bool {
-    let style = eg::Button::new(bold("Stop sharing", 13.).color(p.danger))
-        .fill(p.danger.gamma_multiply(0.10))
-        .corner_radius(7)
-        .min_size(eg::vec2(110., 29.));
-    w::hand(ui.add(style))
-        .on_hover_text(format!("Stop sharing   {}", w::shortcut("Shift + S")))
-        .clicked()
+
+pub(super) fn picture(ui: &eg::Ui, texture: &eg::TextureHandle, rect: eg::Rect) {
+    let dest = fitted_rect(rect, texture.size_vec2());
+    w::picture(ui.painter(), dest, texture, 6);
 }
 impl Screens {
-    fn confirmation(&mut self, ctx: &eg::Context, p: Palette, room: &str) {
-        if self.configuring.is_some() {
-            self.configure(ctx, p);
-            return;
-        }
-        let mut cancel = false;
-        let mut confirm = false;
-        let waiting = self.requesting();
-        let ready = self.preview();
-        let modal=eg::Modal::new("screen-consent".into()).frame(w::panel(p)).show(ctx,|ui|{
-            let width=(ctx.content_rect().width()-84.).clamp(320.,618.);
-            ui.set_width(width);
-            ui.horizontal(|ui|{
-                ui.label(w::glyph(i::MONITOR,21.,p.accent));
-                ui.label(bold(if ready.is_some(){"Private preview"}else{"Share your screen"},20.));
-                ui.with_layout(eg::Layout::right_to_left(eg::Align::Center),|ui|{
-                    cancel=w::tool(ui,p,i::X,"Cancel",false).clicked();
-                });
-            });
-            ui.add_space(4.);
-            let Some(preview)=ready else{
-                ui.add_space(12.);
-                ui.horizontal_wrapped(|ui|{
-                    ui.spinner();
-                    ui.label("Choose a window or display in the system picker.");
-                });
-                ui.add_space(4.);
-                ui.colored_label(p.secondary,"Nothing is being sent to your call.");
-                ui.add_space(10.);
-                if w::hand(ui.button("Cancel")).clicked(){cancel=true;}
-                return;
-            };
-            let height=(ctx.content_rect().height()-278.).clamp(120.,width*9./16.);
-            let rect=ui.allocate_exact_size(eg::vec2(width,height),eg::Sense::hover()).0;
-            ui.painter().rect_filled(rect,9,p.rail);
-            let texture=self.preview_texture.get_or_insert_with(||ctx.load_texture("sharing-preview",preview,eg::TextureOptions::LINEAR));
-            picture(ui,texture,rect.shrink(3.));
-            ui.add_space(5.);
-            ui.horizontal(|ui|{
-                ui.label(R::new("Share with").color(p.muted));
-                ui.add(eg::Label::new(bold(room,15.)).truncate()).on_hover_text(room);
-            });
-            ui.label(R::new("Everyone in this call, including late joiners, can see the share. Your mic setting stays the same.").size(13.).color(p.secondary));
-        ui.add_space(4.);
-        self.options.summary(ui,p);
-        ui.horizontal(|ui|{
-            ui.with_layout(eg::Layout::right_to_left(eg::Align::Center),|ui|{
-                    confirm=ui.add_enabled_ui(!waiting,|ui|{
-                        w::labeled(ui,p,i::MONITOR,if waiting{"Starting…"}else{"Start sharing"},!waiting,148.,36.)
-                    }).inner.clicked();
-                    if width>394. && w::hand(ui.button("Cancel")).clicked(){cancel=true;}
-                });
-            });
-        });
-        if cancel || modal.should_close() {
-            self.stop()
-        } else if confirm {
-            self.confirm()
-        }
-    }
-
-    fn on_air(&mut self, ui: &mut eg::Ui, p: Palette, room: &str) {
-        ui.horizontal(|ui| {
-            ui.label(w::glyph(i::RADIO, 17., p.danger));
-            let width = (ui.available_width() - 161.).max(34.);
-            ui.add_sized(
-                [width, 24.],
-                eg::Label::new(bold(
-                    if let Some(app) = &self.options.selected {
-                        format!("Sharing with {room} · Audio from {}", app.label)
-                    } else {
-                        format!("Sharing with {room} · Video only")
-                    },
-                    14.,
-                ))
-                .truncate()
-                .halign(eg::Align::Min),
-            )
-            .on_hover_text(room);
-            self.stream_controls(ui, p);
-            if stop(ui, p) {
-                self.stop()
-            }
-        });
-    }
-
     fn available(&self) -> bool {
         !self.remote.is_empty() || self.cameras.values().any(|r| !r.stream.is_empty())
     }
@@ -186,9 +101,8 @@ impl Screens {
             self.audio.mixer.lock().unwrap().shared.adjust(level);
         }
     }
-    fn watch_header(&mut self, ui: &mut eg::Ui, p: Palette, stage: Stage) {
-        let feeds: Vec<_> = self
-            .remote
+    fn feeds(&self) -> Vec<Feed> {
+        self.remote
             .keys()
             .copied()
             .map(Feed::Screen)
@@ -198,156 +112,163 @@ impl Screens {
                     .filter(|(_, c)| !c.stream.is_empty())
                     .map(|(&id, _)| Feed::Camera(id)),
             )
-            .collect();
-        let Some(&first) = feeds.first() else { return };
-        let mut toggle = None;
+            .collect()
+    }
+    fn watch_header(&mut self, ui: &mut eg::Ui, p: Palette, stage: Stage) {
+        let feeds = self.feeds();
+        if feeds.is_empty() {
+            return;
+        }
         let watched = self.tiles.len();
+        if watched == 0 {
+            self.available_bar(ui, p, &feeds);
+            return;
+        }
+        let mut toggle = None;
         let audio = self.selected.filter(|&feed| self.offers_sound(feed));
         let mut close = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             let detached = self.stage == Stage::Window;
-            let narrow = ui.available_width() < 310.;
-            if !narrow {
-                ui.label(w::glyph(i::MONITOR, 17., p.accent));
-            }
-            let icons = if detached && stage != Stage::Window {
-                2
-            } else {
-                3 + usize::from(watched > 1)
-            } + usize::from(audio.is_some());
-            let width = (ui.available_width()
-                - if watched == 0 {
-                    100.
+            let inline = !detached && stage == Stage::Chat;
+            let compact = ui.available_width() < 312.;
+            if stage == Stage::Expanded && ui.available_width() >= 560. {
+                player::live_badge(ui, p);
+            } else if !compact && ui.available_width() >= 425. {
+                let icon = if matches!(self.selected, Some(Feed::Camera(_))) {
+                    i::VIDEO
                 } else {
-                    icons as f32 * 38. + 6.
-                })
-            .max(44.);
-            if feeds.len() == 1 {
-                let title = self.title(first);
-                ui.add_sized(
-                    [width, 26.],
-                    eg::Label::new(bold(&title, 14.))
-                        .truncate()
-                        .halign(eg::Align::Min),
-                )
-                .on_hover_text(title);
-            } else {
-                let text = match watched {
-                    0 => format!("{} videos available", feeds.len()),
-                    1 => self.title(self.selected.unwrap()),
-                    n => format!("Watching {n} videos"),
+                    i::MONITOR
                 };
-                let combo = eg::ComboBox::from_id_salt("screens")
-                    .close_behavior(eg::PopupCloseBehavior::CloseOnClickOutside)
-                    .width(width.min(265.))
-                    .truncate()
-                    .selected_text(text)
-                    .show_ui(ui, |ui| {
-                        ui.set_max_width(286.);
-                        ui.label(R::new("Watch up to four videos").size(12.).color(p.muted));
-                        for &feed in &feeds {
-                            let mut on = self.tiles.contains_key(&feed);
-                            ui.add_enabled_ui(on || watched < MAX_TILES, |ui| {
-                                let title = self.title(feed);
-                                let hint = if matches!(feed, Feed::Screen(_)) {
-                                    "Watching adds you to the viewer list"
-                                } else {
-                                    "Show this camera"
-                                };
-                                if w::hand(ui.checkbox(&mut on, title))
-                                    .on_hover_text(hint)
-                                    .changed()
-                                {
-                                    toggle = Some(feed);
-                                }
-                            });
-                        }
-                    });
-                w::hand(combo.response);
+                ui.label(w::glyph(icon, 17., p.accent));
             }
+            let expand = !detached && (!compact || !inline);
+            let grid = watched > 1 && (!detached || stage == Stage::Window) && !compact;
+            let dock = !compact || !inline;
+            let return_to_chat = stage == Stage::Expanded && !compact;
+            let to_picture = inline || (detached && !compact);
+            let can_zoom =
+                matches!(stage, Stage::Expanded | Stage::Window) && ui.available_width() >= 340.;
+            let can_maximise = stage == Stage::Window && ui.available_width() >= 425.;
+            let icons = 1 + [
+                can_zoom,
+                can_maximise,
+                dock,
+                to_picture,
+                return_to_chat,
+                expand,
+                grid,
+                audio.is_some(),
+                stage == Stage::Window,
+            ]
+            .into_iter()
+            .filter(|&v| v)
+            .count();
+            let slider = ui.available_width() >= 702. && audio.is_some();
+            let width =
+                (ui.available_width() - icons as f32 * 38. - if slider { 114. } else { 4. })
+                    .max(40.);
+            toggle = self.viewer_title(ui, p, &feeds, width);
             ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                if watched != 0 {
-                    close = w::tool(
-                        ui,
-                        p,
-                        i::X,
-                        if watched == 1 {
-                            "Stop watching"
-                        } else {
-                            "Close all videos"
-                        },
-                        false,
-                    )
-                    .clicked();
-                    let (icon, label) = if detached {
-                        (i::PANEL_RIGHT, "Return video to chat")
+                close = w::tool(
+                    ui,
+                    p,
+                    i::X,
+                    if watched == 1 {
+                        "Stop watching"
                     } else {
-                        (i::EXTERNAL_LINK, "Open video in a separate window")
-                    };
-                    if w::tool(ui, p, icon, label, false).clicked() {
-                        self.stage = if detached { Stage::Chat } else { Stage::Window };
-                        self.pinned = false;
-                    }
-                    if stage == Stage::Window {
-                        if w::tool(
-                            ui,
-                            p,
-                            if self.pinned { i::PIN_OFF } else { i::PIN },
-                            if self.pinned {
-                                "Stop keeping on top"
-                            } else {
-                                "Keep video on top"
-                            },
-                            self.pinned,
-                        )
-                        .clicked()
-                        {
-                            self.pinned = !self.pinned;
-                        }
-                    } else if !detached {
-                        let (icon, label) = if stage == Stage::Expanded {
-                            (i::MINIMIZE_2, "Show chat   Esc")
+                        "Close all videos"
+                    },
+                    false,
+                )
+                .clicked();
+                let (icon, label) = if detached {
+                    (i::PANEL_RIGHT, "Return video to chat")
+                } else {
+                    (i::EXTERNAL_LINK, "Open video in a separate window")
+                };
+                if dock && w::tool(ui, p, icon, label, false).clicked() {
+                    self.present(if detached { Stage::Chat } else { Stage::Window });
+                }
+                if stage == Stage::Window {
+                    if can_maximise {
+                        let max = ui.input(|s| s.viewport().maximized == Some(true));
+                        let (icon, label) = if max {
+                            (i::MINIMIZE, "Restore window")
                         } else {
-                            (i::MAXIMIZE_2, "Expand video")
+                            (i::MAXIMIZE, "Maximise window")
                         };
                         if w::tool(ui, p, icon, label, false).clicked() {
-                            self.stage = if stage == Stage::Expanded {
-                                Stage::Chat
-                            } else {
-                                Stage::Expanded
-                            };
+                            window::maximise(ui.ctx());
                         }
                     }
-                    if watched > 1
-                        && (!detached || stage == Stage::Window)
-                        && w::tool(
-                            ui,
-                            p,
-                            i::PANELS_TOP_LEFT,
-                            if self.spotlight {
-                                "Return to grid"
-                            } else {
-                                "Focus selected video"
-                            },
-                            self.spotlight,
-                        )
-                        .clicked()
+                    if w::tool(
+                        ui,
+                        p,
+                        if self.pinned { i::PIN_OFF } else { i::PIN },
+                        if self.pinned {
+                            "Stop keeping on top"
+                        } else {
+                            "Keep video on top"
+                        },
+                        self.pinned,
+                    )
+                    .clicked()
                     {
-                        self.spotlight = !self.spotlight;
+                        self.pinned = !self.pinned;
                     }
-                    if let Some(feed) = audio {
-                        self.sound_control(ui, p, feed);
-                    }
-                } else if w::labeled(ui, p, i::EYE, "Watch", false, 90., 30.)
-                    .on_hover_text(if feeds.len() == 1 {
-                        "Watch this video"
+                } else if expand {
+                    let (icon, label) = if stage == Stage::Expanded {
+                        (i::MINIMIZE_2, "Picture-in-picture   Esc")
                     } else {
-                        "Watch the first video or choose others from the list"
-                    })
+                        (i::MAXIMIZE_2, "Expand video")
+                    };
+                    if w::tool(ui, p, icon, label, false).clicked() {
+                        self.present(if stage == Stage::Expanded {
+                            Stage::Picture
+                        } else {
+                            Stage::Expanded
+                        });
+                    }
+                }
+                if return_to_chat
+                    && w::tool(ui, p, i::PANEL_RIGHT, "Dock above chat", false).clicked()
+                {
+                    self.present(Stage::Chat);
+                }
+                if grid
+                    && w::tool(
+                        ui,
+                        p,
+                        i::PANELS_TOP_LEFT,
+                        if self.spotlight {
+                            "Return to grid"
+                        } else {
+                            "Focus selected video"
+                        },
+                        self.spotlight,
+                    )
                     .clicked()
                 {
-                    toggle = Some(first);
+                    self.spotlight = !self.spotlight;
+                }
+                if can_zoom {
+                    ui.add_enabled_ui(
+                        self.selected
+                            .is_some_and(|feed| self.tiles[&feed].view.texture.is_some()),
+                        |ui| self.zoom.control(ui, p),
+                    );
+                }
+                if let Some(feed) = audio {
+                    if slider {
+                        self.inline_volume(ui, p, feed);
+                    }
+                    self.sound_control(ui, p, feed);
+                }
+                if to_picture
+                    && w::tool(ui, p, i::MINIMIZE_2, "Picture-in-picture", false).clicked()
+                {
+                    self.present(Stage::Picture);
                 }
             });
         });
@@ -396,11 +317,26 @@ impl Screens {
             .and_then(|v| Some((v.count, v.frame?)));
         let title = self.title(feed);
         let audible = self.offers_sound(feed);
+        let floating = self.stage == Stage::Picture;
+        let can_zoom = focused && matches!(self.stage, Stage::Expanded | Stage::Window);
+        let zoomed = can_zoom && self.zoom.active();
+        let hit = ui.interact(
+            rect,
+            ui.id().with("watch"),
+            if floating || zoomed {
+                eg::Sense::click_and_drag()
+            } else {
+                eg::Sense::click()
+            },
+        );
         let state = self.tiles.get_mut(&feed).unwrap();
         let retry = state.step > 0 && (image.is_none() || state.step > 1 || error.is_some());
         ui.painter().rect_filled(rect, 8, p.rail);
         if let Some((index, image)) = image {
             if state.view.frame != index {
+                if !crate::motion::reduced(ui.ctx()) && self.stage != Stage::Picture {
+                    state.view.surround.update(&image);
+                }
                 if let Some(texture) = state.view.texture.as_mut() {
                     texture.set(image, eg::TextureOptions::LINEAR)
                 } else {
@@ -413,43 +349,66 @@ impl Screens {
                 state.view.frame = index;
             }
             if let Some(tex) = &state.view.texture {
-                picture(ui, tex, window::picture_rect(rect, many));
+                let dest = if self.stage == Stage::Picture {
+                    rect
+                } else {
+                    window::picture_rect(rect, many)
+                };
+                state.view.surround.paint(ui, dest);
+                if can_zoom && self.zoom.draw(ui, p, &hit, dest, tex) {
+                    state.view.travel = Travel::default();
+                } else if focused {
+                    state.view.travel.paint(ui, self.stage, dest, tex);
+                } else {
+                    state.view.travel = Travel::default();
+                    picture(ui, tex, dest);
+                }
             }
-        } else if rect.height() > 80. || !many {
-            let mut label = dialog_region(ui, rect.shrink(4.));
-            label.centered_and_justified(|ui| {
-                ui.add(
-                    eg::Label::new(
-                        R::new(error.unwrap_or("Connecting…"))
-                            .size(13.)
-                            .color(p.secondary),
-                    )
-                    .truncate(),
-                );
-            });
+        } else {
+            player::waiting(
+                ui,
+                p,
+                window::picture_rect(rect, many),
+                feed,
+                state.since,
+                error,
+                retry,
+            );
         }
         let muted = state.sound.silent();
-        let r = w::hand(ui.interact(rect, ui.id().with("watch"), eg::Sense::click()))
-            .on_hover_text(if many && audible {
-                format!("{title} · Select to hear this stream, double-click to expand")
-            } else if many {
-                format!("{title} · No shared sound. Double-click to expand")
+        // Keep the image unobstructed when the pointer comes to rest on
+        // the video. Controls and captions still have their own help.
+        hit.widget_info(|| eg::WidgetInfo::labeled(eg::WidgetType::Button, true, &title));
+        let r = if floating || zoomed {
+            if floating {
+                self.picture.move_from(&hit);
+            }
+            let cursor = if hit.dragged() {
+                eg::CursorIcon::Grabbing
             } else {
-                format!("{title} · Double-click to expand or return to chat")
-            });
-        if r.clicked() {
+                eg::CursorIcon::Grab
+            };
+            hit.on_hover_cursor(cursor)
+        } else {
+            w::hand(hit)
+        };
+        if r.clicked() && !focused {
             self.focus(feed)
         }
         if r.double_clicked() {
-            if self.stage == Stage::Window {
+            if zoomed {
+                self.zoom = Zoom::default();
+            } else if self.stage == Stage::Window {
                 if many {
                     self.spotlight = !self.spotlight
+                } else {
+                    window::maximise(ui.ctx());
                 }
             } else if self.stage == Stage::Expanded {
-                self.stage = Stage::Chat;
+                self.present(Stage::Picture);
             } else {
-                self.spotlight = many;
-                self.stage = Stage::Expanded;
+                self.spotlight = self.tiles.len() > 1;
+                self.present(Stage::Expanded);
             }
         }
         if many {
@@ -493,7 +452,7 @@ impl Screens {
                 return;
             }
         }
-        if retry {
+        if retry && rect.height() >= if many { 58. } else { 33. } {
             let center = rect.center_bottom() - eg::vec2(0., 18.);
             let button =
                 eg::Rect::from_center_size(center, eg::vec2(112f32.min(rect.width()), 27.));
@@ -514,8 +473,13 @@ impl App {
     pub(crate) fn screen_panel(&mut self, root: &mut eg::Ui, p: Palette) {
         let Some(call) = &mut self.call else { return };
         let state = &mut call.screen;
-        if state.camera.announced || state.live() || state.message.is_some() || state.available() {
-            let limit = (root.available_height() * 0.42).clamp(105., 465.);
+        state.picture.chat = None;
+        if state.camera.announced
+            || state.live()
+            || state.message.is_some()
+            || (state.available() && matches!(state.stage, Stage::Chat | Stage::Window))
+        {
+            let room_height = root.available_height();
             eg::Panel::top("video-strip")
                 .frame(
                     eg::Frame::new()
@@ -535,11 +499,8 @@ impl App {
                             ui.colored_label(p.secondary, message);
                         });
                     }
-                    if state.available() {
-                        state.watch_header(ui, p, Stage::Chat);
-                        if state.watching().is_some() && state.stage == Stage::Chat {
-                            state.surface(ui, p, (ui.available_width() * 9. / 16.).min(limit));
-                        }
+                    if matches!(state.stage, Stage::Chat | Stage::Window) {
+                        state.video_dock(ui, p, room_height);
                     }
                 });
         }
@@ -548,10 +509,17 @@ impl App {
     pub(crate) fn screen_modal(&mut self, ctx: &eg::Context, p: Palette) {
         let Some(call) = &mut self.call else { return };
         let state = &mut call.screen;
+        if self.prefs.streamer {
+            return;
+        }
         if state.choosing_camera() {
             state.camera_dialog(ctx, p, &call.name);
-        } else if state.choosing() {
+        } else if state.choosing() || state.replacement.is_some() {
             state.confirmation(ctx, p, &call.name);
+        } else if state.live() && state.options.editing() {
+            state.sound_editor(ctx, p);
+        } else if state.watching().is_some() && state.stage == Stage::Picture {
+            state.picture_in_picture(ctx, p);
         } else if state.watching().is_some() && state.stage == Stage::Window {
             state.detached(ctx, p);
         } else if state.watching().is_some() && state.stage == Stage::Expanded {
@@ -576,7 +544,7 @@ impl App {
                     }
                 });
             if modal.should_close() && state.stage == Stage::Expanded {
-                state.stage = Stage::Chat;
+                state.present(Stage::Picture);
             }
         }
     }

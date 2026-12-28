@@ -25,7 +25,9 @@ impl Source {
             .then_some((sample, connections))
     }
     pub(in crate::voice::screen) fn cap(&self) -> Option<u32> {
-        self.quality.get().map(|q| q.fps)
+        self.quality
+            .get()
+            .map(|q| self.capture_fps.unwrap_or(q.fps))
     }
     pub(super) fn settings(&self) -> Option<Quality> {
         let initial = *self.quality.get()?;

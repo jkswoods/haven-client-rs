@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     sync::{
         atomic::{
-            AtomicBool,
+            AtomicBool, AtomicUsize,
             Ordering::{AcqRel, Acquire, Release},
         },
         mpsc::{sync_channel, SyncSender},
@@ -21,7 +21,8 @@ use std::{
 pub(in crate::voice) struct Sink(Arc<Mutex<BTreeMap<Feed, Watch>>>, Arc<tokio::sync::Notify>);
 struct Watch {
     stream: String,
-    tx: SyncSender<Packet>,
+    tx: SyncSender<Option<(usize, Packet)>>,
+    hidden: bool,
     surface: Arc<Surface>,
     last_pli: Option<Instant>,
     last_packet: Option<Instant>,
@@ -29,6 +30,9 @@ struct Watch {
 #[derive(Default)]
 struct Surface {
     stopped: AtomicBool,
+    // Tag packets across collapse, restore and overflow boundaries so an
+    // old decode can never overwrite the new surface after a fast toggle.
+    generation: AtomicUsize,
     needs_keyframe: AtomicBool,
     image: Mutex<Rendered>,
 }
@@ -87,19 +91,34 @@ impl Sink {
         }
         let surface = Arc::new(Surface::default());
         let viewer = surface.clone();
-        let (tx, rx) = sync_channel(512);
+        let (tx, rx) = sync_channel::<Option<(usize, Packet)>>(512);
         std::thread::Builder::new()
             .name("share-viewer".into())
             .stack_size(6 * 1024 * 1024)
             .spawn(move || {
                 let mut decoder = Player::default();
-                while let Ok(packet) = rx.recv() {
+                let mut generation = 0;
+                while let Ok(next) = rx.recv() {
                     if viewer.stopped.load(Acquire) {
                         break;
+                    }
+                    let current = viewer.generation.load(Acquire);
+                    if generation != current {
+                        decoder = Player::default();
+                        generation = current;
+                    }
+                    let Some((queued, packet)) = next else {
+                        continue;
+                    };
+                    if queued != current {
+                        continue;
                     }
                     match decoder.push(packet) {
                         Ok(Some(image)) => {
                             let mut state = viewer.image.lock().unwrap();
+                            if queued != viewer.generation.load(Acquire) {
+                                continue;
+                            }
                             state.frame = Some(Arc::new(image));
                             state.error = None;
                             state.count += 1;
@@ -108,8 +127,11 @@ impl Sink {
                         }
                         Ok(None) => {}
                         Err(reason) => {
-                            viewer.needs_keyframe.store(true, Release);
                             let mut state = viewer.image.lock().unwrap();
+                            if queued != viewer.generation.load(Acquire) {
+                                continue;
+                            }
+                            viewer.needs_keyframe.store(true, Release);
                             if state.error != Some(reason) {
                                 state.error = Some(reason);
                                 drop(state);
@@ -125,6 +147,7 @@ impl Sink {
             Watch {
                 stream,
                 tx,
+                hidden: false,
                 surface,
                 last_pli: None,
                 last_packet: None,
@@ -133,6 +156,30 @@ impl Sink {
         self.1.notify_one();
         Ok(())
     }
+    /// Keep the negotiated track and audio selection. While folded the RTP
+    /// reader drains packets without waking the VP8 decoder or asking for PLIs.
+    pub(super) fn hide(&self, feed: Feed, hidden: bool) {
+        let mut watches = self.0.lock().unwrap();
+        let Some(w) = watches.get_mut(&feed) else {
+            return;
+        };
+        if w.hidden == hidden {
+            return;
+        }
+        w.hidden = hidden;
+        w.last_packet = None;
+        w.last_pli = None;
+        let mut view = w.surface.image.lock().unwrap();
+        w.surface.generation.fetch_add(1, AcqRel);
+        w.surface.needs_keyframe.store(false, Release);
+        *view = Rendered::default();
+        if hidden {
+            // Wake a sleeping decoder once to drop its prediction buffers.
+            // A full queue already wakes it, even if every packet is stale.
+            let _ = w.tx.try_send(None);
+        }
+    }
+
     pub(super) fn remove(&self, feed: Feed) {
         self.0.lock().unwrap().remove(&feed);
     }
@@ -164,7 +211,7 @@ impl Sink {
         watch.surface.image.lock().unwrap().count += 1;
         watch.last_packet = last_packet;
     }
-    #[cfg(feature = "preview-examples")]
+    #[cfg(any(test, feature = "preview-examples"))]
     pub(super) fn set_sample(&self, feed: Feed, frame: Rendered) {
         let watches = self.0.lock().unwrap();
         *watches[&feed].surface.image.lock().unwrap() = frame;
@@ -188,8 +235,15 @@ impl Sink {
         }) else {
             return false;
         };
+        if w.hidden {
+            return false;
+        }
         w.last_packet = Some(Instant::now());
-        if w.tx.try_send(packet).is_err() {
+        let generation = w.surface.generation.load(Acquire);
+        if w.tx.try_send(Some((generation, packet))).is_err() {
+            // A dropped fragment breaks VP8 prediction. Discard the backlog
+            // instead of showing old frames while waiting for a keyframe.
+            w.surface.generation.fetch_add(1, AcqRel);
             w.surface.needs_keyframe.store(true, Release);
         }
         if w.last_pli
@@ -382,6 +436,38 @@ mod tests {
             [5]
         );
     }
+    #[test]
+    fn folding_discards_the_picture_and_resets_the_worker_without_more_traffic() {
+        let sink = Sink::default();
+        let feed = Feed::Screen(2);
+        let (tx, rx) = sync_channel(2);
+        sink.0.lock().unwrap().insert(
+            feed,
+            Watch {
+                stream: "game".into(),
+                tx,
+                hidden: false,
+                surface: Arc::default(),
+                last_pli: None,
+                last_packet: None,
+            },
+        );
+        sink.simulate_frame(Some(Instant::now()));
+        let data = packet(7, 43, &[0x10, 1, 1, 1], true);
+        assert!(sink.receive(2, "game", data.clone()));
+        sink.hide(feed, true);
+        sink.hide(feed, true);
+        assert_eq!(sink.rendered(feed).unwrap().count, 0);
+        assert!(!sink.receive(2, "game", data.clone()));
+        let before = rx.try_recv().unwrap().unwrap().0;
+        assert!(rx.try_recv().unwrap().is_none());
+        assert!(rx.try_recv().is_err());
+        sink.hide(feed, false);
+        assert!(sink.receive(2, "game", data));
+        assert_ne!(before, rx.try_recv().unwrap().unwrap().0);
+        assert!(rx.try_recv().is_err());
+    }
+
     #[test]
     fn only_the_selected_screen_is_consumed() {
         let viewer = Sink::default();

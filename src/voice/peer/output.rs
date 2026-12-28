@@ -12,7 +12,7 @@ use std::{
         atomic::{AtomicU8, Ordering::Relaxed},
         Arc,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tokio::sync::broadcast::{error::RecvError, Receiver};
 use webrtc::{
@@ -33,6 +33,29 @@ pub(super) struct Transmission {
     pub sender: Arc<dyn RtpSender>,
     payload: Arc<AtomicU8>,
     task: tokio::task::JoinHandle<()>,
+}
+
+/// VP8 is variable-rate. The packetizer advances its timestamp *after* a
+/// sample. Applying the last capture interval to the next picture puts a
+/// one-second still-screen gap in the middle of the next burst of motion.
+/// Advance first with a zero-payload sample (no RTP packets or sequence
+/// numbers), then send the picture at that timestamp. Each peer measures
+/// from its own last frame, including any it missed due to backpressure.
+#[derive(Default)]
+struct VideoClock {
+    last: Option<Instant>,
+}
+
+impl VideoClock {
+    fn advance(&mut self, timestamp: Instant) -> Option<Sample> {
+        let previous = self.last.replace(timestamp)?;
+        Some(Sample {
+            duration: timestamp
+                .saturating_duration_since(previous)
+                .clamp(Duration::from_millis(1), Duration::from_secs(30)),
+            ..Sample::new(timestamp)
+        })
+    }
 }
 
 impl Drop for Transmission {
@@ -129,6 +152,7 @@ impl Prepared {
         let payload = Arc::new(AtomicU8::new(u8::MAX));
         let negotiated = payload.clone();
         let task = tokio::spawn(async move {
+            let mut clock = VideoClock::default();
             loop {
                 let sample = match samples.recv().await {
                     Ok(sample) => sample,
@@ -143,13 +167,50 @@ impl Prepared {
                 if media.as_ref().is_some_and(|(source, _)| !source.live()) {
                     break;
                 }
+                if media.as_ref().is_some_and(|(source, game)| {
+                    if *game {
+                        !source.sound.accepts(sample.timestamp)
+                    } else {
+                        !source.accepts(sample.timestamp)
+                    }
+                }) {
+                    continue;
+                }
                 let pt = negotiated.load(Relaxed);
                 if pt == u8::MAX {
                     continue;
                 }
+                let picture;
+                let sample = if let Some((source, false)) = &media {
+                    if let Some(gap) = clock.advance(sample.timestamp) {
+                        if track
+                            .sample_writer(ssrc, pt)
+                            .write_sample(&gap)
+                            .await
+                            .is_err()
+                        {
+                            source.keyframe();
+                            continue;
+                        }
+                    }
+                    if !source.live() {
+                        break;
+                    }
+                    // The clock write can yield across a pause or handover.
+                    if !source.accepts(sample.timestamp) {
+                        continue;
+                    }
+                    picture = Sample {
+                        data: sample.data.clone(),
+                        ..Sample::new(sample.timestamp)
+                    };
+                    &picture
+                } else {
+                    sample.as_ref()
+                };
                 if track
                     .sample_writer(ssrc, pt)
-                    .write_sample(&sample)
+                    .write_sample(sample)
                     .await
                     .is_err()
                 {
@@ -179,5 +240,40 @@ impl Transmission {
             .ok_or("No shared media codec was negotiated.")?;
         self.payload.store(codec.payload_type, Relaxed);
         Ok(())
+    }
+}
+
+#[test]
+fn resuming_motion_advances_the_rtp_clock_before_the_first_change() {
+    use rtc::rtp::{
+        codec::vp8::Vp8Payloader,
+        packetizer::{new_packetizer, Packetizer},
+        sequence::new_fixed_sequencer,
+    };
+    let start = Instant::now();
+    let mut packets = new_packetizer(
+        start,
+        1200,
+        96,
+        123,
+        Box::<Vp8Payloader>::default(),
+        Box::new(new_fixed_sequencer(45)),
+        90_000,
+    );
+    let mut clock = VideoClock::default();
+    let mut first = None;
+    for (n, ms) in [0, 1000, 1033, 1067, 1200].into_iter().enumerate() {
+        let now = start + Duration::from_millis(ms);
+        if let Some(gap) = clock.advance(now) {
+            let ticks = (gap.duration.as_secs_f64() * 90_000.) as u32;
+            assert!(packets.packetize(now, &gap.data, ticks).unwrap().is_empty());
+        }
+        let result = packets
+            .packetize(now, &bytes::Bytes::from_static(&[1, 2]), 0)
+            .unwrap();
+        let header = &result[0].header;
+        let initial = first.get_or_insert((header.timestamp, header.sequence_number));
+        assert_eq!(header.sequence_number.wrapping_sub(initial.1), n as u16);
+        assert_eq!(header.timestamp.wrapping_sub(initial.0), ms as u32 * 90);
     }
 }

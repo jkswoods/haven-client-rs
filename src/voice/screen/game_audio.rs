@@ -1,6 +1,6 @@
 //! Only the application explicitly selected for this share may supply samples.
-//! No device loopback fallback. The worker never opens an input before the
-//! authenticated screen-start acknowledgement, or restarts a stopped source.
+//! No device loopback fallback. Only a separately requested, time-limited
+//! level test can run before the authenticated screen-start acknowledgement.
 use crate::{
     eg,
     voice::{
@@ -15,10 +15,13 @@ use std::{
             AtomicBool,
             Ordering::{Acquire, Release},
         },
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod device_test;
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 #[path = "game_audio/native.rs"]
@@ -40,6 +43,8 @@ pub(super) struct Application {
     instance: u64,
     pub stream: u32,
     pub label: String,
+    // Session activity alone is not evidence of audible samples.
+    pub active: bool,
 }
 
 #[cfg(any(test, feature = "preview-examples"))]
@@ -49,10 +54,13 @@ pub(super) fn example() -> Application {
         instance: 0,
         stream: 0,
         label: "Skyline Racers".into(),
+        active: true,
     }
 }
 pub(super) fn list() -> Vec<Application> {
-    let mut apps = platform::list();
+    choices(platform::list())
+}
+fn choices(mut apps: Vec<Application>) -> Vec<Application> {
     apps.retain(|a| {
         a.pid != 0 && a.pid != std::process::id() && a.instance != 0 && !a.label.trim().is_empty()
     });
@@ -66,8 +74,10 @@ pub(super) fn list() -> Vec<Application> {
             .take(64)
             .collect();
     }
-    apps.sort_by_cached_key(|a| (a.label.to_lowercase(), a.pid, a.stream));
-    apps.dedup_by_key(|a| (a.pid, a.stream));
+    apps.retain(|app| !app.label.trim().is_empty());
+    apps.sort_by_cached_key(|a| (!a.active, a.label.to_lowercase(), a.pid, a.stream));
+    let mut seen = std::collections::HashSet::new();
+    apps.retain(|a| seen.insert((a.pid, a.stream)));
     apps.truncate(128);
     apps
 }
@@ -83,93 +93,19 @@ pub(super) fn scan(ctx: eg::Context) -> Choices {
     rx
 }
 
-#[derive(Default)]
-pub(in crate::voice) struct Track {
-    tx: OnceLock<Samples>,
-    stopped: Arc<AtomicBool>,
-    failed: Arc<AtomicBool>,
-}
-impl Track {
-    pub(in crate::voice) fn samples(&self) -> Option<&Samples> {
-        self.tx.get()
-    }
-    pub(super) fn stop(&self) {
-        self.stopped.store(true, Release);
-    }
-    pub(super) fn failed(&self) -> bool {
-        self.failed.load(Acquire)
-    }
-    pub(super) fn start(&self, app: Application) -> bool {
-        let samples = peer::track();
-        if self.stopped.load(Acquire) || self.tx.set(samples.clone()).is_err() {
-            return false;
-        }
-        let stop = self.stopped.clone();
-        let failed = self.failed.clone();
-        std::thread::Builder::new()
-            .name("share-app-audio".into())
-            .spawn(move || {
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if !stop.load(Acquire) {
-                        #[cfg(test)]
-                        if app == example() {
-                            // Exercise the negotiated game audio track in browser tests
-                            // without opening an application or a physical device.
-                            let mut encoder = Publisher::default();
-                            while !stop.load(Acquire) {
-                                if encoder.send(&samples, &[0.; FRAME]).is_err() {
-                                    break;
-                                }
-                                std::thread::sleep(Duration::from_millis(20));
-                            }
-                            return;
-                        }
-                        if let Some(mut src) = platform::Input::open(&app) {
-                            let mut block = [0.; FRAME];
-                            let mut used = 0;
-                            let mut encoder = Publisher::default();
-                            while !stop.load(Acquire) {
-                                let Some(n) = src.read(&mut block[used..]) else {
-                                    break;
-                                };
-                                if n == 0 {
-                                    std::thread::sleep(Duration::from_millis(4));
-                                    continue;
-                                }
-                                used += n;
-                                if used == FRAME {
-                                    if stop.load(Acquire) || encoder.send(&samples, &block).is_err()
-                                    {
-                                        break;
-                                    }
-                                    used = 0;
-                                }
-                            }
-                        }
-                    }
-                }));
-                if !stop.load(Acquire) {
-                    failed.store(true, Release);
-                }
-            })
-            .is_ok()
-    }
-    #[cfg(test)]
-    pub(in crate::voice) fn fixture(&self) -> Samples {
-        self.tx.get_or_init(peer::track).clone()
-    }
-}
-
-impl Drop for Track {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
+mod capture;
+pub(in crate::voice) use capture::Track;
+pub(super) use capture::{Check, Signal};
 
 #[derive(Default)]
 struct Publisher(Option<opus::Encoder>);
 impl Publisher {
-    fn send(&mut self, track: &Samples, block: &[f32; FRAME]) -> opus::Result<()> {
+    fn send(
+        &mut self,
+        track: &Samples,
+        block: &[f32; FRAME],
+        captured: Instant,
+    ) -> opus::Result<()> {
         if track.receiver_count() == 0 {
             self.0 = None;
             return Ok(());
@@ -184,7 +120,7 @@ impl Publisher {
         let _ = track.send(Arc::new(Sample {
             data: bytes::Bytes::copy_from_slice(&packet[..n]),
             duration: Duration::from_millis(20),
-            ..Sample::new(Instant::now())
+            ..Sample::new(captured)
         }));
         Ok(())
     }
@@ -200,7 +136,7 @@ mod tests {
         let tx = audio.fixture();
         let mut enc = Publisher::default();
         let mut rx = tx.subscribe();
-        enc.send(&tx, &[0.; FRAME]).unwrap();
+        enc.send(&tx, &[0.; FRAME], Instant::now()).unwrap();
         let packet = rx.try_recv().unwrap();
         assert_eq!(packet.duration, Duration::from_millis(20));
         assert_eq!(
@@ -211,14 +147,46 @@ mod tests {
             FRAME
         );
         drop(rx);
-        enc.send(&tx, &[0.; FRAME]).unwrap();
+        enc.send(&tx, &[0.; FRAME], Instant::now()).unwrap();
         assert!(enc.0.is_none());
         audio.stop();
         assert!(!audio.start(Application {
             pid: 0,
             instance: 0,
             stream: 0,
-            label: "Example".into()
+            label: "Example".into(),
+            active: false,
         }));
     }
+}
+
+#[test]
+fn playback_processes_take_priority_without_including_the_client_or_system() {
+    let row = |pid, label: &str, active| Application {
+        pid,
+        label: label.into(),
+        stream: 0,
+        instance: 7,
+        active,
+    };
+    let game = std::process::id() + 1;
+    let apps = choices(vec![
+        row(0, "System", true),
+        row(std::process::id(), "Haven", true),
+        row(game, "Window", false),
+        row(game, "Racers\n\u{202e}", true),
+        row(game + 1, "Audio helper", false),
+        row(game + 2, "\u{2066}", true),
+        Application {
+            instance: 0,
+            ..row(game + 3, "Gone", true)
+        },
+    ]);
+    assert_eq!(
+        apps,
+        vec![
+            row(game, "Racers", true),
+            row(game + 1, "Audio helper", false)
+        ]
+    );
 }

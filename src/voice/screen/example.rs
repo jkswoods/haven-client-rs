@@ -51,7 +51,7 @@ impl Screens {
             };
             screens.announcement(event, &serde_json::json!({"userId":feed.author(),"username":who,
                 "streamId":format!("sample-{}-{}",feed.author(),feed.source()), "hasAudio":feed==Feed::Screen(2)}));
-            screens.toggle(feed, ctx);
+            screens.open_tile(feed, ctx, true);
             screens.sink.set_sample(
                 feed,
                 Rendered {
@@ -65,5 +65,71 @@ impl Screens {
         screens.spotlight = true;
         screens.focus(Feed::Screen(2));
         screens
+    }
+}
+
+impl crate::voice::Voice {
+    /// A disconnected call for the native gallery. This bypasses Voice::start
+    /// so it cannot open an input, a socket or a real session.
+    pub(crate) fn example_video(ctx: &eg::Context, view: &str) -> Self {
+        let mut screen = Screens::example_viewer(ctx);
+        screen.stage = Stage::Chat;
+        screen.forget(Feed::Screen(3));
+        screen.forget(Feed::Camera(2));
+        match view {
+            "watch" => {
+                screen.unwatch();
+                screen.remote.remove(&3);
+                screen.cameras.clear();
+            }
+            "picture-in-picture" | "together" => screen.present(Stage::Picture),
+            "expanded" => screen.present(Stage::Expanded),
+            "zoomed" => {
+                screen.present(Stage::Expanded);
+                screen.zoom = super::ui::Zoom::example();
+            }
+            _ => {}
+        }
+        if view.starts_with("share") || matches!(view, "sharing" | "paused") {
+            screen.unwatch();
+            screen.remote.clear();
+            screen.cameras.clear();
+        }
+        if matches!(view, "sharing" | "paused" | "share-switch" | "together") {
+            let source = super::Source::new().unwrap();
+            source.publish(screen.options.quality);
+            source.sound.example_level();
+            source.pause(matches!(view, "paused" | "share-switch"));
+            screen.options.selected = Some(super::game_audio::example());
+            screen.viewers = Some(2);
+            screen.options.started =
+                std::time::Instant::now().checked_sub(std::time::Duration::from_secs(184));
+            screen.local = Some(source);
+        }
+        let call = Self {
+            replies: Default::default(),
+            owner_host: String::new(),
+            panel: Default::default(),
+            push_mute: Default::default(),
+            overlay_chat: Default::default(),
+            queue: Default::default(),
+            code: screen.wire.code.clone(),
+            name: "Game night".into(),
+            wire: screen.wire.clone(),
+            state: Default::default(),
+            incoming: tokio::sync::mpsc::channel(1).0,
+            measurements: tokio::sync::mpsc::channel(1).0,
+            clip: Default::default(),
+            audio: screen.audio.clone(),
+            #[cfg(any(target_os = "windows", target_os = "linux"))]
+            attenuation: Default::default(),
+            levels_dirty: false.into(),
+            roster: vec![],
+            speech: Default::default(),
+            screen,
+            start: std::time::Instant::now(),
+        };
+        call.state.lock().unwrap().joined = true;
+        call
     }
 }

@@ -57,6 +57,24 @@ pub(crate) fn list(event: &str, data: &Value) -> Option<BTreeMap<i64, Remote>> {
 impl Screens {
     pub(super) fn announcement(&mut self, event: &str, data: &Value) {
         let id = participant(data).filter(|id| *id != self.wire.local_id);
+        // Each WebRTC connection can receive packets even if nobody opened
+        // the tile. Only the room's explicit viewer list counts as watching.
+        if event == "stream-viewers-update" && (self.live() || self.requesting()) {
+            self.viewers = data["streams"].as_array().and_then(|streams| {
+                let own = streams.iter().take(SHARERS).find(|v| {
+                    v["sharerId"].as_i64() == Some(self.wire.local_id)
+                        && (v["type"].is_null() || v["type"] == "screen")
+                })?;
+                let ids: std::collections::BTreeSet<_> = own["viewers"]
+                    .as_array()?
+                    .iter()
+                    .take(SHARERS)
+                    .filter_map(participant)
+                    .filter(|&id| id != self.wire.local_id)
+                    .collect();
+                Some(ids.len())
+            });
+        }
         if let Some(mut next) = list(event, data) {
             if event == "stream-info" {
                 self.cameras = data["streams"]

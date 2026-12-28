@@ -200,6 +200,7 @@ struct Proposal {
     id: String,
     pending: Option<RTCSessionDescription>,
     sent: Instant,
+    media_retries: u8,
 }
 
 struct Link {
@@ -398,6 +399,7 @@ impl Room {
                 id: oid,
                 pending: (!apply).then_some(offer),
                 sent: Instant::now(),
+                media_retries: 0,
             },
         );
         Ok(())

@@ -21,11 +21,11 @@ Each server gets a separate session in the system credential store (Windows Cred
 
 ## What’s new
 
-Haven opens **What’s new** once when you launch a newer version. Use **Next** or the left and right arrow keys to browse. Select a screenshot to enlarge it. **Esc** returns to the guide or closes it. **Game settings** takes you to [Haven Game Mode](calls.md#haven-game-mode). After you sign in, look for **Open DMs** and **Wheel settings** when available. Streamer Mode hides these shortcuts. Opening the guide never joins a call or starts capture.
+Haven opens **What’s new** once when you launch a newer version. Use **Next** or the left and right arrow keys to browse. Select a screenshot to enlarge it. **Esc** returns to the guide or closes it. This release covers [sharing and watching a screen](screen-sharing.md). The guide can show **Choose window…** and **Call health** when those actions are available in the current call. Streamer Mode hides these shortcuts. Opening the guide never joins a call, watches a stream or starts capture.
 
 On a fresh install, or to revisit the guide, choose **Settings → Startup & updates → What’s new**. The screenshots and instructions are built into the app and work offline.
 
-<img src="whats-new.png" width="760" alt="The alpha.16 guide showing where to find Haven Game Mode" />
+<img src="whats-new.png" width="760" alt="The alpha.17 guide showing how to preview a window before sharing" />
 
 ## Start at login
 
@@ -41,6 +41,6 @@ Turn on **Settings → Startup & updates → Start at login** to open the normal
 
 Open **Settings → Startup & updates** in alpha.8 and later, **Settings → Updates** in alpha.5 through alpha.7 or **Updates** in alpha.2 through alpha.4. Enable **Include pre-releases** and choose **Check for updates**. If automatic downloads are off, choose **Download update**. Automatic checks contact GitHub at startup and every six hours.
 
-For older versions, [download the build for your system](../README.md#choose-a-build) and install it manually once. The updater skips builds with the same version number. If you have a development build of alpha.16, download the release directly.
+For older versions, [download the build for your system](../README.md#choose-a-build) and install it manually once. The updater skips builds with the same version number. If you have a development build of alpha.17, download the release directly.
 
 **Install and restart** verifies the signed manifest, version, platform, size and SHA-256 digest, then tests the new executable before replacing the old one. Finish any calls and save drafts before restarting. Use a writable app folder on macOS, the per-user installation or portable executable on Windows, or a writable binary on Linux. For managed Linux installations, download and install the new package from Releases.

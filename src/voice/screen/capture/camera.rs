@@ -36,7 +36,7 @@ impl Source {
         ctx: eg::Context,
         device: Option<CString>,
     ) -> Result<Arc<Self>> {
-        let source = Self::named("camera")?;
+        let source = Self::named("camera", None)?;
         let worker = source.clone();
         std::thread::Builder::new()
             .name("camera".into())
@@ -106,11 +106,6 @@ impl Source {
                         pix_fmt: PixFmt::Bgra,
                         ts: 0,
                     };
-                    // A camera preview moves. Keep it local and refresh it
-                    // until confirmation, then release the preview texture.
-                    if !self.live() {
-                        pump.seen = false;
-                    }
                     pump.step(self, Some(frame), ctx)?;
                 }
                 _ => return Err(LOST),

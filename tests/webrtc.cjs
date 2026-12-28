@@ -227,11 +227,56 @@ async function haven() {
     analyser.getFloatTimeDomainData(pcm);
     return pcm.some(x => Math.abs(x) > 0.005);
   }
-  let watching;
+  let watching, beforeSwitch;
+  // Probe the *screen element's* audio after Haven routes it. Packet counts
+  // alone also pass for silence or a misrouted microphone. Leave playout on
+  // the original element and never send the analyser to a speaker.
+  let probe;
+  function gameSignal(element) {
+    const stream = element?.srcObject;
+    const track = stream?.getAudioTracks()[0];
+    if (probe?.track !== track) {
+      probe?.source.disconnect();
+      probe = undefined;
+      if (track) {
+        const source = ctx.createMediaStreamSource(new MediaStream([track]));
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 2048;
+        analyser.smoothingTimeConstant = 0;
+        source.connect(analyser);
+        probe = { source, track, analyser, bins: new Float32Array(analyser.frequencyBinCount) };
+      }
+    }
+    if (!probe || track.readyState !== "live" || track.muted || !track.enabled ||
+        element.paused || element.muted || !element.volume || element.readyState < 2) return "unavailable";
+    const { analyser, bins } = probe;
+    analyser.getFloatFrequencyData(bins);
+    const peak = hz => {
+      const bin = Math.round(hz * analyser.fftSize / ctx.sampleRate);
+      return Math.max(bins[bin - 1], bins[bin], bins[bin + 1]);
+    };
+    if (peak(1000) > -40 && peak(1000) > peak(500) + 12) return "game";
+    return bins.every(value => value < -60) ? "silent" : "other";
+  }
   async function checkNative(phase) {
-    const game = phase === "check-both" || phase === "check-game";
+    const game = ["check-both", "check-game", "check-muted-game", "check-muted-mic", "check-paused", "check-switched"].includes(phase);
     const camera = phase === "check-both" || phase === "check-camera";
-    const identity = view => view.srcObject.getVideoTracks()[0].id;
+    const paused = phase === "check-paused";
+    const switched = phase === "check-switched";
+    if (paused) beforeSwitch = { player: displays.get("game"), id: watching };
+    // Chrome may reuse a receiver (including its immutable track ID) for a
+    // later share on the same connection. Match that receiver's media section
+    // to the *current* advertised stream and sender track on the wire.
+    let connection;
+    function routed(track, source, streamId) {
+      if (!track || !streamId || !track.enabled || track.muted || track.readyState !== "live") return false;
+      if (auth.relay) return consumer(source)?.track.id === track.id;
+      const mid = connection?.getTransceivers().find(t => t.receiver.track === track)?.mid;
+      if (mid == null) return false;
+      const lines = connection.remoteDescription?.sdp.split(/(?=^m=)/m)
+        .map(section => section.trim().split(/\r?\n/)).find(lines => lines.includes("a=mid:" + mid));
+      return lines?.includes("a=msid:" + streamId + " " + track.kind + "-" + streamId) === true;
+    }
     // mediasoup assigns new track IDs at the relay. Use the source
     // attached by Haven's relay session to check what Chrome played.
     const consumers = () => Array.from(voice._relay?.consumers.values() ?? []);
@@ -241,12 +286,17 @@ async function haven() {
     function playing(kind, streamId, want) {
       const view = displays.get(kind);
       if (!want) return !view && !streamId;
-      const target = auth.relay ? consumer(kind === "game" ? "screen" : "webcam")?.track.id : "video-" + streamId;
-      if (!streamId || !view || identity(view) !== target) return false;
+      if (!view || !routed(view.srcObject.getVideoTracks()[0],
+          kind === "game" ? "screen" : "webcam", streamId)) return false;
+      if (kind === "game" && (paused || switched)) {
+        if (streamId !== beforeSwitch.id || view !== beforeSwitch.player) return false;
+        if (view.videoWidth !== (paused ? 640 : 480)) return false;
+      }
       const [previous, count] = initial.get(kind) ?? [null, 0];
-      return view.videoWidth > 0 && frames(view) > (view === previous ? count : 0) + 2;
+      return view.videoWidth > 0 && frames(view) > (view === previous ? count : 0) + (paused ? 0 : 2);
     }
-    let progress = {};
+    let progress = {}, detail = {}, consecutive = 0;
+    const initialPackets = new Map();
     for (let i = 0; i < 110; ++i) {
       await new Promise(resolve => setTimeout(resolve, 80));
       const id = auth.relay ? consumers().find(c => c.source === "mic")?.userId : voice.peers.keys().next().value;
@@ -259,10 +309,12 @@ async function haven() {
         socket.emit("stream-watch", { code: voice.currentChannel, sharerId: id });
         watching = gameId;
       }
-      const screen = document.getElementById("voice-audio-screen-" + id)?.srcObject;
+      const element = document.getElementById("voice-audio-screen-" + id);
+      const screen = element?.srcObject;
       const incoming = document.getElementById("voice-audio-" + id)?.srcObject;
       const packets = new Map();
-      const audioSource = auth.relay ? consumer("screen-audio") : voice.peers.get(id).connection;
+      connection = voice.peers.get(id)?.connection;
+      const audioSource = auth.relay ? consumer("screen-audio") : connection;
       if (audioSource && game) {
         (await audioSource.getStats()).forEach(s => {
           if (s.type === "inbound-rtp") packets.set(s.trackIdentifier, s);
@@ -270,18 +322,30 @@ async function haven() {
       }
       const gameAudio = screen?.getAudioTracks()[0]?.id;
       const mic = incoming?.getAudioTracks();
+      const received = packets.get(gameAudio)?.packetsReceived;
+      if (received !== undefined && !initialPackets.has(gameAudio)) initialPackets.set(gameAudio, received);
+      const signal = gameSignal(element);
       progress = {
         // Chrome may choose a different track ID for an existing transceiver.
         // Check what actually made it to Haven's voice mixer.
-        microphone: mic?.length === 1 && mic[0].id !== gameAudio && audible(id),
-        soundtrack: game ? gameAudio === (auth.relay ? audioSource?.track.id : "audio-" + gameId)
-          && packets.get(gameAudio)?.packetsReceived >= 5 : !screen,
+        microphone: mic?.length === 1 && mic[0].id !== gameAudio && audible(id) === (phase !== "check-muted-mic"),
+        soundtrack: game ? routed(screen?.getAudioTracks()[0], "screen-audio", gameId)
+          && received - initialPackets.get(gameAudio) >= 5 : !screen,
+        playout: signal === (game ? (phase === "check-muted-game" || paused ? "silent" : "game") : "unavailable"),
         game: playing("game", gameId, game),
         camera: playing("camera", cameraId, camera),
       };
-      if (i >= 2 && Object.values(progress).every(Boolean)) return;
+      // Restrict failures to routing state. Avoid logging account, SDP or stream identifiers.
+      detail = {
+        announced: [!!gameId, !!cameraId], video: [...displays.keys()],
+        audio: signal, received, state: connection?.signalingState,
+        receivers: connection?.getTransceivers().map(t =>
+          [t.receiver.track.kind, t.currentDirection, t.receiver.track.muted]),
+      };
+      consecutive = Object.values(progress).every(Boolean) ? consecutive + 1 : 0;
+      if (consecutive >= 3) return;
     }
-    throw new Error("Native track check " + phase + " " + JSON.stringify(progress));
+    throw new Error("Native track check " + phase + " " + JSON.stringify({ ...progress, ...detail }));
   }
 
   socket.emit("get-channels");
@@ -313,7 +377,7 @@ async function haven() {
       }
       if (heard < 3) throw new Error("Missing native microphone audio");
       await report("two-mics");
-    } else if (["check-game", "check-both", "check-camera", "check-voice"].includes(action)) {
+    } else if (["check-game", "check-muted-game", "check-muted-mic", "check-paused", "check-switched", "check-both", "check-camera", "check-voice"].includes(action)) {
       await checkNative(action);
       await report(action);
     } else if (action === "share") {

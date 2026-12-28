@@ -129,19 +129,22 @@ fn effects_never_leak_audio_after_mute_or_ptt_release() {
         };
         let mut processor = Processor::default();
         for mute in [true, false] {
-            controls.hold(true);
             for i in 0..20 {
+                controls.hold(true);
                 processor.render(&mut tone(i, 313.), &controls, false);
+                assert!(controls.gate_open.load(Relaxed));
             }
             controls.mute.store(mute, Relaxed);
             controls.hold(mute);
             let mut x = tone(20, 313.);
             processor.render(&mut x, &controls, false);
+            assert!(!controls.gate_open.load(Relaxed));
             assert!(x.iter().all(|sample| *sample == 0.));
             controls.mute.store(false, Relaxed);
-            controls.hold(true);
             for _ in 0..16 {
+                controls.hold(true);
                 processor.render(&mut x, &controls, false);
+                assert!(controls.gate_open.load(Relaxed));
                 assert!(x.iter().all(|s| *s == 0.));
             }
         }
@@ -431,7 +434,6 @@ fn switching_between_active_presets_or_closing_the_gate_drops_every_tail() {
         processor.render(&mut [0.; FRAME], &controls, false);
         assert!(!controls.gate_open.load(Relaxed));
         controls.input.lock().unwrap().push = true;
-        controls.hold(true);
         let next = settings(if preset == Preset::Ghost {
             Preset::Echo
         } else {
@@ -439,6 +441,9 @@ fn switching_between_active_presets_or_closing_the_gate_drops_every_tail() {
         });
         for _ in 0..16 {
             let mut zero = [0.; FRAME];
+            // A held key is renewed by the UI. A single press can expire
+            // during this loop, which would hide a tail behind a closed gate.
+            controls.hold(true);
             processor.render(&mut zero, &controls, false);
             assert!(controls.gate_open.load(Relaxed));
             assert_eq!(zero, [0.; FRAME], "gate reopened with {preset:?}");

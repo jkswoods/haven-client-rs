@@ -1,6 +1,6 @@
 [package]
 name = "haven-native"
-version = "0.0.2-alpha.16"
+version = "0.0.2-alpha.17"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
@@ -82,7 +82,7 @@ raw-window-handle = "0.6.2"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "6.8", default-features = false, features = ["tokio", "service", "proxy"] }
+zbus = { version = "6.9", default-features = false, features = ["tokio", "service", "proxy"] }
 keyring-core = "1.1"
 dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 x11rb = { version = "0.13.2", features = ["randr", "xinput"] }
