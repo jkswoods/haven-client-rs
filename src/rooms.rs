@@ -257,7 +257,18 @@ impl App {
             );
             right.x -= 20.;
         }
-        if ch["voiceUsers"].as_array().is_some_and(|a| !a.is_empty()) {
+        let names = ch["voiceUsers"].as_array().is_some_and(|a| !a.is_empty());
+        let headcount = ch["_voiceCount"].as_u64().unwrap_or(0);
+        if names || headcount > 0 {
+            if !names {
+                right.x -= counter(
+                    ui,
+                    right,
+                    headcount,
+                    p.success,
+                    p.success.gamma_multiply(0.12),
+                ) + 1.;
+            }
             w::icon(
                 ui.painter(),
                 right - eg::vec2(8., 0.),
@@ -326,7 +337,10 @@ impl App {
         watch: &mut Option<i64>,
     ) -> Option<(i64, eg::Rect)> {
         let list = ch["voiceUsers"].as_array().filter(|a| !a.is_empty())?;
-        let call = self.call.as_ref().filter(|v| ch["code"] == v.code);
+        let call = self
+            .call
+            .as_ref()
+            .filter(|v| ch["code"] == v.code && v.joined());
         let mut chosen = None;
         let gap = ui.spacing().item_spacing.y;
         let step = VOICE_HEIGHT + gap;
@@ -349,10 +363,12 @@ impl App {
             let peer = call.zip(id.filter(|uid| self.identity["id"] != *uid));
             let muted =
                 peer.is_some_and(|(c, id)| c.audio.mixer.lock().unwrap().level(id).silent());
-            let speaking = !muted
-                && !flag(user, "isMuted")
-                && !flag(user, "isDeafened")
-                && call.zip(id).is_some_and(|(c, id)| c.speaking(id));
+            let silent = muted || flag(user, "isMuted") || flag(user, "isDeafened");
+            let voice = call
+                .zip(id)
+                .filter(|_| !silent)
+                .and_then(|(c, id)| c.speaker_level(id).map(|level| (id, level)));
+            let speaking = voice.is_some();
             let center = rect.left_center() + eg::vec2(40., 0.);
             let avatar = self.person(&user["id"]).unwrap_or(user);
             if r.hovered() {
@@ -430,10 +446,11 @@ impl App {
                 if speaking { p.success } else { p.muted },
                 false,
             );
-            if muted || flag(user, "isMuted") || flag(user, "isDeafened") {
+            let mark = rect.right_center() - eg::vec2(15., 0.);
+            if silent {
                 w::icon(
                     ui.painter(),
-                    rect.right_center() - eg::vec2(15., 0.),
+                    mark,
                     if muted {
                         i::VOLUME_X
                     } else if flag(user, "isDeafened") {
@@ -443,6 +460,15 @@ impl App {
                     },
                     13.,
                     p.muted,
+                );
+            } else if let Some((id, level)) = voice {
+                crate::motion::speaking_wave(
+                    ui.painter(),
+                    eg::Rect::from_center_size(mark, eg::Vec2::splat(15.)),
+                    p.success,
+                    id,
+                    level,
+                    true,
                 );
             }
             if r.secondary_clicked() || r.context_menu_opened() {

@@ -6,13 +6,15 @@
 
 Look under a channel in the sidebar to see who is in voice before you join. Haven Native shows names and mute or deafen indicators when the server supplies them. If the server only shares a count, you’ll see that number. Viewing the list never opens your microphone.
 
-The **waveform** opens the soundboard. **⋯** beside it opens **More call actions**. The same two icons appear in the compact header and the floating panel. Choose [**Share screen** or **Camera…**](screen-sharing.md), **Listen Together** or **Clip last 30s** when available. The menu also lets you stop sharing, buffering or playback. Hover an icon for its name.
+After you join, five green bars beside a name in the sidebar and the game overlay follow that person's voice. The bars get taller with louder speech. Muted and deafened callers keep their status icons. With [**Reduce motion**](settings.md) enabled, the bars stay still while someone speaks.
+
+The **soundboard button** in the call controls opens your sounds. **⋯** beside it opens **More call actions**. The same two icons appear in the compact header and the floating panel. Choose [**Share screen** or **Camera…**](screen-sharing.md), **Listen Together** or **Clip last 30s** when available. The menu also lets you stop sharing, buffering or playback. Hover an icon for its name.
 
 <img src="floating-call.png" alt="Floating controls with microphone, headphones, soundboard, more and leave icons" /> <img src="floating-more.png" alt="More call actions showing Share screen, Clip last 30s and Stop buffering" />
 
 Use the pop-out button beside **Leave call** to pin the floating controls. Drag the top of the panel to move it. By default the panel appears when you switch apps and stays out of full-screen games unless pinned. Closing the panel leaves you connected.
 
-**Settings → Call overlays** previews a translucent list of callers. Speakers light up as they talk. Choose a corner, size, opacity and whether to show only speakers. **Full screen** uses window dimensions, so it can also appear over a full-screen video. Choose **Other apps** for windowed games. The list hides during screen sharing in Haven. Exclusive full-screen games can block overlays. The in-game list requires X11 on Linux.
+**Settings → Call overlays** previews a translucent list of callers. Outside a call, a short animation shows how speech looks. During a call, the preview uses your current participants. Choose a corner, size, opacity and whether to show only speakers. **Full screen** uses window dimensions, so it can also appear over a full-screen video. Choose **Other apps** for windowed games. The list hides during screen sharing in Haven. Exclusive full-screen games can block overlays. The in-game list requires X11 on Linux.
 
 **Show messages from the call channel** is off by default. Turn on names and enable messages to see up to two short previews for seven seconds. Only eligible messages from the public channel you joined are shown. Private messages, disappearing posts and muted activity stay out. Sharing your screen or turning on Streamer Mode hides these previews.
 
@@ -62,13 +64,21 @@ Choose **Sync my file…** to follow along with your own copy, up to five minute
 
 If you queued a track and matched your copy, **Advance my tracks in this call** lets Haven move the room on when your file finishes. It starts off. With it on, a different file length from the one supplied by the room still requires **Skip for all**. The option affects your own tracks for the current session and sends a finish notice to the room.
 
-**Stop listening** clears all your choices, including automatic advance. Deafen, a playback device reset, Streamer Mode and leaving the call also clear them. Matching a local copy keeps its name and contents on your device. Haven Native never downloads a track from a streaming service.
+**Stop listening** clears all your choices, including automatic advance. Deafening, losing your playback device, enabling Streamer Mode and leaving the call also clear them. Matching a local copy keeps its name and contents on your device. Haven Native never downloads a track from a streaming service.
 
 <img src="listen-together.png" alt="Listen Together with the local volume, room controls and three queue entries" width="680" />
 
 If you control the track, you can turn on **Use media keys for this track**. Play/Pause and Next will then control the whole room, including while you’re in a game. They apply while the call’s server is active. A desktop shortcut conflict or missing OS permission can prevent registration. On Linux use X11.
 
 ## Call quality
+
+### If a headset goes silent
+
+In the call, open **Settings → Voice & audio → Devices**. Check **Microphone** and **Speakers or headphones**, then choose **Restart audio** (the circular arrow in a narrow window). Haven reopens the selected devices without leaving the call or unmuting you. If a disconnect deafened you, undeafen first. Choose **Play test sound** to check playback and unmute when you’re ready.
+
+On Windows 11, opening a Bluetooth Classic headset’s mic can [switch the headset into hands-free mode](https://learn.microsoft.com/en-us/windows-hardware/drivers/bluetooth/bluetooth-classic-audio). Sound quality can change, but other apps should keep playing. If everything goes silent, leave the call and reconnect the headset. To isolate the issue, keep the headphones selected for playback and try a laptop or USB mic for the next call.
+
+### Microphone and playback
 
 **Echo cancellation** · If other callers hear themselves through your speakers, try **Settings → Voice & audio → Input mode → Cancel echo from call speakers**. This optional filter uses recent audio played by Haven to reduce its return through the mic. It runs on your device. It cannot remove sounds from other applications. Headphones can help in a very reflective room.
 

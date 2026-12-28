@@ -595,9 +595,7 @@ impl App {
             && self.call.as_ref().is_some_and(|call| {
                 call.joined()
                     && self.channels.iter().any(|ch| {
-                        s(ch, "code") == call.code
-                            && ch["soundboard_enabled"] != 0
-                            && ch["soundboard_enabled"] != false
+                        s(ch, "code") == call.code && crate::chat::soundboard_available(ch)
                     })
             })
     }

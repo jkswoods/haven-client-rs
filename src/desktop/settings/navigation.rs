@@ -64,6 +64,10 @@ impl VoicePage {
             "gain",
             "devices",
             "output volume",
+            "restart audio",
+            "retry audio",
+            "bluetooth",
+            "headphones",
         ]) {
             Some(Self::Devices)
         } else if effect_search(query) || matches(&["voice changer", "pronunciation", "effects"]) {

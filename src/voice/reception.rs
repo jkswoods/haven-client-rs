@@ -242,7 +242,13 @@ impl<'a> Listener<'a> {
             st.quality.insert(self.id, quality);
             if audible {
                 st.audible += 1;
-                st.last_sound.insert(self.id, h.at);
+                st.last_sound.insert(
+                    self.id,
+                    super::VoiceLevel {
+                        at: h.at,
+                        level: super::meter(level),
+                    },
+                );
             }
         }
     }
@@ -344,6 +350,26 @@ mod tests {
     }
     fn samples(controls: &Controls) -> Vec<f32> {
         controls.mixer.lock().unwrap().loopback_samples()
+    }
+
+    #[test]
+    fn real_voice_replaces_the_start_hint_and_expires_even_if_the_end_hint_is_lost() {
+        let audio = Controls::default();
+        let state = Status::default();
+        let mut rx = Listener::new(7, &audio, &state).unwrap();
+        let at = Instant::now();
+        let hint = Some(at);
+        let later = |ms| at + Duration::from_millis(ms);
+        assert!(state.lock().unwrap().remote_level(7, hint, at).is_some());
+        rx.accept(packet(&tones(FRAME, 1), at, 0, 20));
+        let snap = state.lock().unwrap();
+        let level = snap.remote_level(7, hint, later(20)).unwrap();
+        assert!(level > 0 && level <= 100);
+        assert!(snap.remote_level(7, hint, later(300)).unwrap() < level);
+        assert_eq!(snap.remote_level(7, hint, later(410)), None);
+        assert!(snap.remote_level(7, Some(later(450)), later(470)).is_some());
+        assert_eq!(snap.remote_level(8, hint, later(900)), None);
+        assert_eq!(snap.remote_level(8, None, later(30)), None);
     }
 
     #[test]

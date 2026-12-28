@@ -135,7 +135,7 @@ fn mixed_call_recovers_a_missing_browser_answer() {
                 s.last_sound.len() == 2
                     && s.last_sound
                         .values()
-                        .all(|t| t.elapsed() < Duration::from_secs(1))
+                        .all(|sound| sound.at.elapsed() < Duration::from_secs(1))
             })
         {
             browser.send(json!(["check-two-mics", {}]));

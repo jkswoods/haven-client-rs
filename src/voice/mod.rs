@@ -134,6 +134,18 @@ impl Wire {
         let _ = self.tx.send((event, body));
     }
 }
+/// The last decoded voice packet above the existing activity threshold.
+/// Keep only its timestamp and meter reading, never a copy of the samples.
+#[derive(Clone, Copy)]
+pub struct VoiceLevel {
+    pub at: Instant,
+    level: u8,
+}
+
+fn meter(level: f32) -> u8 {
+    (level * 500.).min(100.) as u8
+}
+
 #[derive(Clone, Default)]
 pub struct Snapshot {
     pub joined: bool,
@@ -143,10 +155,29 @@ pub struct Snapshot {
     pub error: String,
     pub warning: String,
     pub links: BTreeMap<i64, String>,
-    pub last_sound: BTreeMap<i64, Instant>,
+    pub last_sound: BTreeMap<i64, VoiceLevel>,
     pub quality: BTreeMap<i64, reception::Quality>,
     pub received: u64,
     pub audible: u64,
+}
+impl Snapshot {
+    fn remote_level(&self, id: i64, hint: Option<Instant>, now: Instant) -> Option<u8> {
+        let last = self.last_sound.get(&id);
+        if let Some(sound) = last {
+            let age = now.saturating_duration_since(sound.at).as_millis();
+            if age < 390 {
+                // Let the bars settle during the short hold between words.
+                return Some((u128::from(sound.level) * (390 - age).min(300) / 300) as u8);
+            }
+        }
+        // A server hint can bridge late first packets, but must not prolong
+        // a finished phrase once we have actually decoded it.
+        hint.filter(|&t| {
+            last.is_none_or(|v| t > v.at)
+                && now.saturating_duration_since(t) < Duration::from_millis(900)
+        })
+        .map(|_| 32)
+    }
 }
 type Status = Arc<Mutex<Snapshot>>;
 #[derive(Default, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -442,28 +473,24 @@ impl Voice {
         *self.clip.lock().unwrap() = Some(sound);
         true
     }
-    pub fn speaking(&self, id: i64) -> bool {
+    pub fn speaker_level(&self, id: i64) -> Option<u8> {
         if id == self.wire.local_id {
-            return !self.audio.silent() && self.audio.speaking.load(Relaxed);
+            return (!self.audio.silent() && self.audio.speaking.load(Relaxed))
+                .then(|| self.audio.level.load(Relaxed).min(100) as u8);
         }
-        // Real decoded audio sustains the ring. The short server hint covers
-        // the start of a phrase, even if the first packets arrive late.
         self.state
             .lock()
             .unwrap()
-            .last_sound
-            .get(&id)
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(390))
-            || self
-                .speech
-                .get(&id)
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(900))
+            .remote_level(id, self.speech.get(&id).copied(), Instant::now())
     }
     pub fn relay_reply(&self, id: u64, value: &Value) -> bool {
         self.replies.receive(id, value)
     }
 
     pub fn receive(&mut self, event: &str, data: &Value) {
+        let can_speak = |user: &Value, id: i64| {
+            user["id"] == id && !crate::flag(user, "isMuted") && !crate::flag(user, "isDeafened")
+        };
         // Haven emits this to the joined voice room without a channel code.
         if event == "voice-speaking" {
             if data["channelCode"]
@@ -477,7 +504,7 @@ impl Voice {
                 .as_i64()
                 .filter(|&id| id != self.wire.local_id)
             {
-                if data["speaking"] == true && self.roster.iter().any(|v| v["id"] == id) {
+                if data["speaking"] == true && self.roster.iter().any(|v| can_speak(v, id)) {
                     self.speech.insert(id, Instant::now());
                 } else {
                     self.speech.remove(&id);
@@ -505,7 +532,7 @@ impl Voice {
                 }
                 self.roster = data["users"].as_array().cloned().unwrap_or_default();
                 self.speech
-                    .retain(|id, _| self.roster.iter().any(|user| user["id"] == *id));
+                    .retain(|id, _| self.roster.iter().any(|user| can_speak(user, *id)));
             }
             "voice-user-joined" => {
                 let user = &data["user"];
@@ -666,7 +693,10 @@ impl Worker {
                         self.wire.send("voice-mute-state",json!({"muted":silent}));
                         was_silent=silent;
                     }
-                    if silent {while frames.try_recv().is_ok(){}}
+                    if silent {
+                        if speaking {last_voice=Instant::now()-Duration::from_secs(1);}
+                        while frames.try_recv().is_ok(){}
+                    }
                     let mut frame=frames.try_recv().unwrap_or([0.;FRAME]);
                     #[cfg(test)]
                     if simulation {
@@ -694,7 +724,7 @@ impl Worker {
                     }else if let Ok(mut sound)=self.clip.try_lock(){
                         if mix::Sound::mix(&mut sound,&mut frame){level=mix::rms(&frame);}
                     }
-                    self.audio.level.store((level*500.).min(100.) as u32,Relaxed);
+                    self.audio.level.store(u32::from(meter(level)),Relaxed);
                     if level>0.012{
                         last_voice=Instant::now();
                         if activity.elapsed()>Duration::from_secs(10){self.wire.send("voice-activity",json!({}));activity=last_voice;}
@@ -711,5 +741,61 @@ impl Worker {
         }
         room.close().await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unrelated_errors_cannot_abort_a_pending_voice_join() {
+        let pending = || {
+            let call = Voice::test_call();
+            call.state.lock().unwrap().joined = false;
+            crate::App {
+                call: Some(call),
+                ..Default::default()
+            }
+        };
+        let mut app = pending();
+        app.packet("error-msg", &json!("Attachment too large"));
+        assert_eq!(app.status, "Attachment too large");
+        assert!(app.call.is_some());
+        app.packet("voice-kicked", &json!({"channelCode":"00000002"}));
+        assert!(app.call.is_some());
+        app.packet("voice-channel-gone", &json!({"code":"00000001"}));
+        assert!(app.call.is_none());
+        for reason in [
+            "Voice is full (4/4)",
+            "You don't have permission to use voice chat",
+            "This channel needs a role you do not hold",
+        ] {
+            let mut denied = pending();
+            denied.packet("error-msg", &json!(reason));
+            assert!(denied.call.is_none());
+            assert_eq!(denied.status, reason);
+        }
+    }
+
+    #[test]
+    fn a_muted_caller_cannot_relight_from_a_stale_speaking_hint() {
+        let mut call = Voice::test_call();
+        let roster = |muted| json!({"channelCode":"00000001","users":[{"id":2,"username":"Robin","isMuted":muted}]});
+        let hint = json!({"userId":2,"speaking":true});
+        call.receive("voice-users-update", &roster(false));
+        call.receive("voice-speaking", &hint);
+        assert!(call.speaker_level(2).is_some());
+        call.receive("voice-users-update", &roster(true));
+        call.receive("voice-speaking", &hint);
+        call.receive("voice-users-update", &roster(false));
+        assert!(call.speaker_level(2).is_none());
+        call.receive("voice-speaking", &hint);
+        assert!(call.speaker_level(2).is_some());
+        call.receive(
+            "voice-user-left",
+            &json!({"channelCode":call.code,"user":{"id":2}}),
+        );
+        assert!(call.speaker_level(2).is_none());
     }
 }

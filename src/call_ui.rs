@@ -16,7 +16,11 @@ pub(crate) use more::{CallAction, CallMenu};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview-examples")]
 pub(crate) use soundcheck::example_capture as example_soundcheck;
-use std::{fs, sync::atomic::Ordering::Relaxed, time::Duration};
+use std::{
+    fs,
+    sync::{atomic::Ordering::Relaxed, mpsc},
+    time::Duration,
+};
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(default)]
@@ -70,6 +74,7 @@ pub struct CallSettings {
     pub talk_note: String,
     inputs: Vec<String>,
     outputs: Vec<String>,
+    discovery: Option<mpsc::Receiver<(Vec<String>, Vec<String>)>>,
     pub open: bool,
     test: Option<test_audio::Test>,
     take: Option<test_audio::Take>,
@@ -95,6 +100,7 @@ impl Default for CallSettings {
             talk_note: String::new(),
             inputs: vec![],
             outputs: vec![],
+            discovery: None,
             open: false,
             test: None,
             take: None,
@@ -262,13 +268,38 @@ impl CallSettings {
             global_key: self.global_key,
         }
     }
-    fn refresh(&mut self) {
-        self.inputs = audio::names(true);
-        self.outputs = audio::names(false);
-        self.inputs.sort();
-        self.inputs.dedup();
-        self.outputs.sort();
-        self.outputs.dedup();
+    fn poll_devices(&mut self) {
+        let Some(rx) = &self.discovery else { return };
+        match rx.try_recv() {
+            Ok(lists) => (self.inputs, self.outputs) = lists,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.note = "Couldn’t refresh the device list.".into();
+            }
+        }
+        self.discovery = None;
+    }
+    fn refresh(&mut self, wake: crate::connection::Wake) {
+        // A disappearing headset can block enumeration. Keep the last
+        // list usable, and never change a selection when the scan returns.
+        self.poll_devices();
+        if self.discovery.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.discovery = Some(rx);
+        let _ = std::thread::Builder::new()
+            .name("Haven device list".into())
+            .spawn(move || {
+                let list = |input| {
+                    let mut names = audio::names(input);
+                    names.sort();
+                    names.dedup();
+                    names
+                };
+                let _ = tx.send((list(true), list(false)));
+                wake.request();
+            });
     }
     pub fn save(&mut self) {
         self.dirty = false;
@@ -404,7 +435,14 @@ impl CallSettings {
     ) {
         w::dialog::group(ui, p, |ui| {
             title(ui, p, i::MIC, "Microphone");
-            select(ui, "input-device", &self.inputs, &mut self.devices.mic, p);
+            select(
+                ui,
+                "input-device",
+                &self.inputs,
+                &mut self.devices.mic,
+                p,
+                self.discovery.is_some(),
+            );
             volume(ui, p, "Input volume", &mut self.devices.input.gain, 250);
             ui.add_space(3.);
             self.meter(ui, p, call);
@@ -440,6 +478,7 @@ impl CallSettings {
                 &self.outputs,
                 &mut self.devices.output,
                 p,
+                self.discovery.is_some(),
             );
             volume(ui, p, "Output volume", &mut self.volume, 200);
             if self.test.is_none()
@@ -872,7 +911,14 @@ fn volume(ui: &mut eg::Ui, p: Palette, label: &str, value: &mut u32, max: u32) {
         ui.add(eg::Slider::new(value, 0..=max).suffix("%"));
     });
 }
-fn select(ui: &mut eg::Ui, id: &str, options: &[String], current: &mut String, p: Palette) {
+fn select(
+    ui: &mut eg::Ui,
+    id: &str,
+    options: &[String],
+    current: &mut String,
+    p: Palette,
+    loading: bool,
+) {
     let width = ui.available_width();
     let name = if current.is_empty() {
         "System default"
@@ -891,10 +937,13 @@ fn select(ui: &mut eg::Ui, id: &str, options: &[String], current: &mut String, p
                 for item in options {
                     w::hand(ui.selectable_value(current, item.clone(), item));
                 }
+                if loading {
+                    ui.colored_label(p.secondary, "Finding devices…");
+                }
             })
             .response,
     );
-    if !current.is_empty() && !options.contains(current) {
+    if !loading && !current.is_empty() && !options.contains(current) {
         ui.colored_label(
             p.danger,
             "Device unavailable. Select another device or refresh.",
@@ -973,10 +1022,10 @@ fn participants(
         w::dim(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let muted = call.audio.mixer.lock().unwrap().level(id).silent();
-            let talking = !muted && snap
-                .last_sound
-                .get(&id)
-                .is_some_and(|t| t.elapsed().as_millis() < 420);
+            let talking = !muted
+                && !flag(u, "isMuted")
+                && !flag(u, "isDeafened")
+                && call.speaker_level(id).is_some();
             let state = if muted {
                 "Muted for you"
             } else if flag(u, "isDeafened") {
@@ -1016,6 +1065,22 @@ fn participants(
             .color(p.muted),
     );
 }
+// Haven's error-msg is shared by every request and carries no request ID.
+// Only the known voice-join rejections should cancel this pending call.
+// Other errors remain visible in chat. The join has its own timeout.
+fn join_denied(data: &serde_json::Value) -> bool {
+    data.as_str().is_some_and(|reason| {
+        matches!(
+            reason,
+            "Not a member of this channel"
+                | "This channel needs a role you do not hold"
+                | "Voice is disabled in this channel"
+                | "You don't have permission to use voice chat"
+                | "Guests cannot join voice on this server"
+        ) || reason.starts_with("Voice is full (")
+    })
+}
+
 impl App {
     pub fn process_voice(&mut self, event: &str, data: &serde_json::Value) {
         if let Some(call) = &mut self.call {
@@ -1023,7 +1088,7 @@ impl App {
             if matches!(event, "voice-channel-gone" | "voice-kicked") && affected {
                 self.call = None;
                 self.status = "Voice connection ended by the server.".into();
-            } else if event == "error-msg" && !call.joined() {
+            } else if event == "error-msg" && join_denied(data) && !call.joined() {
                 self.call = None
             } else {
                 let buffering = affected
@@ -1145,20 +1210,25 @@ impl App {
         prefs.tab == 0
             && ui
                 .with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
-                    w::tool(
-                        ui,
-                        p,
-                        i::REFRESH_CW,
-                        self.prefs.language.tr("Refresh and retry audio devices"),
-                        false,
-                    )
-                    .clicked()
+                    let lang = self.prefs.language;
+                    let hint = lang.tr("Refresh and retry audio devices");
+                    if self.call.is_some() {
+                        let label = lang.tr("Restart audio");
+                        if ui.available_width() >= 166. {
+                            return w::labeled(ui, p, i::REFRESH_CW, label, false, 166., 30.)
+                                .on_hover_text(hint)
+                                .clicked();
+                        }
+                        return w::tool(ui, p, i::REFRESH_CW, label, false).clicked();
+                    }
+                    w::tool(ui, p, i::REFRESH_CW, hint, false).clicked()
                 })
                 .inner
     }
     pub fn voice_page(&mut self, ui: &mut eg::Ui, p: Palette, mut refresh: bool) {
         let ctx = ui.ctx().clone();
         let prefs = &mut self.devices;
+        prefs.poll_devices();
         let call = self.call.as_ref();
         if prefs.soundcheck.is_some() {
             let other_input = self.nav.other_voice || self.board.recording() || self.note.is_some();
@@ -1227,7 +1297,6 @@ impl App {
             }
         });
         if refresh {
-            prefs.refresh();
             prefs.note.clear();
         }
         if before.devices.mic != prefs.devices.mic || refresh {
@@ -1257,6 +1326,9 @@ impl App {
                 test.controls.volume.store(prefs.volume, Relaxed);
                 *test.controls.input.lock().unwrap() = prefs.devices.input;
             }
+        }
+        if refresh {
+            prefs.refresh(self.wake.clone());
         }
         if prefs.dirty && !ctx.input(|s| s.pointer.primary_down()) {
             prefs.save()
@@ -1291,9 +1363,9 @@ impl App {
     pub fn open_voice(&mut self) {
         self.devices.soundcheck = None;
         self.devices.open = true;
-        self.devices.refresh();
         self.devices.profiles.restore(&mut self.devices.devices);
         self.devices.note.clear();
+        self.devices.refresh(self.wake.clone());
     }
     pub fn open_soundcheck(&mut self) {
         self.open_audio_devices();
@@ -1301,9 +1373,7 @@ impl App {
     }
     pub(crate) fn voice_enabled(&self) -> bool {
         self.retry.is_none()
-            && self.active["code"].is_string()
-            && self.active["voice_enabled"] != 0
-            && self.active["voice_enabled"] != false
+            && crate::chat::voice_available(&self.active)
             && (!self.guest() || self.entry.guest_voice)
     }
     pub fn join_voice(&mut self) {
@@ -1345,6 +1415,57 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "preview-examples")]
+    #[test]
+    fn restart_audio_targets_the_live_call_and_respects_mute_at_both_sizes() {
+        use crate::{desktop::Desktop, widgets::dialog::harness::Dialog};
+        for size in [eg::vec2(520., 480.), eg::vec2(990., 756.)] {
+            let mut desktop = Desktop::example_settings(
+                &eg::Context::default(),
+                "call-devices",
+                "",
+                Palette::default(),
+            );
+            // Hold a synthetic scan open so this test never queries hardware.
+            let (_tx, rx) = mpsc::sync_channel(1);
+            desktop.active.devices.discovery = Some(rx);
+            let audio = desktop.active.call.as_ref().unwrap().audio.clone();
+            audio.mute.store(true, Relaxed);
+            let mut ui = Dialog::new(desktop, size, Desktop::show_options);
+            assert!(ui.visible("Microphone"));
+            assert!(audio.switch.lock().unwrap().is_none());
+            if size.x < 600. {
+                ui.click(&i::REFRESH_CW.to_string());
+            } else {
+                ui.click("Restart audio");
+            }
+            assert!(audio.switch.lock().unwrap().take().is_some());
+            assert!(audio.mute.load(Relaxed));
+            ui.key(eg::Key::Escape, eg::Modifiers::NONE);
+            assert!(audio.switch.lock().unwrap().is_none());
+            assert!(audio.mute.load(Relaxed));
+        }
+    }
+
+    #[test]
+    fn a_late_device_scan_does_not_override_the_selected_headset() {
+        let mut settings = CallSettings::default();
+        let (tx, rx) = mpsc::sync_channel(1);
+        settings.discovery = Some(rx);
+        settings.inputs = vec!["Headset".to_owned()];
+        settings.refresh(Default::default());
+        assert_eq!(settings.inputs, ["Headset"]);
+        settings.devices.mic = "Headset".into();
+        settings.devices.output = "Headset".into();
+        tx.send((vec!["Laptop".into()], vec!["Speakers".into()]))
+            .unwrap();
+        settings.poll_devices();
+        assert_eq!(settings.outputs, ["Speakers"]);
+        assert_eq!(settings.devices.output, "Headset");
+        assert_eq!(settings.devices.mic, "Headset");
+        assert!(settings.discovery.is_none());
+    }
     #[test]
     fn a_saved_join_mute_keeps_its_value_in_earlier_builds() {
         let old: Devices = serde_json::from_str(r#"{"listen_only":true}"#).unwrap();

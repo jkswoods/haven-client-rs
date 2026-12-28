@@ -17,6 +17,14 @@ For direct Cargo commands, [prepare your shell](../CONTRIBUTING.md#prepare-the-s
 
 Use [`$haven-dialogs`](../.agents/skills/haven-dialogs/SKILL.md) in Codex for menus and modal forms. [Preview the dialogs](../CONTRIBUTING.md#preview-dialogs) with fictional data at two window sizes. For new interactions, [`$haven-animations`](../.agents/skills/haven-animations/SKILL.md) covers the shared native timings, accessibility and checks for stable message positions and idle rendering.
 
+## Check the speaking indicator
+
+Run `cargo test --locked -- motion::voice:: game:: rooms:: voice::reception:: chat::tests::` for the native drawing and simulated call checks.
+
+1. Open **Settings → Call overlays** outside a call. Watch the sample move briefly, then settle. Try **Show names beside avatars** at 75% and 150% size.
+2. In a test call, enable **Show only people who are speaking**. Have two people speak, pause, then mute one locally. Check the sidebar and overlay agree, the LIVE button stays put and you can click through the game overlay.
+3. Turn on **Settings → Chat & privacy → General → Reduce motion**. Check that the speaking mark appears and disappears without moving. Leave voice and verify that all speaking marks clear.
+
 ## Check the Windows soundboard wheel
 
 Run `cargo test --locked -- game::window:: game::display:: sounds::overlay::` for simulated focus changes and mouse input. For a live check, leave [Soundboard → In game](soundboard.md#use-the-wheel-in-a-game) open for private practice. Use a borderless game's training area with a fixed point in view.
@@ -24,6 +32,17 @@ Run `cargo test --locked -- game::window:: game::display:: sounds::overlay::` fo
 1. Hold **Alt+Q** without moving, then release. Expect no sound. Repeat and point at a loaded slot. The highlight should follow your hand while the camera stays still. Release to hear the clip once and check that moving the mouse immediately turns the camera again.
 2. Return to the centre before releasing to cancel. Try a folder and a spare mouse button too. Switch apps while holding a selection. Release should neither play a clip nor pull you back to the game.
 3. If Windows leaves the game in focus, check that moving the camera selects nothing and **1–8** works with number keys enabled. Turn off **Give the wheel focus in games** and verify the game keeps focus. Restore your settings afterwards.
+
+## Check a Windows 11 Bluetooth call
+
+Run `cargo test --locked -- voice::devices:: notifications::events::` for simulated startup, stalled input, device changes and delayed join sounds. These tests do not exercise a Bluetooth radio or driver.
+
+For a hardware check, pair the headset directly with Windows. Use a private test call with a second participant and play quiet audio in another app. Leave **Lower other apps when people speak** off.
+
+1. Select the headset for both input and output in **Voice & audio → Devices**. Join unmuted. Check speech in both directions and continued playback in the other app. A Bluetooth Classic headset may change quality.
+2. Leave and rejoin muted. With **Warn me when I speak while muted** off, verify that the mic stays closed until you unmute. Check both directions again.
+3. Choose **Restart audio** with the same devices selected. Check **Play test sound**, both voices and the other app. Repeat while muted. A restart must keep you muted.
+4. With the headset set as the system default and **System default** selected in Haven, disconnect it. Verify the alert and mute, and check that no call audio moves to speakers. Reconnect and explicitly unmute. Repeat with a separate mic as a control.
 
 ## Verify a Windows 11 share with a browser viewer
 

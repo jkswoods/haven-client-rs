@@ -580,7 +580,8 @@ impl Desktop {
             }
             Page::Game => {
                 self.game_mode_setting(ui, p);
-                self.game.settings(ui, p, &mut self.active);
+                let other_call = self.parked.values().find(|app| app.call.is_some());
+                self.game.settings(ui, p, &mut self.active, other_call);
             }
             Page::Shortcuts => {
                 self.overlay.toggles.page(ui, p, &self.active);
@@ -692,6 +693,17 @@ impl Desktop {
             "screenshots" => {
                 desktop.options.chat = ChatPanel::Screenshots;
                 Page::Chat
+            }
+            "call-devices" => {
+                let call = crate::voice::Voice::example_video(ctx, "watch");
+                call.audio
+                    .db
+                    .store(-28, std::sync::atomic::Ordering::Relaxed);
+                call.audio
+                    .threshold
+                    .store(-50, std::sync::atomic::Ordering::Relaxed);
+                desktop.active.call = Some(call);
+                Page::Voice
             }
             "voice" | "effects" | "input" => {
                 if section != "voice" {
@@ -1109,6 +1121,18 @@ mod tests {
                 assert!(Page::Updates.matches(&app, search));
             }
         }
+    }
+    #[test]
+    fn silent_headset_search_opens_devices_without_restarting_capture() {
+        let app = App::default();
+        for query in ["bluetooth", "restart audio", "retry audio", "headphones"] {
+            assert!(Page::Voice.matches(&app, query));
+            assert!(matches!(
+                VoicePage::find(&app, query),
+                Some(VoicePage::Devices)
+            ));
+        }
+        assert!(app.call.is_none());
     }
     #[test]
     fn soundcheck_search_is_available_before_sign_in() {

@@ -7,6 +7,8 @@ mod chat;
 pub use chat::Chat;
 mod photo;
 pub use photo::{Photo, PhotoFrame};
+mod voice;
+pub use voice::speaking_wave;
 
 // Seconds. Use the same timings in the main window and child viewports.
 pub const HOVER: f32 = 0.085;

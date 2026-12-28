@@ -395,6 +395,7 @@ impl App {
         }
         let rotated = self.rotate_drafts(&rooms);
         self.channels = rooms;
+        self.sync_call_access();
         self.update_channel_tags();
         self.discussions.prune(&self.channels);
         self.calendar.sync(&self.channels);
@@ -466,27 +467,31 @@ impl App {
                 self.enter_selected(None);
             }
         }
-        if let Some(c) = &mut self.call {
-            match self.channels.iter().find(|v| s(v, "code") == c.code) {
-                None => self.call = None,
-                Some(ch) if ch["voice_enabled"] == 0 => self.call = None,
-                Some(ch) => {
-                    if ch["soundboard_enabled"] == 0 {
-                        c.stop_sound();
-                    }
-                    c.screen.has_streams = (ch["streams_enabled"] != 0
-                        && ch["streams_enabled"] != false)
-                        || flag(&self.identity, "isAdmin")
-                        || flag(&self.identity, "is_admin");
-                    if !c.screen.has_streams {
-                        c.screen.stop_camera();
-                        c.screen.stop();
-                    }
-                }
-            }
+    }
+    // A role change applies even when navigation is deferred or there are
+    // no remaining channels to select.
+    fn sync_call_access(&mut self) {
+        let Some(call) = &mut self.call else { return };
+        let Some(ch) = self
+            .channels
+            .iter()
+            .find(|ch| ch["code"] == call.code && voice_available(ch))
+        else {
+            self.call = None;
+            return;
+        };
+        if !soundboard_available(ch) {
+            call.stop_sound();
+        }
+        call.screen.has_streams = (ch["streams_enabled"] != 0 && ch["streams_enabled"] != false)
+            || flag(&self.identity, "isAdmin")
+            || flag(&self.identity, "is_admin");
+        if !call.screen.has_streams {
+            call.screen.stop_camera();
+            call.screen.stop();
         }
     }
-    fn sidebar_voice(&mut self, data: &Value) {
+    fn sidebar_voice(&mut self, event: &str, data: &Value) {
         let Some(code) = data["channelCode"]
             .as_str()
             .or_else(|| data["code"].as_str())
@@ -501,29 +506,40 @@ impl App {
         else {
             return;
         };
-        if data["count"] == 0 {
+        let count = data["count"].as_u64();
+        let users = data["users"].as_array();
+        if let Some(n) = count.filter(|&n| n > 0 && users.is_none_or(Vec::is_empty)) {
+            // Legacy servers sometimes return just the headcount, including
+            // in response to our request. Never request names from a reply.
+            let request = event == "voice-count-update" && ch["_voiceCount"] != n;
             ch["voiceUsers"] = json!([]);
-            if self.active["code"] == code {
-                self.nav.live_in_channel.clear();
+            ch["_voiceCount"] = json!(n);
+            if request {
+                self.emit("request-voice-users", json!({"code":code}));
             }
-        } else if let Some(users) = data["users"]
-            .as_array()
-            .filter(|list| !list.is_empty() || data["count"].as_u64().is_none())
-        {
-            let mut seen = std::collections::HashSet::new();
-            ch["voiceUsers"] = Value::Array(
-                users
-                    .iter()
-                    .filter(|user| {
-                        !crate::people::display(user).is_empty()
-                            && user["id"].as_i64().is_some_and(|id| seen.insert(id))
-                    })
-                    .cloned()
-                    .collect(),
-            );
-        } else if data["count"].as_u64().is_some_and(|n| n > 0) {
-            // Some servers only include the count. Ask for that room's current names.
-            self.emit("request-voice-users", json!({"code":code}));
+            return;
+        }
+        let users = match (count, users) {
+            (Some(0), _) => &[][..],
+            (_, Some(users)) => users.as_slice(),
+            _ => return,
+        };
+        let mut seen = std::collections::HashSet::new();
+        ch["voiceUsers"] = Value::Array(
+            users
+                .iter()
+                .filter(|user| {
+                    !crate::people::display(user).is_empty()
+                        && user["id"].as_i64().is_some_and(|id| seen.insert(id))
+                })
+                .cloned()
+                .collect(),
+        );
+        if let Some(fields) = ch.as_object_mut() {
+            fields.remove("_voiceCount");
+        }
+        if self.active["code"] == code {
+            self.nav.live_in_channel.retain(|id| seen.contains(id));
         }
     }
     pub fn packet(&mut self, event: &str, data: &Value) {
@@ -767,7 +783,9 @@ impl App {
                 self.status = preview(data.as_str().unwrap_or("Request refused."), 240);
                 self.nav.loading = false;
             }
-            "voice-count-update" | "voice-users-update" | "voice-users" => self.sidebar_voice(data),
+            "voice-count-update" | "voice-users-update" | "voice-users" => {
+                self.sidebar_voice(event, data)
+            }
             "message-history" if here => {
                 let mut rows = data["messages"].as_array().cloned().unwrap_or_default();
                 for row in &mut rows {
@@ -969,10 +987,16 @@ impl App {
         }
     }
 }
-fn voice_available(channel: &Value) -> bool {
+pub(crate) fn voice_available(channel: &Value) -> bool {
     !s(channel, "code").is_empty()
         && channel["voice_enabled"] != 0
         && channel["voice_enabled"] != false
+}
+
+pub(crate) fn soundboard_available(channel: &Value) -> bool {
+    voice_available(channel)
+        && channel["soundboard_enabled"] != 0
+        && channel["soundboard_enabled"] != false
 }
 
 #[cfg(test)]
@@ -1028,6 +1052,84 @@ mod tests {
         }
         assert!(app.nav.typing.is_empty());
         assert!(frame(&mut app, false) > Duration::from_secs(8));
+    }
+
+    #[test]
+    fn live_channel_changes_revoke_voice_and_soundboard_for_both_flag_formats() {
+        for disabled in [json!(0), json!(false)] {
+            let call = crate::voice::Voice::test_call();
+            assert!(call.play(vec![0.1; 960].into()));
+            let mut app = App {
+                call: Some(call),
+                ..App::default()
+            };
+            let mut channel = room(1);
+            app.packet("channels-list", &json!([channel]));
+            assert_eq!(app.call.as_ref().unwrap().playing_clip(), (true, true));
+            channel["soundboard_enabled"] = disabled.clone();
+            app.packet("channels-list", &json!([channel]));
+            assert_eq!(app.call.as_ref().unwrap().playing_clip(), (false, false));
+            channel["voice_enabled"] = disabled;
+            app.packet("channels-list", &json!([channel]));
+            assert!(app.call.is_none());
+
+            app.call = Some(crate::voice::Voice::test_call());
+            app.nav.defer_room = true;
+            app.packet("channels-list", &json!([]));
+            assert!(app.call.is_none());
+        }
+    }
+
+    #[test]
+    fn count_only_voice_replies_do_not_loop_or_keep_stale_names() {
+        let (tx, mut rx) = crate::protocol::commands();
+        let mut app = App {
+            tx: Some(tx),
+            connected: true,
+            channels: vec![room(1)],
+            ..App::default()
+        };
+        let list = json!({"channelCode":"00000001","users":[{"id":7,"username":"Robin"}]});
+        app.packet("voice-users", &list);
+        let count = json!({"code":"00000001","count":3});
+        app.packet("voice-count-update", &count);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            ("request-voice-users", json!({"code":"00000001"}))
+        );
+        app.packet("voice-users", &count);
+        app.packet("voice-count-update", &count);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(app.channels[0]["voiceUsers"], json!([]));
+        assert_eq!(app.channels[0]["_voiceCount"], 3);
+        app.packet("voice-users-update", &list);
+        assert_eq!(app.channels[0]["voiceUsers"], list["users"]);
+        assert!(app.channels[0]["_voiceCount"].is_null());
+        app.packet("voice-count-update", &count);
+        app.packet("voice-count-update", &json!({"code":"00000001","count":0}));
+        assert!(app.channels[0]["_voiceCount"].is_null());
+    }
+
+    #[test]
+    fn a_replacement_roster_retires_only_the_departed_streamers() {
+        let mut app = App {
+            active: room(1),
+            channels: vec![room(1), room(2)],
+            ..App::default()
+        };
+        app.nav.live_in_channel = [7, 8].into();
+        app.packet(
+            "voice-users-update",
+            &json!({"channelCode":"00000002", "users":[]}),
+        );
+        assert_eq!(app.nav.live_in_channel, [7, 8].into());
+        app.packet(
+            "voice-users-update",
+            &json!({"channelCode":"00000001", "users":[{"id":7,"username":"Robin"}]}),
+        );
+        assert_eq!(app.nav.live_in_channel, [7].into());
+        app.packet("voice-users", &json!({"code":"00000001", "users":[]}));
+        assert!(app.nav.live_in_channel.is_empty());
     }
 
     #[test]

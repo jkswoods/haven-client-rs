@@ -165,6 +165,17 @@ impl Call {
 }
 
 impl Feedback {
+    fn call_changed(&mut self, call: Option<Call>, opening_audio: bool) {
+        // The join cue owns a separate output stream. Don't let it open
+        // stereo playback while the headset is switching into call mode.
+        if opening_audio {
+            return;
+        }
+        if let Some(cue) = Call::change(self.last_call, call) {
+            self.queue(cue);
+        }
+        self.last_call = call;
+    }
     pub(crate) fn silence(&mut self) {
         self.queue.clear();
         self.banner = None;
@@ -401,10 +412,10 @@ impl App {
             watching: c.screen.watching(),
         });
         let feed = &mut self.feedback;
-        if let Some(cue) = Call::change(feed.last_call, call) {
-            feed.queue(cue);
-        }
-        feed.last_call = call;
+        feed.call_changed(
+            call,
+            self.call.as_ref().is_some_and(|c| c.audio.opening_audio()),
+        );
         feed.mutes.poll();
         if feed.mutes.saved() == Some(false) {
             self.status = "Couldn’t save the notification change. Try again.".into();
@@ -586,6 +597,26 @@ mod tests {
         app.packet("dm-call-ring", &ring);
         app.notice_changes();
         assert!(app.feedback.incoming().is_some() && app.feedback.drain().next().is_none());
+    }
+
+    #[test]
+    fn join_tone_waits_for_playback_and_is_cancelled_if_the_call_ends() {
+        let call = Some(Call {
+            start: Instant::now(),
+            muted: false,
+            deaf: false,
+            sharing: false,
+            watching: None,
+        });
+        let mut feed = Feedback::default();
+        feed.call_changed(call, true);
+        feed.call_changed(None, false);
+        assert!(feed.drain().next().is_none());
+        feed.call_changed(call, true);
+        assert!(feed.drain().next().is_none());
+        feed.call_changed(call, false);
+        feed.call_changed(call, false);
+        assert_eq!(feed.drain().collect::<Vec<_>>(), [Cue::Join]);
     }
 
     #[test]
