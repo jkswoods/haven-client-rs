@@ -2,7 +2,7 @@
 //! local confirmation after the OS chooser, then acknowledgement from Haven.
 mod camera;
 mod capture;
-#[cfg(feature = "preview-examples")]
+#[cfg(any(test, feature = "preview-examples"))]
 mod example;
 mod frame;
 mod game_audio;

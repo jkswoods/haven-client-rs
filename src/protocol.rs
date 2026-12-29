@@ -301,7 +301,7 @@ async fn serve(
             }
             command = rx.recv() => {
                 let Some((event, data)) = command else {
-                    sock.close();
+                    sock.close().await;
                     return Ok(());
                 };
                 if restore.is_some() {
@@ -319,6 +319,7 @@ async fn serve(
         };
         active = Instant::now();
         if restore.is_some() && rx.is_closed() {
+            sock.close().await;
             return Ok(());
         }
         if s.starts_with('0') {

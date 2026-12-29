@@ -1,8 +1,12 @@
-//! Offline example for the documentation gallery. Only the input to the
-//! renderer is synthetic. No socket, devices or call are opened.
-use super::{eg, viewer::Rendered, Feed, Screens, Stage, Wire};
+//! Offline calls for tests and the documentation gallery. No socket or
+//! device is opened.
+#[cfg(feature = "preview-examples")]
+use super::{eg, viewer::Rendered, Feed, Stage};
+use super::{Screens, Wire};
+#[cfg(feature = "preview-examples")]
 use std::sync::Arc;
 
+#[cfg(feature = "preview-examples")]
 impl Screens {
     pub(crate) fn example_viewer(ctx: &eg::Context) -> Self {
         let (tx, _rx) = crate::protocol::commands();
@@ -69,8 +73,31 @@ impl Screens {
 }
 
 impl crate::voice::Voice {
+    #[cfg(test)]
+    pub(crate) fn test_call() -> Self {
+        let (tx, _rx) = crate::protocol::commands();
+        let (screen, _) = Screens::new(
+            Wire {
+                local_id: 1,
+                code: "00000001".into(),
+                tx,
+            },
+            true,
+            Default::default(),
+        );
+        Self::disconnected(screen)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn playing_clip(&self) -> (bool, bool) {
+        let sending = self.clip.lock().unwrap().is_some();
+        let monitoring = self.audio.mixer.lock().unwrap().board.is_some();
+        (sending, monitoring)
+    }
+
     /// A disconnected call for the native gallery. This bypasses Voice::start
     /// so it cannot open an input, a socket or a real session.
+    #[cfg(feature = "preview-examples")]
     pub(crate) fn example_video(ctx: &eg::Context, view: &str) -> Self {
         let mut screen = Screens::example_viewer(ctx);
         screen.stage = Stage::Chat;
@@ -106,6 +133,10 @@ impl crate::voice::Voice {
                 std::time::Instant::now().checked_sub(std::time::Duration::from_secs(184));
             screen.local = Some(source);
         }
+        Self::disconnected(screen)
+    }
+
+    fn disconnected(screen: Screens) -> Self {
         let call = Self {
             replies: Default::default(),
             owner_host: String::new(),

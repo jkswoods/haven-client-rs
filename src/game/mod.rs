@@ -142,7 +142,7 @@ impl Prefs {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Status {
     Quiet,
-    Talking,
+    Talking(u8),
     Muted,
     Deaf,
     LocalMute,
@@ -156,15 +156,15 @@ struct Row<'a> {
     own: bool,
 }
 
-fn status(deaf: bool, muted: bool, silent_here: bool, talking: bool) -> Status {
+fn status(deaf: bool, muted: bool, silent_here: bool, level: Option<u8>) -> Status {
     if deaf {
         Status::Deaf
     } else if silent_here {
         Status::LocalMute
     } else if muted {
         Status::Muted
-    } else if talking {
-        Status::Talking
+    } else if let Some(level) = level {
+        Status::Talking(level)
     } else {
         Status::Quiet
     }
@@ -179,7 +179,7 @@ fn callers<'a>(app: &'a App, call: &'a Voice) -> Vec<Row<'a>> {
             call.audio.deaf.load(Relaxed),
             call.audio.silent(),
             false,
-            call.audio.speaking.load(Relaxed),
+            me["id"].as_i64().and_then(|id| call.speaker_level(id)),
         ),
         own: true,
     };
@@ -209,7 +209,7 @@ fn callers<'a>(app: &'a App, call: &'a Voice) -> Vec<Row<'a>> {
                 flag(peer, "isDeafened"),
                 flag(peer, "isMuted"),
                 local,
-                call.speaking(id),
+                call.speaker_level(id),
             ),
             own: false,
         });
@@ -217,26 +217,29 @@ fn callers<'a>(app: &'a App, call: &'a Voice) -> Vec<Row<'a>> {
     list
 }
 
-fn select(rows: &mut Vec<Row<'_>>, prefs: Prefs) -> usize {
+fn select(rows: &mut Vec<Row<'_>>, prefs: Prefs, limit: usize) -> usize {
     rows.retain(|row| {
         (prefs.show_me || !row.own)
             && (!prefs.speakers_only
-                || matches!(row.status, Status::Talking | Status::SpeakingMuted))
+                || matches!(row.status, Status::Talking(_) | Status::SpeakingMuted))
     });
     // Keep the normal roster stable. In a large call substitute a hidden
     // speaker for the last quiet row, leaving all other positions unchanged.
-    let extra = rows.len().saturating_sub(LIMIT);
+    let extra = rows.len().saturating_sub(limit);
     if extra != 0 {
-        let (visible, other) = rows.split_at_mut(LIMIT);
+        let (visible, other) = rows.split_at_mut(limit);
         let mut quiet = visible
             .iter_mut()
             .rev()
-            .filter(|r| !matches!(r.status, Status::Talking | Status::SpeakingMuted));
-        for speaker in other.iter().filter(|r| r.status == Status::Talking) {
+            .filter(|r| !matches!(r.status, Status::Talking(_) | Status::SpeakingMuted));
+        for speaker in other
+            .iter()
+            .filter(|r| matches!(r.status, Status::Talking(_)))
+        {
             let Some(slot) = quiet.next() else { break };
             *slot = *speaker;
         }
-        rows.truncate(LIMIT);
+        rows.truncate(limit);
     }
     extra
 }
@@ -339,7 +342,7 @@ impl Overlay {
     }
     fn draw(ctx: &eg::Context, app: &App, call: &Voice, screen: Display, prefs: Prefs) {
         let mut list = callers(app, call);
-        let extra = select(&mut list, prefs);
+        let extra = select(&mut list, prefs, LIMIT);
         let messages = &call.overlay_chat.items;
         if list.is_empty() && messages.is_empty() {
             return;
@@ -405,10 +408,10 @@ mod tests {
     }
     #[test]
     fn mute_and_deafen_suppress_stale_speech() {
-        assert_eq!(status(false, false, false, true), Status::Talking);
-        assert_eq!(status(false, true, false, true), Status::Muted);
-        assert_eq!(status(false, false, true, true), Status::LocalMute);
-        assert_eq!(status(true, true, true, true), Status::Deaf);
+        assert_eq!(status(false, false, false, Some(43)), Status::Talking(43));
+        assert_eq!(status(false, true, false, Some(43)), Status::Muted);
+        assert_eq!(status(false, false, true, Some(43)), Status::LocalMute);
+        assert_eq!(status(true, true, true, Some(43)), Status::Deaf);
     }
     #[test]
     fn only_move_rows_when_someone_out_of_view_speaks() {
@@ -417,7 +420,7 @@ mod tests {
                 user: &Value::Null,
                 label: if i == 10 { "speaker" } else { "other" },
                 status: if i == 10 || i == 0 {
-                    Status::Talking
+                    Status::Talking(35)
                 } else {
                     Status::Quiet
                 },
@@ -425,11 +428,14 @@ mod tests {
             })
             .collect();
         let mut prefs = Prefs::default();
-        assert_eq!(select(&mut rows, prefs), 4);
+        let mut preview = rows.clone();
+        assert_eq!(select(&mut preview, prefs, 3), 9);
+        assert_eq!(preview[2].label, "speaker");
+        assert_eq!(select(&mut rows, prefs, LIMIT), 4);
         assert_eq!(rows[LIMIT - 1].label, "speaker");
         prefs.speakers_only = true;
         prefs.show_me = false;
-        assert_eq!(select(&mut rows, prefs), 0);
+        assert_eq!(select(&mut rows, prefs, LIMIT), 0);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].label, "speaker");
     }

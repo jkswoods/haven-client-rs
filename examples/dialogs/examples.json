@@ -3,6 +3,7 @@
   { "screen": "settings", "name": "find-cache", "section": "menu", "query": "cache" },
   { "screen": "settings", "name": "link-previews", "section": "links", "theme": "Linen" },
   { "screen": "settings", "name": "voice-input", "section": "input", "theme": "Frost" },
+  { "screen": "settings", "name": "call-devices", "section": "call-devices" },
   { "screen": "settings", "name": "call-overlays", "section": "overlays" },
   { "screen": "game-mode", "name": "game-mode" },
   { "screen": "directs", "name": "direct-messages" },

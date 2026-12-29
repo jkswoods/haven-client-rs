@@ -116,9 +116,11 @@ impl App {
         self.nav.add = None;
         self.nav.floating_pins = None;
         self.nav.pins = None;
+        self.nav.live_in_channel.clear();
         for channel in &mut self.channels {
             if let Some(fields) = channel.as_object_mut() {
                 fields.remove("voiceUsers");
+                fields.remove("_voiceCount");
             }
         }
         self.feedback = Default::default();
@@ -245,8 +247,16 @@ mod tests {
         app.files.pending = Some(crate::files::Pending::Pasted(Arc::from([123])));
         app.nav.reply = Some(json!({"id":7}));
         app.nav.drafts.insert("two".into(), "other room".into());
+        app.channels = vec![
+            json!({"code":"one","voiceUsers":[{"id":7,"username":"Robin"}]}),
+            json!({"code":"two","_voiceCount":3}),
+        ];
+        app.nav.live_in_channel.insert(7);
         app.failed("lost".into());
         assert!(app.connected && app.retry.is_some());
+        assert!(app.nav.live_in_channel.is_empty());
+        assert!(app.channels[0]["voiceUsers"].is_null());
+        assert!(app.channels[1]["_voiceCount"].is_null());
         assert!(app.tx.is_none() && app.rx.is_none());
         app.draft.push_str(" offline");
         app.submit();

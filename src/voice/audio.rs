@@ -218,22 +218,26 @@ pub struct Mixer {
     next: f32,
 }
 impl Mixer {
-    pub fn clear(&mut self) {
-        // Only queued audio is discarded. Personal levels survive deafen.
+    // A same-device restart discards stale packets and sample history,
+    // keeping the user's active clip buffer and local listening session.
+    pub(super) fn flush_playout(&mut self) {
         self.peers.clear();
         self.shared.flush();
         if let Some(history) = &mut self.echo {
             history.clear();
         }
+        self.preview.clear();
+        self.prev = 0.;
+        self.next = 0.;
+        self.phase = 0;
+    }
+    pub fn clear(&mut self) {
+        self.flush_playout();
         self.history = None;
         self.board = None;
         self.local = None;
         self.listening = None;
         self.output_epoch = self.output_epoch.wrapping_add(1);
-        self.preview.clear();
-        self.prev = 0.;
-        self.next = 0.;
-        self.phase = 0;
     }
     pub fn level(&self, id: i64) -> Level {
         self.peers
@@ -568,7 +572,7 @@ where
     dev.build_input_stream(
         cfg,
         move |data: &[T], _| {
-            if pulse.as_ref().is_some_and(|p| !p.beat()) {
+            if pulse.as_ref().is_some_and(|p| !p.capture(&controls)) {
                 return;
             }
             let Some(route) = capture_route(&controls, &mut input, local.as_mut()) else {

@@ -33,7 +33,7 @@ pub(super) fn list(
     let mint = C::from_rgb(107, 243, 187);
     for (index, row) in rows.iter().enumerate() {
         let center = at(index);
-        let active = row.status == Status::Talking;
+        let active = matches!(row.status, Status::Talking(_));
         let warning = row.status == Status::SpeakingMuted;
         let ink = if warning {
             C::WHITE
@@ -110,21 +110,26 @@ pub(super) fn list(
         if !prefs.names && row.status != Status::Quiet {
             painter.circle_filled(end, 8. * unit, p.rail);
         }
-        let mark = |glyph, tint| {
-            w::icon(
-                &painter,
-                end,
-                glyph,
-                if prefs.names { 15. } else { 11. } * unit,
-                tint,
-            )
-        };
+        let size = if prefs.names { 15. } else { 11. } * unit;
+        let mark = |glyph, tint| w::icon(&painter, end, glyph, size, tint);
         match row.status {
             Status::Deaf => mark(i::HEADPHONE_OFF, p.danger),
             Status::Muted => mark(i::MIC_OFF, p.danger),
             Status::SpeakingMuted => mark(i::MIC_OFF, C::WHITE),
             Status::LocalMute => mark(i::VOLUME_X, p.secondary),
-            Status::Talking => mark(i::AUDIO_LINES, mint),
+            Status::Talking(level) => {
+                let slot = eg::Rect::from_center_size(end, eg::Vec2::splat(size));
+                let animate = prefs.mode != Mode::Off
+                    && (app.call.is_some() || settings::preview_motion(ui, slot));
+                crate::motion::speaking_wave(
+                    &painter,
+                    slot,
+                    mint,
+                    row.user["id"].as_i64().unwrap_or_default(),
+                    level,
+                    animate,
+                );
+            }
             Status::Quiet => {}
         }
     }
@@ -169,5 +174,80 @@ pub(super) fn list(
             base,
         );
         painter.galley(start, text, p.text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_current_speakers_animate_in_named_and_avatar_only_overlays() {
+        let ctx = eg::Context::default();
+        crate::theme::fonts(&ctx);
+        let mut app = App {
+            call: Some(Voice::test_call()),
+            identity: json!({"id":1, "username":"Local"}),
+            ..App::default()
+        };
+        let call = app.call.as_mut().unwrap();
+        call.roster = vec![json!({"id":7,"username":"Really long name for a caller"})];
+        call.receive("voice-speaking", &json!({"userId":7,"speaking":true}));
+        let ctrl = call.audio.clone();
+        ctrl.level.store(83, Relaxed);
+        ctrl.speaking.store(true, Relaxed);
+        let draw = |app: &App, names, scale, time| {
+            let prefs = Prefs {
+                names,
+                ..Default::default()
+            };
+            let rows = callers(app, app.call.as_ref().unwrap());
+            let area = eg::Rect::from_min_size(eg::pos2(10., 10.), prefs.size(rows.len()) * scale);
+            let output = ctx.run_ui(
+                eg::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    list(ui, area, app, prefs, &rows, 0, &Default::default());
+                },
+            );
+            let mut bars = vec![];
+            for item in output.shapes {
+                if let eg::Shape::Rect(r) = item.shape {
+                    if r.fill == C::from_rgb(107, 243, 187) {
+                        assert!(area.contains_rect(r.rect));
+                        bars.push(r.rect);
+                    }
+                }
+            }
+            bars
+        };
+        let mut time = 0.;
+        for names in [false, true] {
+            for scale in [0.75, 1.5] {
+                let a = draw(&app, names, scale, time);
+                assert_eq!(a.len(), 10);
+                time += 0.09;
+                let b = draw(&app, names, scale, time);
+                assert_ne!(&a[..5], &b[..5]);
+                assert_ne!(&a[5..], &b[5..]);
+                time += 0.09;
+            }
+        }
+        ctrl.mute.store(true, Relaxed);
+        assert_eq!(draw(&app, true, 1., 1.).len(), 5);
+        let call = app.call.as_mut().unwrap();
+        call.roster[0]["isDeafened"] = json!(true);
+        assert!(draw(&app, true, 1., 1.1).is_empty());
+        ctrl.mute.store(false, Relaxed);
+        assert_eq!(draw(&app, true, 1., 1.2).len(), 5);
+        crate::motion::set_reduced(&ctx);
+        let sample = draw(&app, false, 1., 1.3);
+        ctrl.level.store(3, Relaxed);
+        assert_eq!(sample, draw(&app, false, 1., 1.6));
+        ctrl.speaking.store(false, Relaxed);
+        assert!(draw(&app, false, 1., 1.7).is_empty());
     }
 }

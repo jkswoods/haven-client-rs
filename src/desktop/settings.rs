@@ -580,7 +580,8 @@ impl Desktop {
             }
             Page::Game => {
                 self.game_mode_setting(ui, p);
-                self.game.settings(ui, p, &mut self.active);
+                let other_call = self.parked.values().find(|app| app.call.is_some());
+                self.game.settings(ui, p, &mut self.active, other_call);
             }
             Page::Shortcuts => {
                 self.overlay.toggles.page(ui, p, &self.active);
@@ -692,6 +693,17 @@ impl Desktop {
             "screenshots" => {
                 desktop.options.chat = ChatPanel::Screenshots;
                 Page::Chat
+            }
+            "call-devices" => {
+                let call = crate::voice::Voice::example_video(ctx, "watch");
+                call.audio
+                    .db
+                    .store(-28, std::sync::atomic::Ordering::Relaxed);
+                call.audio
+                    .threshold
+                    .store(-50, std::sync::atomic::Ordering::Relaxed);
+                desktop.active.call = Some(call);
+                Page::Voice
             }
             "voice" | "effects" | "input" => {
                 if section != "voice" {
@@ -926,25 +938,31 @@ impl Desktop {
         if !self.news.is_open() {
             return;
         }
-        // A guide can be opened offline or with a call in the background.
-        // Only offer actions from the current call and let the normal handler
-        // recheck its identity and permissions when a shortcut is clicked.
-        let menu = (self.active.connected
-            && !self.prefs.streamer
+        // Overlay previews work offline. Device recovery and health are
+        // meaningful only for a joined call on the current server.
+        use news::Action;
+        let available = !self.prefs.streamer
             && !self.active.prefs.streamer
             && !self.updates.installing()
             && !self.active.admin.waiting()
             && !self.active.admin.dirty()
-            && !self.browsing_directs())
-        .then(|| crate::call_ui::CallMenu::for_app(&self.active))
-        .flatten();
-        if let Some(action) = self
-            .news
-            .show(ctx, p, |a| menu.is_some_and(|m| m.offers(a)))
-        {
-            if let Some(current) = menu {
-                self.active.call_action(ctx, current, action);
+            && !self.browsing_directs();
+        let menu = (available && self.active.connected)
+            .then(|| crate::call_ui::CallMenu::for_app(&self.active))
+            .flatten();
+        let health = crate::call_ui::CallAction::Health;
+        let action = self.news.show(ctx, p, |action| match action {
+            Action::Overlays => available && Page::Game.visible(&self.active),
+            Action::Devices => menu.is_some(),
+            Action::Health => menu.is_some_and(|m| m.offers(health)),
+        });
+        match (action, menu) {
+            (Some(Action::Overlays), _) => {
+                self.destination(ctx, Destination::Page(Page::Game), false)
             }
+            (Some(Action::Devices), Some(_)) => self.active.open_audio_devices(),
+            (Some(Action::Health), Some(current)) => self.active.call_action(ctx, current, health),
+            _ => {}
         }
     }
 }
@@ -1111,6 +1129,18 @@ mod tests {
         }
     }
     #[test]
+    fn silent_headset_search_opens_devices_without_restarting_capture() {
+        let app = App::default();
+        for query in ["bluetooth", "restart audio", "retry audio", "headphones"] {
+            assert!(Page::Voice.matches(&app, query));
+            assert!(matches!(
+                VoicePage::find(&app, query),
+                Some(VoicePage::Devices)
+            ));
+        }
+        assert!(app.call.is_none());
+    }
+    #[test]
     fn soundcheck_search_is_available_before_sign_in() {
         let app = App::default();
         for search in ["soundcheck", "sound check", "calibration", "mic setup"] {
@@ -1143,24 +1173,45 @@ mod tests {
                 desktop.prefs.streamer = streamer;
                 desktop.destination(&eg::Context::default(), Destination::News, false);
                 let mut ui = Fixture::new(desktop, size, Desktop::show_release_guide);
-                assert!(ui.visible("See what you’re about to share"));
-                assert!(!ui.visible("Choose window…"));
+                assert!(ui.visible("See who’s speaking"));
+                assert_eq!(ui.visible("Open overlays"), !streamer);
                 ui.click("Next");
-                assert!(ui.visible("Check that Haven hears the game"));
+                assert!(ui.visible("Restart audio without leaving"));
+                assert!(!ui.visible("Open devices"));
                 ui.click("Next");
-                assert!(ui.visible("Switch windows without losing viewers"));
+                assert!(ui.visible("Keep your place in voice"));
                 assert!(!ui.visible("Call health"));
-                ui.click("Next");
-                assert!(ui.visible("Keep watching while you chat"));
-                ui.click("Next");
-                assert!(ui.visible("Take a closer look"));
                 ui.click("Done");
                 assert!(!ui.item.news.is_open());
                 assert!(!ui.item.active.board.open);
                 assert!(!ui.item.browsing_directs());
                 assert!(ui.item.active.call.is_none());
+                if !streamer {
+                    ui.item.news.open();
+                    ui.click("Open overlays");
+                    assert!(!ui.item.news.is_open());
+                    assert!(ui.item.settings && ui.item.options.page == Page::Game);
+                    assert!(!ui.item.active.devices.open && ui.item.active.call.is_none());
+                }
             }
         }
+    }
+    #[test]
+    fn guide_drops_call_shortcuts_when_the_call_ends() {
+        let size = eg::vec2(520., 480.);
+        let mut desktop = account_screen(size).item;
+        desktop.active.call = Some(crate::voice::Voice::test_call());
+        desktop.destination(&eg::Context::default(), Destination::News, false);
+        let mut ui = Fixture::new(desktop, size, Desktop::show_release_guide);
+        ui.click("Next");
+        assert!(ui.visible("Open devices"));
+        ui.click("Next");
+        assert!(ui.visible("Call health"));
+        ui.item.active.call = None;
+        assert!(!ui.visible("Call health"));
+        ui.click("Headsets");
+        assert!(!ui.visible("Open devices"));
+        assert!(!ui.item.active.devices.open);
     }
     #[test]
     fn soundcheck_search_opens_the_intro_and_cancel_returns_to_devices() {

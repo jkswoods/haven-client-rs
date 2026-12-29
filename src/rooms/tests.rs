@@ -39,6 +39,106 @@ fn draw(app: &mut App, ctx: &eg::Context, layout: Layout) -> Vec<String> {
 }
 
 #[test]
+fn the_speaking_mark_stays_in_its_own_call_and_never_moves_the_live_button() {
+    let ctx = context();
+    let user = json!({"id":7,"username":"Robin"});
+    let mut call = crate::voice::Voice::test_call();
+    call.roster.push(user.clone());
+    call.receive(
+        "stream-info",
+        &json!({"channelCode":call.code, "streams":[
+            {"userId":7,"type":"screen","username":"Robin","streamId":"example"}
+        ]}),
+    );
+    let mut app = App {
+        identity: json!({"id":1,"username":"Local"}),
+        channels: vec![
+            json!({"id":1, "code":call.code, "name":"Voice", "voiceUsers":[user]}),
+            json!({"id":2, "code":"00000002", "name":"Other", "voiceUsers":[user]}),
+        ],
+        call: Some(call),
+        ..Default::default()
+    };
+    let inspect = |app: &mut App, count| {
+        let output = frame(app, &ctx, Layout::Standard, vec![]);
+        let mut labels = vec![];
+        let mut marks = vec![];
+        for item in &output.shapes {
+            match &item.shape {
+                eg::Shape::Text(t) if matches!(t.galley.text(), "Robin" | "LIVE") => {
+                    labels.push((t.galley.text().to_owned(), t.pos));
+                }
+                eg::Shape::Rect(r)
+                    if r.fill == Palette::default().success && r.rect.width() < 3. =>
+                {
+                    marks.push(r.rect)
+                }
+                _ => {}
+            }
+        }
+        let live = labels.iter().find(|(name, _)| name == "LIVE").unwrap().1;
+        assert_eq!(labels.iter().filter(|(s, _)| s == "Robin").count(), 2);
+        assert_eq!(marks.len(), count);
+        assert!(marks
+            .iter()
+            .all(|r| r.left() > live.x + 25. && (r.center().y - live.y).abs() < 13.));
+        labels
+    };
+    inspect(&mut app, 0);
+    let quiet = inspect(&mut app, 0);
+    let hint = json!({"userId":7, "speaking":true});
+    app.call.as_mut().unwrap().receive("voice-speaking", &hint);
+    assert_eq!(inspect(&mut app, 5), quiet);
+    for key in ["isMuted", "isDeafened"] {
+        app.channels[0]["voiceUsers"][0][key] = json!(true);
+        assert_eq!(inspect(&mut app, 0), quiet);
+        app.channels[0]["voiceUsers"][0][key] = json!(false);
+    }
+    let set = |app: &mut App, volume| {
+        app.call.as_ref().unwrap().set_level(
+            7,
+            crate::voice::Level {
+                volume,
+                muted: false,
+            },
+        )
+    };
+    set(&mut app, 0);
+    assert_eq!(inspect(&mut app, 0), quiet);
+    set(&mut app, 100);
+    app.call.as_mut().unwrap().receive("voice-speaking", &hint);
+    assert_eq!(inspect(&mut app, 5), quiet);
+    app.call
+        .as_mut()
+        .unwrap()
+        .receive("voice-speaking", &json!({"userId":7, "speaking":false}));
+    assert_eq!(inspect(&mut app, 0), quiet);
+}
+
+#[test]
+fn the_fallback_headcount_is_distinct_from_a_named_roster() {
+    let ctx = context();
+    let mut app = App {
+        channels: vec![json!({"id":1,"code":"00000001","name":"Voice"})],
+        ..Default::default()
+    };
+    app.packet(
+        "voice-count-update",
+        &json!({"code":"00000001","count":123}),
+    );
+    assert!(draw(&mut app, &ctx, Layout::Standard)
+        .iter()
+        .any(|v| v == "99+"));
+    app.packet(
+        "voice-users",
+        &json!({"code":"00000001","users":[{"id":7,"username":"Robin"}]}),
+    );
+    let names = draw(&mut app, &ctx, Layout::Standard);
+    assert!(names.iter().any(|v| v == "Robin"));
+    assert!(!names.iter().any(|v| v == "99+"));
+}
+
+#[test]
 fn clipped_voice_roster_and_following_room_keep_their_click_targets() {
     let ctx = context();
     let users: Vec<_> = (1..=60)

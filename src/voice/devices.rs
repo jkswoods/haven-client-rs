@@ -28,6 +28,7 @@ pub(super) enum Side {
 #[derive(Default)]
 pub(super) struct Recovery {
     thread: OnceLock<thread::Thread>,
+    opening: AtomicBool,
     pub deafen: AtomicBool,
     incident: AtomicU8,
     interrupted: AtomicBool,
@@ -47,6 +48,12 @@ impl Recovery {
     }
 }
 impl Controls {
+    pub(crate) fn opening_audio(&self) -> bool {
+        self.recovery.opening.load(Acquire)
+    }
+    fn wants_input(&self) -> bool {
+        !self.silent() || self.checking_mute()
+    }
     #[cfg(test)]
     pub(crate) fn simulate_output_loss(&self) {
         Pulse::default().fail(self, Side::Output);
@@ -111,6 +118,17 @@ pub(super) struct Pulse {
     active: AtomicBool,
 }
 impl Pulse {
+    // A WASAPI play request is asynchronous. Wake the device thread on
+    // actual input, even for silence. No samples from setup reach the call.
+    pub(super) fn capture(&self, ctrl: &Controls) -> bool {
+        if !ctrl.opening_audio() {
+            return self.beat();
+        }
+        if !self.retired.load(Acquire) && !self.active.swap(true, AcqRel) {
+            ctrl.recovery.wake();
+        }
+        false
+    }
     pub(super) fn beat(&self) -> bool {
         if self.retired.load(Acquire) {
             return false;
@@ -220,21 +238,40 @@ impl<S> Endpoint<S> {
         self.quiet = 0;
     }
     fn choose(&mut self, ctrl: &Controls, selected: String, now: Instant) {
+        self.retire();
         if self.selected != selected || ctrl.fault(self.side).load(Acquire) {
-            self.retire();
-            self.selected = selected;
             self.bound = None;
-            self.require_retry = false;
-            self.check = now;
-            if self.side == Side::Mic {
-                ctrl.recovery.reset.store(true, Release);
-            }
+        }
+        self.selected = selected;
+        self.require_retry = false;
+        self.check = now;
+        if self.side == Side::Mic {
+            ctrl.recovery.reset.store(true, Release);
         }
     }
+    fn resolve<B: Backend<Stream = S>>(&mut self, backend: &mut B) -> Option<B::Device> {
+        // Only a deliberate change or retry may accept a different default.
+        // Merely plugging in some other device never reopens the mic.
+        let Some((name, dev)) = backend.resolve(self.side, &self.selected) else {
+            // With no initial default, there's no approved output to
+            // recognise later. Don't play a call on whatever appears first.
+            self.require_retry =
+                self.side == Side::Output && self.selected.is_empty() && self.bound.is_none();
+            return None;
+        };
+        if self.bound.as_ref().is_some_and(|prev| *prev != name) {
+            return None;
+        }
+        self.bound = Some(name);
+        Some(dev)
+    }
     fn step<B: Backend<Stream = S>>(&mut self, ctrl: &Controls, backend: &mut B, now: Instant) {
+        if ctrl.stop.load(Acquire) {
+            return;
+        }
         let mic = self.side == Side::Mic;
         let fault = ctrl.fault(self.side);
-        let closed = mic && ctrl.silent() && !ctrl.checking_mute();
+        let closed = mic && !ctrl.wants_input();
         if self.stream.is_some() && (fault.load(Acquire) || closed) {
             self.retire();
             if mic {
@@ -291,19 +328,18 @@ impl<S> Endpoint<S> {
             return;
         }
         self.check = now + CHECK;
-        // Only a deliberate change or retry may accept a different default.
-        // Merely plugging in some other device never reopens the mic.
-        let Some((name, dev)) = backend
-            .resolve(self.side, &self.selected)
-            .filter(|(name, _)| self.bound.as_ref().is_none_or(|prev| prev == name))
-        else {
+        let Some(dev) = self.resolve(backend) else {
             ctrl.lost(self.side);
             return;
         };
-        self.bound = Some(name);
         if mic && failed {
             // Checking presence is enough. Opening the input requires Unmute.
             fault.store(false, Release);
+            return;
+        }
+        // Resolving a Windows device can take seconds. A mute, a private
+        // test or leaving the call during discovery must cancel capture.
+        if ctrl.stop.load(Acquire) || (mic && !ctrl.wants_input()) {
             return;
         }
         let pulse = Arc::new(Pulse::default());
@@ -325,17 +361,105 @@ impl<S> Endpoint<S> {
     }
 }
 
+struct Pair<S> {
+    mic: Endpoint<S>,
+    output: Endpoint<S>,
+}
+
+impl<S> Pair<S> {
+    fn new(devices: Devices) -> Self {
+        Self {
+            mic: Endpoint::new(Side::Mic, devices.mic),
+            output: Endpoint::new(Side::Output, devices.output),
+        }
+    }
+    fn choose(&mut self, ctrl: &Controls, next: Devices, now: Instant) {
+        // Only device changes and the explicit retry action reach this
+        // queue. A responsive driver can still be playing total silence.
+        // Preserve healthy bindings in case the OS changed defaults.
+        let retry = self.mic.selected == next.mic && self.output.selected == next.output;
+        if retry || self.output.selected != next.output {
+            self.output.choose(ctrl, next.output, now);
+        }
+        if retry || self.mic.selected != next.mic {
+            self.mic.choose(ctrl, next.mic, now);
+        }
+        if retry {
+            ctrl.mixer.lock().unwrap().flush_playout();
+        }
+        if cfg!(windows) && self.output.stream.is_none() && self.mic.stream.is_none() {
+            ctrl.recovery.opening.store(true, Release);
+        }
+    }
+    fn wait_for_input<B: Backend<Stream = S>>(
+        &mut self,
+        ctrl: &Controls,
+        backend: &mut B,
+        now: Instant,
+    ) -> Option<Duration> {
+        // Windows can switch a Bluetooth headset from stereo to hands-free
+        // when capture starts, without changing its name. Pin the output
+        // first, but discard the pre-switch device and its cached format.
+        if self.mic.stream.is_none() && ctrl.wants_input() {
+            if self.output.resolve(backend).is_none() {
+                ctrl.lost(Side::Output);
+                self.output.check = now + CHECK;
+                return None;
+            }
+            self.mic.step(ctrl, backend, now);
+            // Grant at most one heartbeat interval after play() returns.
+            self.mic.check = now.max(Instant::now()) + CHECK;
+        }
+        let (_, pulse) = self.mic.stream.as_ref()?;
+        if !ctrl.wants_input() {
+            // Release a cancelled capture before querying playback.
+            self.mic.step(ctrl, backend, now);
+            return None;
+        }
+        if pulse.active.load(Acquire) {
+            return None;
+        }
+        self.mic
+            .check
+            .checked_duration_since(now.max(Instant::now()))
+            .filter(|duration| !duration.is_zero())
+    }
+    fn step<B: Backend<Stream = S>>(
+        &mut self,
+        ctrl: &Controls,
+        backend: &mut B,
+        now: Instant,
+    ) -> Duration {
+        let opening = ctrl.opening_audio();
+        if opening {
+            if let Some(wait) = self.wait_for_input(ctrl, backend, now) {
+                return wait;
+            }
+        }
+        if ctrl.stop.load(Acquire) {
+            return Duration::ZERO;
+        }
+        self.output.step(ctrl, backend, now);
+        self.mic.step(ctrl, backend, now);
+        if opening {
+            ctrl.recovery.opening.store(false, Release);
+        }
+        CHECK
+    }
+}
+
 pub(super) fn start(
     ctrl: Arc<Controls>,
     devices: &Devices,
     tx: Sender<Block>,
 ) -> Result<(), String> {
-    let (input_name, output_name) = (devices.mic.clone(), devices.output.clone());
+    let devices = devices.clone();
+    // Mark setup before publishing the join to the UI and notification player.
+    ctrl.recovery.opening.store(cfg!(windows), Release);
     thread::Builder::new()
         .name("Haven audio devices".into())
         .spawn(move || {
-            let mut mic = Endpoint::new(Side::Mic, input_name);
-            let mut output = Endpoint::new(Side::Output, output_name);
+            let mut pair = Pair::new(devices);
             let _ = ctrl.recovery.thread.set(thread::current());
             let mut backend = Native {
                 ctrl: ctrl.clone(),
@@ -347,20 +471,18 @@ pub(super) fn start(
                 let now = Instant::now();
                 let requested = ctrl.switch.lock().unwrap().take();
                 if let Some(next) = requested {
-                    output.choose(&ctrl, next.output, now);
-                    mic.choose(&ctrl, next.mic, now);
+                    pair.choose(&ctrl, next, now);
                 }
                 #[cfg(target_os = "macos")]
                 {
                     let amount = ctrl.attenuation.amount.load(Relaxed);
                     if backend.reduction != amount {
                         backend.reduction = amount;
-                        output.retire();
+                        pair.output.retire();
                     }
                 }
-                output.step(&ctrl, &mut backend, now);
-                mic.step(&ctrl, &mut backend, now);
-                thread::park_timeout(CHECK);
+                let wait = pair.step(&ctrl, &mut backend, now);
+                thread::park_timeout(wait);
             }
         })
         .map(|_| ())
@@ -371,22 +493,207 @@ pub(super) fn start(
 mod tests {
     use super::*;
 
+    #[test]
+    fn retry_restarts_even_live_callbacks_on_the_same_devices() {
+        let c = Controls::default();
+        let mut b = Fake {
+            route: Some("Headset"),
+            ..Fake::default()
+        };
+        let mut pair = Pair::new(Devices::default());
+        let now = Instant::now();
+        pair.step(&c, &mut b, now);
+        let mic = pair.mic.stream.as_ref().unwrap().1.clone();
+        let out = pair.output.stream.as_ref().unwrap().1.clone();
+        assert!(mic.beat() && out.beat());
+        c.enable_clips(true);
+        c.mixer.lock().unwrap().preview.push_back(0.5);
+        pair.choose(&c, Devices::default(), now);
+        assert!(c.mixer.lock().unwrap().preview.is_empty());
+        assert!(c.clipping());
+        pair.step(&c, &mut b, now);
+        // On Windows a same-device retry waits for new input as well.
+        pair.mic.stream.as_ref().unwrap().1.capture(&c);
+        pair.step(&c, &mut b, now);
+        assert_eq!(b.opens, 4);
+        assert!(!mic.beat() && !out.beat());
+        mic.fail(&c, Side::Mic);
+        out.fail(&c, Side::Output);
+        assert!(!c.silent() && c.recovery.reset_capture());
+    }
+
+    fn windows() -> (Controls, Fake, Pair<()>, Instant) {
+        let c = Controls::default();
+        c.recovery.opening.store(true, Release);
+        let b = Fake {
+            route: Some("Headset"),
+            rate: 48_000,
+            ..Fake::default()
+        };
+        let pair = Pair::new(Devices::default());
+        (c, b, pair, Instant::now() + 10 * CHECK)
+    }
+
+    #[test]
+    fn windows_opens_playback_with_the_profile_active_after_capture_starts() {
+        // The endpoint keeps the same name. The playback format changes
+        // asynchronously when the first input callback arrives.
+        let (c, mut b, mut pair, now) = windows();
+        assert_eq!(pair.step(&c, &mut b, now), CHECK);
+        assert!(pair.mic.stream.is_some());
+        assert!(
+            pair.output.stream.is_none(),
+            "opened in stereo before the mic started"
+        );
+        assert_eq!(pair.output.bound.as_deref(), Some("Headset"));
+        assert_eq!(pair.step(&c, &mut b, now + CHECK / 2), CHECK / 2);
+        assert_eq!(b.opens, 1);
+        let mic = pair.mic.stream.as_ref().unwrap().1.clone();
+        b.rate = 16_000;
+        assert!(!mic.capture(&c));
+        pair.step(&c, &mut b, now + CHECK / 2);
+        assert_eq!(b.playback_rate, Some(16_000));
+        assert!(pair.output.stream.is_some() && !c.silent());
+        assert!(mic.capture(&c));
+        assert_eq!(b.opens, 2);
+    }
+
+    #[test]
+    fn no_default_on_join_requires_retry_before_playing_on_a_new_output() {
+        let (c, mut b, mut pair, now) = windows();
+        b.route = None;
+        pair.step(&c, &mut b, now);
+        assert!(c.mute.load(Acquire) && c.output_fault.load(Acquire));
+        b.route = Some("Speakers");
+        pair.step(&c, &mut b, now + CHECK);
+        assert_eq!(b.opens, 0);
+        // Choosing a microphone alone cannot approve the new speakers.
+        let next = Devices {
+            mic: "USB".into(),
+            ..Devices::default()
+        };
+        pair.choose(&c, next.clone(), now + CHECK);
+        pair.step(&c, &mut b, now + CHECK);
+        assert_eq!(b.opens, 0);
+        pair.choose(&c, next, now + CHECK);
+        pair.step(&c, &mut b, now + CHECK);
+        assert!(pair.output.stream.is_some() && pair.mic.stream.is_none());
+        assert!(c.silent() && !c.unavailable());
+    }
+
+    #[test]
+    fn changed_default_during_startup_never_opens_speakers_or_sends_audio() {
+        let (c, mut b, mut pair, now) = windows();
+        pair.step(&c, &mut b, now);
+        let mic = pair.mic.stream.as_ref().unwrap().1.clone();
+        b.route = Some("Speakers");
+        assert!(!mic.capture(&c));
+        pair.step(&c, &mut b, now);
+        assert!(c.output_fault.load(Acquire) && c.mute.load(Acquire));
+        assert!(pair.mic.stream.is_none() && !mic.capture(&c));
+        assert_eq!(b.opens, 1);
+        b.route = Some("Headset");
+        pair.step(&c, &mut b, now + CHECK);
+        assert!(pair.output.stream.is_some() && pair.mic.stream.is_none());
+        assert!(c.silent() && !c.unavailable());
+    }
+
+    #[test]
+    fn absent_or_stalled_mic_cannot_block_playback() {
+        for missing in [false, true] {
+            let (c, mut b, mut pair, now) = windows();
+            if missing {
+                pair.mic.selected = "Missing".to_owned();
+            }
+            pair.step(&c, &mut b, now);
+            if !missing {
+                assert!(c.opening_audio());
+                pair.step(&c, &mut b, now + CHECK);
+            }
+            assert!(pair.output.stream.is_some() && !c.opening_audio());
+            pair.output.stream.as_ref().unwrap().1.beat();
+            pair.step(&c, &mut b, now + 2 * CHECK);
+            assert!(c.mute.load(Acquire) && pair.mic.stream.is_none());
+        }
+    }
+
+    #[test]
+    fn windows_muted_join_and_retry_only_open_playback() {
+        let (c, mut b, mut pair, now) = windows();
+        c.mute.store(true, Release);
+        pair.step(&c, &mut b, now);
+        assert_eq!(b.opens, 1);
+        assert!(pair.mic.stream.is_none() && pair.output.stream.is_some());
+        pair.choose(&c, Devices::default(), now);
+        pair.step(&c, &mut b, now);
+        assert_eq!(b.opens, 2);
+        assert!(c.silent() && !c.opening_audio() && pair.mic.stream.is_none());
+    }
+
+    #[test]
+    fn mute_or_deafen_while_waiting_releases_the_mic() {
+        for deafen in [false, true] {
+            let (c, mut b, mut pair, now) = windows();
+            pair.step(&c, &mut b, now);
+            let mic = pair.mic.stream.as_ref().unwrap().1.clone();
+            let cancel = if deafen { &c.deaf } else { &c.mute };
+            cancel.store(true, Release);
+            pair.step(&c, &mut b, now);
+            assert!(!mic.capture(&c) && pair.mic.stream.is_none());
+            assert!(pair.output.stream.is_some() && !c.unavailable());
+        }
+    }
+
+    #[test]
+    fn leaving_while_waiting_never_opens_output() {
+        let (c, mut b, mut pair, now) = windows();
+        pair.step(&c, &mut b, now);
+        let mic = pair.mic.stream.as_ref().unwrap().1.clone();
+        c.stop.store(true, Release);
+        pair.step(&c, &mut b, now);
+        assert!(pair.output.stream.is_none());
+        drop(pair);
+        assert!(!mic.capture(&c) && b.opens == 1);
+    }
+
+    #[test]
+    fn selecting_an_output_preserves_the_live_microphone() {
+        let (c, mut b, mut pair, now) = windows();
+        pair.step(&c, &mut b, now);
+        let mic = pair.mic.stream.as_ref().unwrap().1.clone();
+        mic.capture(&c);
+        pair.step(&c, &mut b, now);
+        let next = Devices {
+            output: "Headset".into(),
+            ..Devices::default()
+        };
+        pair.choose(&c, next, now);
+        pair.step(&c, &mut b, now);
+        assert!(mic.capture(&c) && !c.recovery.reset_capture());
+        assert_eq!(b.opens, 3);
+    }
+
     #[derive(Default)]
     struct Fake {
         route: Option<&'static str>,
+        rate: u32,
+        playback_rate: Option<u32>,
         broken: bool,
         opens: usize,
     }
     impl Backend for Fake {
-        type Device = ();
+        type Device = u32;
         type Stream = ();
-        fn resolve(&mut self, _: Side, chosen: &str) -> Option<(String, ())> {
+        fn resolve(&mut self, _: Side, chosen: &str) -> Option<(String, u32)> {
             self.route
                 .filter(|name| chosen.is_empty() || *name == chosen)
-                .map(|name| (name.to_owned(), ()))
+                .map(|name| (name.to_owned(), self.rate))
         }
-        fn open(&mut self, _: Side, _: (), _: Arc<Pulse>) -> Option<()> {
+        fn open(&mut self, side: Side, rate: u32, _: Arc<Pulse>) -> Option<()> {
             self.opens += 1;
+            if side == Side::Output {
+                self.playback_rate = Some(rate);
+            }
             (!self.broken).then_some(())
         }
     }
@@ -499,8 +806,7 @@ mod tests {
         c.recovery.deafen.store(true, Release);
         let mut b = Fake {
             route: Some("Headset"),
-            opens: 0,
-            broken: false,
+            ..Fake::default()
         };
         let mut mic = Endpoint::new(Side::Mic, String::new());
         let now = Instant::now();

@@ -53,11 +53,16 @@ impl Socket {
         &mut self,
         text: impl Into<tungstenite::Utf8Bytes>,
     ) -> Result<(), &'static str> {
+        self.send_frame(Message::Text(text.into()), Duration::from_secs(10))
+            .await
+    }
+
+    async fn send_frame(&mut self, frame: Message, limit: Duration) -> Result<(), &'static str> {
         // Tungstenite queues the frame even when the socket blocks. Flush
-        // the remainder on readiness without submitting a second command.
-        match io_result(self.ws.send(Message::Text(text.into()))) {
+        // the remainder on readiness without submitting the frame twice.
+        match io_result(self.ws.send(frame)) {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => timeout(
-                Duration::from_secs(10),
+                limit,
                 self.ready
                     .async_io(Interest::WRITABLE, || io_result(self.ws.flush())),
             )
@@ -68,8 +73,12 @@ impl Socket {
         }
     }
 
-    pub fn close(&mut self) {
-        let _ = self.ws.close(None);
+    pub async fn close(mut self) {
+        // A full send buffer can also queue the close frame. Give it a
+        // short chance to drain without holding a cancelled session open.
+        let _ = self
+            .send_frame(Message::Close(None), Duration::from_secs(2))
+            .await;
     }
 }
 
@@ -161,5 +170,39 @@ mod tests {
         }
         assert!(matches!(server.read().unwrap(), Message::Close(_)));
         worker.join().unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn closing_drains_queued_bytes_before_dropping_a_backed_up_socket() {
+        use tungstenite::protocol::{Role, WebSocketConfig};
+
+        // Force the final flush to carry more than a loopback send buffer.
+        // Normal commands flush eagerly, so stage one frame directly.
+        const BYTES: usize = 8 * 1024 * 1024;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut client = Socket::new(WebSocket::from_raw_socket(
+            MaybeTlsStream::Plain(tcp),
+            Role::Client,
+            Some(WebSocketConfig::default().write_buffer_size(BYTES + 256)),
+        ))
+        .unwrap();
+        client.ws.write(Message::binary(vec![42; BYTES])).unwrap();
+        let read = move || {
+            let mut server = WebSocket::from_raw_socket(peer, Role::Server, None);
+            let Message::Binary(data) = server.read().unwrap() else {
+                panic!("missing final payload");
+            };
+            assert_eq!(data.len(), BYTES);
+            assert!(data.iter().all(|&b| b == 42));
+            assert!(matches!(server.read().unwrap(), Message::Close(None)));
+        };
+        // Poll close first. The peer starts reading only after that first
+        // write attempt, without relying on thread timing or sleeps.
+        tokio::join!(biased; client.close(), async {
+            tokio::task::spawn_blocking(read).await.unwrap()
+        });
     }
 }

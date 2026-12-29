@@ -1298,10 +1298,7 @@ impl Desktop {
                         dismiss = w::tool(ui, p, i::X, "Dismiss on this device", false).clicked();
                         decline =
                             w::labeled(ui, p, i::PHONE_OFF, "Decline", false, 89., 32.).clicked();
-                        if !busy
-                            && channel["voice_enabled"] != false
-                            && channel["voice_enabled"] != 0
-                        {
+                        if !busy && crate::chat::voice_available(channel) {
                             answer = w::labeled(ui, p, i::PHONE, "Answer", true, 92., 32.)
                                 .on_hover_text("Join with your voice settings")
                                 .clicked();

@@ -308,6 +308,7 @@ pub(super) fn translate(lang:Language,en:&'static str)->&'static str {
         "Input" => ["Entrada", "Entrée", "Eingang"],
         "Mix" => ["Mezcla", "Mix", "Mix"],
         "Refresh and retry audio devices" => ["Actualizar los dispositivos de audio y reintentar", "Actualiser et réessayer les appareils audio", "Audiogeräte aktualisieren und erneut versuchen"],
+        "Restart audio" => ["Reiniciar audio", "Relancer l’audio", "Audio neu starten"],
         "DIRECT MESSAGES" => ["MENSAJES DIRECTOS", "MESSAGES PRIVÉS", "DIREKTNACHRICHTEN"],
         "CHANNELS" => ["CANALES", "SALONS", "KANÄLE"],
         "Choose a camera and confirm before sharing it with the call" => ["Elige una cámara y confirma antes de compartirla en la llamada", "Choisissez une caméra et confirmez avant de la partager dans l’appel", "Kamera auswählen und vor dem Teilen im Anruf bestätigen"],
